@@ -137,7 +137,17 @@ async function main() {
   await service.moveOutputToFolder(collection,'Archive');
   assert.equal((await service.listPipelineOutputs()).find(o=>o.outputPath === first).outputFolder,'Archive');
   assert.equal((await service.listPipelineOutputs()).find(o=>o.outputPath === sibling).outputFolder,'');
-  await service.moveOutputToFolder(first,'');
+  const operations = require('../electron/agent/operations.cjs').createOperations({
+    listOutputs:service.listPipelineOutputs, listOutputFolders:folders.listOutputFolders,
+    createOutputFolder:folders.createOutputFolder, moveOutput:service.moveOutputToFolder,
+  });
+  assert.deepEqual(await operations.dispatch('hub_create_output_folder',{folder:'Empty'}),{folder:'Empty'});
+  assert((await operations.dispatch('hub_output_folders',{})).includes('Empty'));
+  const currentOutput = (await service.listPipelineOutputs()).find(o=>o.outputPath===first);
+  await operations.dispatch('hub_move_output',{outputId:currentOutput.id,folder:'Empty'});
+  assert.equal((await service.listPipelineOutputs()).find(o=>o.id===currentOutput.id).outputFolder,'Empty');
+  await assert.rejects(operations.dispatch('hub_delete_output',{outputId:currentOutput.id}));
+  await operations.dispatch('hub_move_output',{outputId:currentOutput.id});
   assert.equal((await service.listPipelineOutputs()).find(o=>o.outputPath === first).outputFolder,'');
   await service.moveOutputToFolder(first,'Archive');
   const reassigned = path.join(other.outputs,'scene.png');

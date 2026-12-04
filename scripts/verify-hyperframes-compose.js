@@ -49,6 +49,11 @@ async function main() {
     assert.strictEqual(fromFile.composition.captionCount,1);
     const withoutPlan=await composeHyperFramesProject({visuals:{kind:'image',filePath:imagePath},narration:inputs.narration},{runDirectories});
     assert.strictEqual(withoutPlan.composition.durationSeconds,2,'Image timing follows narration without a plan.');
+    const editable=await composeHyperFramesProject({visuals:{kind:'image',filePath:imagePath},narration:inputs.narration,captions:inputs.captions},{runDirectories});
+    const handoff=require('../electron/services/editorCaptionImport').compositionEdit(editable.composition,editable.projectRoot,30);
+    assert.strictEqual(handoff.recipe.timeline.captions.cues[1].text,'Second scene');
+    assert(await fs.pathExists(handoff.sourcePath));
+    assert(await fs.pathExists(handoff.recipe.timeline.tracks[1].clips[0].filePath));
     const countBefore=(await fs.readdir(runDirectories.artifactsDir)).length;
     await assert.rejects(()=>composeHyperFramesProject({...inputs,plan:{kind:'plan',plan:{scenes:[{durationSeconds:1}]}}},{runDirectories}),/same number/);
     await assert.rejects(()=>composeHyperFramesProject({...inputs,captions:{kind:'text',transcription:{segments:[{start:0,end:20,text:'too long'}]}}},{runDirectories}),/inside the visual/);

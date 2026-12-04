@@ -4,6 +4,9 @@ const fs = require('fs/promises');
 const path = require('path');
 const MAX_BYTES = 2 * 1024 * 1024;
 
+function requestTimeout(method) {
+  return method === 'hub_editor_audition' || method === 'hub_model_search' ? 120000 : 30000;
+}
 function fault(code, message) { return Object.assign(new Error(message), { code }); }
 function createBridge({ dispatch, descriptorPath, sanitizeError = () => 'The agent request could not be completed.' }) {
   let server = null;
@@ -28,7 +31,7 @@ function createBridge({ dispatch, descriptorPath, sanitizeError = () => 'The age
       sockets.add(socket);
       socket.on('close', () => sockets.delete(socket));
       socket.on('error', () => {});
-      socket.setTimeout(30000, () => socket.destroy());
+      socket.setTimeout(requestTimeout(), () => socket.destroy());
       let input = '';
       let received = false;
       socket.setEncoding('utf8');
@@ -47,7 +50,7 @@ function createBridge({ dispatch, descriptorPath, sanitizeError = () => 'The age
           if (!token || supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
             throw fault('UNAUTHORIZED', 'Agent access is disabled or the connection credentials are outdated.');
           }
-          if (request.method === 'hub_model_search') socket.setTimeout(120000);
+          socket.setTimeout(requestTimeout(request.method));
           const data = await dispatch(request.method, request.params || {});
           const result = JSON.stringify({ ok: true, data });
           if (Buffer.byteLength(result) > MAX_BYTES) throw fault('RESULT_TOO_LARGE', 'Request a smaller result or a specific item.');
@@ -69,4 +72,4 @@ function createBridge({ dispatch, descriptorPath, sanitizeError = () => 'The age
   }
   return { start, stop, isRunning: () => Boolean(server) };
 }
-module.exports = { createBridge, fault, MAX_BYTES };
+module.exports = { createBridge, fault, MAX_BYTES, requestTimeout };

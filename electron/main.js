@@ -170,6 +170,7 @@ const appUpdateService = createUpdateService({
 const {
   cancelRecording: cancelFfmpegRecording,
   deleteRecording: deleteStoredRecording,
+  listRecordingFolders, createRecordingFolder, moveRecording, deleteRecordingFolder, withRecordingOrganization, setOtherActiveRecording,
   disposeRecording: disposeFfmpegRecording,
   getActiveRecording: getActiveFfmpegRecording,
   listRecordingDevices,
@@ -199,6 +200,7 @@ const systemAudioCaptureAdapter = createSystemAudioCaptureAdapter({
   session,
 });
 const systemAudioRecordingService = createSystemAudioRecordingService({ captureAdapter: systemAudioCaptureAdapter });
+setOtherActiveRecording(() => systemAudioRecordingService.getActiveRecording());
 let recordingStartInProgress = null;
 
 function isSystemAudioRecordingRequest(payload = {}) {
@@ -219,9 +221,9 @@ async function startRecording(payload = {}, context = {}) {
   if (recordingStartInProgress || getActiveRecording()) {
     throw new Error('A recording is already active. Stop or cancel it before starting another one.');
   }
-  recordingStartInProgress = isSystemAudioRecordingRequest(payload)
+  recordingStartInProgress = withRecordingOrganization(() => isSystemAudioRecordingRequest(payload)
     ? systemAudioRecordingService.startRecording(payload, context)
-    : startFfmpegRecording(payload, context);
+    : startFfmpegRecording(payload, context));
   try {
     return await recordingStartInProgress;
   } finally {
@@ -1598,9 +1600,25 @@ function registerIpcHandlers() {
   ipcMain.handle('recordings:get-active', () =>
     withPlainEnglishErrors(async () => ({ recording: getActiveRecording() }), 'Local AI Hub could not read the active recording.', { refreshMode: 'none' }),
   );
-  ipcMain.handle('recordings:list', () =>
-    withPlainEnglishErrors(async () => ({ recordings: await listRecentRecordings() }), 'Local AI Hub could not load recent recordings.', { refreshMode: 'none' }),
+  ipcMain.handle('recordings:list', (_event, options) =>
+    withPlainEnglishErrors(async () => ({ recordings: await listRecentRecordings(options || {}) }), 'Local AI Hub could not load recent recordings.', { refreshMode: 'none' }),
   );
+  ipcMain.handle('recordings:folders', () =>
+    withPlainEnglishErrors(listRecordingFolders, 'Could not list recording folders.', { refreshMode: 'none' }));
+  ipcMain.handle('recordings:create-folder', (_event, name) =>
+    withPlainEnglishErrors(() => createRecordingFolder(name), 'Could not create recording folder.', { refreshMode: 'none' }));
+  ipcMain.handle('recordings:move', (_event, payload) =>
+    withPlainEnglishErrors(() => moveRecording(payload.id, payload.folder), 'Could not move the recording.', { refreshMode: 'none' }));
+  ipcMain.handle('recordings:delete-folder', (_event, name) =>
+    withPlainEnglishErrors(async () => {
+      const config = await readConfig();
+      try {
+        return await deleteRecordingFolder(name, {
+          deleteMode: config.moveDeletedPipelineOutputsToRecycleBin === false ? 'permanent' : 'trash',
+          trashItem: file => shell.trashItem(file),
+        });
+      } finally { await invalidateStatisticsIndexSections(['storage'], 'recording-deleted').catch(() => null); }
+    }, 'Could not delete the recording folder.'));
   ipcMain.handle('recordings:start', (_event, payload) =>
     withPlainEnglishErrors(async () => {
       const recording = await startRecording(payload || {}, { displays: listRecordingDisplays() });
@@ -2614,6 +2632,11 @@ function registerIpcHandlers() {
     }, 'Local AI Hub could not open the audio picker.'),
   );
 
+  const editorProjects = require('./services/editorProjectService');
+  for (const method of ['create','list','open','change','export','proxy','audition','analyze','presets','clipInfo','photoThumbnail','preview']) {
+    ipcMain.handle('editor-projects:'+method, (_event, payload) =>
+      withPlainEnglishErrors(() => editorProjects[method](payload), 'Could not '+method+' the editor project.', { refreshMode:'none' }));
+  }
   ipcMain.handle('pipelines:pick-file', (_event, payload) =>
     withPlainEnglishErrors(async () => {
       const kind = String(payload?.kind || 'file').trim().toLowerCase();

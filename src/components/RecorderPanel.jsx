@@ -82,6 +82,12 @@ export default function RecorderPanel({ activeRecording, onToast }) {
   const [devices, setDevices] = useState({ microphones: [], webcams: [] });
   const [displays, setDisplays] = useState([]);
   const [recordings, setRecordings] = useState([]);
+  const [folders, setFolders] = useState([]);
+  const [destination, setDestination] = useState('');
+  const [folderView, setFolderView] = useState('*');
+  const [folderName, setFolderName] = useState('');
+  const [page, setPage] = useState(0);
+  const [hasNextPage, setHasNextPage] = useState(false);
   const [mode, setMode] = useState('screen');
   const [systemAudioEnabled, setSystemAudioEnabled] = useState(false);
   const [captureTargetType, setCaptureTargetType] = useState('desktop');
@@ -250,14 +256,20 @@ export default function RecorderPanel({ activeRecording, onToast }) {
   async function loadRecordings() {
     const request = ++historyRequest.current;
     setLoadingHistory(true);
-    const result = await window.localAIHub.listRecordings().catch(() => null);
+    const result = await window.localAIHub.listRecordings({
+      folder: folderView === '*' ? undefined : folderView,
+      offset: page * 100, limit: 101,
+    }).catch(() => null);
     if (request !== historyRequest.current) return;
     setLoadingHistory(false);
     if (!result?.ok) {
       onToast(result?.message || 'Local AI Hub could not load recent recordings.', 'error');
       return;
     }
-    setRecordings(result.data?.recordings || []);
+    const rows = result.data?.recordings || [];
+    if (!rows.length && page > 0) { setPage(current => Math.max(0, current - 1)); return; }
+    setHasNextPage(rows.length > 100);
+    setRecordings(rows.slice(0, 100));
   }
 
   useEffect(() => {
@@ -276,7 +288,22 @@ export default function RecorderPanel({ activeRecording, onToast }) {
   useEffect(() => {
     if (!managedStorageCollapsed) loadRecordings();
     return () => { historyRequest.current += 1; };
-  }, [managedStorageCollapsed, activeRecording?.id]);
+  }, [managedStorageCollapsed, activeRecording?.id, folderView, page]);
+
+  async function loadFolders() {
+    const result = await window.localAIHub.listRecordingFolders();
+    if (result?.ok) setFolders(result.data || []);
+    else onToast(result?.message || 'Could not list recording folders.', 'error');
+  }
+  useEffect(() => { loadFolders(); }, [activeRecording?.id, managedStorageCollapsed]);
+
+  async function organize(action, after) {
+    setBusy('folders');
+    try {
+      if (await runRecordingAction(action, 'Could not update recording folders.')) after?.();
+      await Promise.all([loadFolders(), loadRecordings()]);
+    } finally { setBusy(''); }
+  }
 
   useEffect(() => {
     if (!activeRecording) return undefined;
@@ -311,6 +338,7 @@ export default function RecorderPanel({ activeRecording, onToast }) {
         : undefined;
       const result = await window.localAIHub.startRecording({
         mode,
+        outputFolder: destination.trim(),
         systemAudio: usesSystemAudio,
         displayId,
         microphoneId: selectedMode.needsMicrophone ? microphoneId : undefined,
@@ -566,6 +594,11 @@ export default function RecorderPanel({ activeRecording, onToast }) {
                 </label>
               ) : null}
 
+              <label className="space-y-2 text-sm text-slate-300">Recording folder
+                <input className="store-input w-full" list="recorder-destinations" placeholder="Unfiled" maxLength={80}
+                  value={destination} onChange={event => setDestination(event.target.value)} />
+                <datalist id="recorder-destinations">{folders.map(name => <option key={name} value={name}/>)}</datalist>
+              </label>
               {selectedMode.needsWebcam ? <p className="text-xs text-slate-400 lg:col-span-2">Webcam frame rates depend on the camera and video format. Unsupported rates are checked before recording starts.</p> : null}
               {['microphone', 'screenMic', 'webcam', 'webcamMic'].includes(mode) ? <p className="text-xs leading-5 text-slate-400 lg:col-span-2">System audio is unavailable for this combination. Microphone and webcam modes remain on the FFmpeg backend; cross-backend audio synchronization is deferred.</p> : null}
               <div className="flex flex-wrap items-end gap-2 lg:col-span-2">
@@ -598,6 +631,22 @@ export default function RecorderPanel({ activeRecording, onToast }) {
 
           {!managedStorageCollapsed ? (
             <div className="mt-4 space-y-3" id="recorder-managed-storage-content">
+              <div className="flex flex-wrap items-end gap-3">
+                <label>Show folder<select className="store-input" value={folderView} onChange={event => {setFolderView(event.target.value); setPage(0);}}>
+                  <option value="*">All recordings</option><option value="">Unfiled</option>
+                  {folders.map(name => <option key={name}>{name}</option>)}
+                </select></label>
+                <label>New folder<input className="store-input" maxLength={80} value={folderName} onChange={event => setFolderName(event.target.value)}/></label>
+                <button className="ghost-button" disabled={Boolean(busy) || !folderName.trim()} onClick={() =>
+                  organize(() => window.localAIHub.createRecordingFolder(folderName.trim()), () => setFolderName(''))}>Create folder</button>
+                {folderView && folderView !== '*' && <button className="ghost-button" disabled={Boolean(busy)} onClick={() => {
+                  if (window.confirm('Delete "' + folderView + '" and every recording in it? This uses your recording deletion preference.'))
+                    organize(() => window.localAIHub.deleteRecordingFolder(folderView), () => {
+                      if (destination === folderView) setDestination('');
+                      setFolderView('*'); setPage(0);
+                    });
+                }}>Delete folder</button>}
+              </div>
               {recordings.length ? recordings.map((recording) => (
                 <article className="rounded-2xl border border-white/10 bg-slate-950/35 p-4" key={recording.id}>
                   <div className="flex flex-wrap items-start justify-between gap-4">
@@ -610,6 +659,13 @@ export default function RecorderPanel({ activeRecording, onToast }) {
                       {recording.errorSummary ? <p className="mt-2 text-sm text-amber-100">{recording.errorSummary}</p> : null}
                     </div>
                     <div className="flex flex-wrap gap-2">
+                      <label>Recording folder<select className="store-input" disabled={Boolean(busy) || recording.id === activeRecording?.id}
+                        value={recording.outputFolder || ''} onChange={event => {
+                          const folder = event.target.value;
+                          organize(() => window.localAIHub.moveRecording(recording.id, folder));
+                        }}>
+                        <option value="">Unfiled</option>{folders.map(name => <option key={name}>{name}</option>)}
+                      </select></label>
                       <button className="ghost-button" disabled={!recording.fileExists} onClick={() => runRecordingAction(() => window.localAIHub.openRecording(recording.id), 'Local AI Hub could not open that recording.')} type="button">Open</button>
                       <button className="ghost-button" disabled={!recording.fileExists} onClick={() => runRecordingAction(() => window.localAIHub.revealRecording(recording.id), 'Local AI Hub could not reveal that recording.')} type="button">Reveal</button>
                       <button className="ghost-button" disabled={Boolean(busy) || recording.id === activeRecording?.id} onClick={() => removeRecording(recording)} type="button">{busy === `delete:${recording.id}` ? 'Deleting...' : 'Delete'}</button>
@@ -617,8 +673,12 @@ export default function RecorderPanel({ activeRecording, onToast }) {
                   </div>
                 </article>
               )) : (
-                <div className="rounded-2xl border border-dashed border-white/15 px-5 py-8 text-center text-sm text-slate-400">{loadingHistory ? 'Loading recent recordings...' : 'No recordings yet. Your first completed or interrupted capture will appear here.'}</div>
+                <div className="rounded-2xl border border-dashed border-white/15 px-5 py-8 text-center text-sm text-slate-400">{loadingHistory ? 'Loading recent recordings...' : 'No recordings in this view.'}</div>
               )}
+              {(page > 0 || hasNextPage) && <div className="flex gap-2">
+                <button className="ghost-button" disabled={!page || loadingHistory} onClick={() => setPage(page - 1)}>Previous</button>
+                <button className="ghost-button" disabled={!hasNextPage || loadingHistory} onClick={() => setPage(page + 1)}>Next</button>
+              </div>}
             </div>
           ) : null}
         </div>

@@ -76,24 +76,7 @@ const MEDIA_COMPOSITION_TRANSITION_MODES = Object.freeze({
   RANDOM_CATEGORY: 'randomCategory',
   RANDOM_SELECTED: 'randomSelected',
 });
-const MEDIA_COMPOSITION_TRANSITION_CATEGORIES = Object.freeze([
-  { id: 'fades', label: 'Fades / dissolves', transitions: Object.freeze(['fade', 'fadeblack', 'fadewhite', 'fadegrays', 'dissolve', 'fadefast', 'fadeslow']) },
-  { id: 'wipes', label: 'Wipes', transitions: Object.freeze(['wipeleft', 'wiperight', 'wipeup', 'wipedown', 'wipetl', 'wipetr', 'wipebl', 'wipebr']) },
-  { id: 'slides', label: 'Slides', transitions: Object.freeze(['slideleft', 'slideright', 'slideup', 'slidedown']) },
-  { id: 'smoothWipes', label: 'Smooth wipes', transitions: Object.freeze(['smoothleft', 'smoothright', 'smoothup', 'smoothdown']) },
-  { id: 'shapesCrops', label: 'Shapes / crops', transitions: Object.freeze(['circlecrop', 'rectcrop', 'circleopen', 'circleclose']) },
-  { id: 'opensCloses', label: 'Opens / closes', transitions: Object.freeze(['vertopen', 'vertclose', 'horzopen', 'horzclose']) },
-  { id: 'diagonal', label: 'Diagonal', transitions: Object.freeze(['diagtl', 'diagtr', 'diagbl', 'diagbr']) },
-  { id: 'slices', label: 'Slices', transitions: Object.freeze(['hlslice', 'hrslice', 'vuslice', 'vdslice']) },
-  { id: 'blurPixel', label: 'Blur / pixel', transitions: Object.freeze(['hblur', 'pixelize']) },
-  { id: 'squeezeZoom', label: 'Squeeze / zoom', transitions: Object.freeze(['squeezeh', 'squeezev', 'zoomin']) },
-  { id: 'wind', label: 'Wind', transitions: Object.freeze(['hlwind', 'hrwind', 'vuwind', 'vdwind']) },
-  { id: 'cover', label: 'Cover', transitions: Object.freeze(['coverleft', 'coverright', 'coverup', 'coverdown']) },
-  { id: 'reveal', label: 'Reveal', transitions: Object.freeze(['revealleft', 'revealright', 'revealup', 'revealdown']) },
-  { id: 'distanceRadial', label: 'Distance / radial', transitions: Object.freeze(['distance', 'radial']) },
-]);
-const MEDIA_COMPOSITION_XFADE_TRANSITIONS = Object.freeze(MEDIA_COMPOSITION_TRANSITION_CATEGORIES.flatMap((category) => category.transitions));
-const MEDIA_COMPOSITION_UNSTABLE_XFADE_TRANSITIONS = Object.freeze(['squeezeh', 'squeezev']);
+const {MEDIA_COMPOSITION_TRANSITION_CATEGORIES,MEDIA_COMPOSITION_XFADE_TRANSITIONS,MEDIA_COMPOSITION_UNSTABLE_XFADE_TRANSITIONS}=require('./sceneTransitions.cjs');
 const DEFAULT_POSITION_X = 120;
 const DEFAULT_POSITION_Y = 120;
 const PORT_KIND_TEXT = 'text';
@@ -1183,6 +1166,17 @@ const PIPELINE_NODE_TYPES = Object.freeze({
       endSeconds: 5,
     },
   }),
+  ...Object.fromEntries(['photoEditor', 'sceneEditor'].map(type => {
+    const photo = type === 'photoEditor';
+    const kind = photo ? PORT_KIND_IMAGE : PORT_KIND_VIDEO;
+    return [type, Object.freeze({
+      type, label: photo ? 'Photo Editor' : 'Scene Editor', category: 'Deterministic Media Operations',
+      description: photo ? 'Crop and draw on an image. Review visually or apply saved edits.' : 'Frame and animate a single image or video clip using start and end camera positions.',
+      inputPorts: [{ id: 'visual', label: 'Source', required: true, kind: photo ? PORT_KIND_IMAGE : PORT_KIND_ANY, allowedKinds: photo ? [PORT_KIND_IMAGE] : [PORT_KIND_IMAGE, PORT_KIND_VIDEO] }, ...(photo ? [] : [{id:"captions",label:"Timed captions",kind:PORT_KIND_ANY,required:false,allowedKinds:[PORT_KIND_TEXT,PORT_KIND_FILE]}])],
+      outputPorts: [{ id: kind, label: photo ? 'Edited image' : 'Edited video', kind }],
+      configDefaults: { review: true, recipe: require('./mediaEdits.cjs').defaults[type] },
+    })];
+  })),
   burnSubtitles: Object.freeze({
     type: 'burnSubtitles',
     label: 'Burn Subtitles / Captions',
@@ -1212,6 +1206,7 @@ const PIPELINE_NODE_TYPES = Object.freeze({
     ],
     configDefaults: {
       captionMode: 'auto',
+      wordsPerCaption: 0,
       durationPerCaptionSeconds: 3,
       fontSize: 28,
       outline: 2,
@@ -1260,6 +1255,7 @@ const PIPELINE_NODE_TYPES = Object.freeze({
     configDefaults: {
       outputFormat: 'srt',
       captionMode: 'auto',
+      wordsPerCaption: 0,
       durationPerCaptionSeconds: 3,
     },
   }),
@@ -6730,6 +6726,15 @@ function analyzePipeline(definition = {}, context = {}) {
         }
       }
 
+      if (['exportSubtitles','burnSubtitles'].includes(node.type)) {
+        const words = node.config?.wordsPerCaption ?? 0;
+        if (!Number.isInteger(words) || words < 0 || words > 100)
+          issues.push(buildNodeIssue(node, 'error', 'Choose between 0 and 100 words per caption.'));
+      }
+      if (['photoEditor', 'sceneEditor'].includes(node.type)) {
+        try { require('./mediaEdits.cjs').validateRecipe(node.type, node.config?.recipe); }
+        catch (error) { issues.push(buildNodeIssue(node, 'error', error.message)); }
+      }
       if (node.type === 'burnSubtitles') {
         const videoKinds = getIncomingKindsForNodePort(node, 'video', graph);
         const captionKinds = getIncomingKindsForNodePort(node, 'captions', graph);

@@ -75,7 +75,7 @@ def transcribe_once(audio_path: str, model_name: str, cache_dir: str, device: st
     from faster_whisper import WhisperModel
 
     model = WhisperModel(model_name, device=device, compute_type=compute_type, download_root=cache_dir)
-    segments, info = model.transcribe(audio_path, **{"vad_filter": True, **(options or {})})
+    segments, info = model.transcribe(audio_path, **{"vad_filter": True, "word_timestamps": True, **(options or {})})
     collected_segments = []
     for segment in segments:
         collected_segments.append(
@@ -83,6 +83,10 @@ def transcribe_once(audio_path: str, model_name: str, cache_dir: str, device: st
                 'start': round(float(segment.start), 2),
                 'end': round(float(segment.end), 2),
                 'text': segment.text.strip(),
+                'words': [
+                    {'word': item.word, 'start': round(item.start, 3), 'end': round(item.end, 3)}
+                    for item in (segment.words or []) if item.start is not None and item.end is not None
+                ],
             }
         )
 

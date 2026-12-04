@@ -567,6 +567,13 @@ async function executeRender(input, options) {
       role: 'generated',
     });
     artifact.hyperFramesRender = renderMetadata;
+    if(input?.artifact?.hyperFramesComposition){
+      // Unsupported designs still export as normal videos.
+      try{
+        const edit=require('./editorCaptionImport').compositionEdit(input.artifact.hyperFramesComposition,projectRoot,Number(settings.fps));
+        if(edit)artifact.mediaEdit=edit;
+      }catch(error){await options.logger?.warn?.('Editable sequence unavailable.',{message:error.message});}
+    }
     artifact.metadataPaths = await saveVideoArtifactMetadata(outputPath, artifact);
     return {
       artifact,

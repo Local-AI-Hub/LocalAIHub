@@ -21,6 +21,7 @@ import { formatBytes, formatUsage } from './lib/formatters';
 import { capabilityIsInstalled, evaluateCompatibility, getInstallCapabilities, toolSearchText } from './lib/tool-ui';
 
 const PipelineBuilderPanel = lazy(() => import('./components/PipelineBuilderPanel'));
+const EditorWorkspace = lazy(() => import('./components/EditorWorkspace'));
 const RecorderPanel = lazy(() => import('./components/RecorderPanel'));
 
 const EMPTY_STATE = {
@@ -158,7 +159,9 @@ export default function App() {
   const [launchProgressMap, setLaunchProgressMap] = useState({});
   const [updateProgressMap, setUpdateProgressMap] = useState({});
   const [toasts, setToasts] = useState([]);
-  const [activeTab, setActiveTab] = useState('home');
+  const [activeTab, commitActiveTab] = useState('home');
+  const editorLeave=useRef(null);
+  const [editorEntry, setEditorEntry] = useState(null);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(getInitialSidebarCollapsed);
   const [visitedTabs, setVisitedTabs] = useState(() => new Set(['home']));
   const [visitedActions, setVisitedActions] = useState(() => new Set());
@@ -252,6 +255,7 @@ export default function App() {
   });
   const liveResourcesRef = useRef(null);
   const lastDiskRefreshAtRef = useRef(0);
+  const editorReturn = useRef({tab:'home',target:''});
   const activeTabRef = useRef(activeTab);
   activeTabRef.current = activeTab;
 
@@ -453,7 +457,13 @@ export default function App() {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }
 
+  function setActiveTab(tab){
+    if(tab!=='editors'&&editorLeave.current){editorLeave.current(()=>commitActiveTab(tab));return;}
+    commitActiveTab(tab);
+  }
+
   function navigateToTab(tab, target = '') {
+    if(tab==='editors' && activeTab!=='editors'){setEditorEntry(null);editorReturn.current={tab:activeTab,target:''};}
     setPipelineEntryTarget(tab === 'pipelines' ? target : '');
     if (tab === 'pipelines') {
       setPipelineEntryRevision((current) => current + 1);
@@ -2092,7 +2102,8 @@ export default function App() {
     );
   }
 
-  const containedTab = ['home', 'library', 'store', 'models', 'recorder', 'pipelines', 'statistics', 'settings'].includes(activeTab);
+  const containedTab = ['home', 'library', 'store', 'models', 'recorder', 'editors', 'pipelines', 'statistics', 'settings'].includes(activeTab);
+  const editing=activeTab==='editors';
   const shellGridClassName = sidebarCollapsed
     ? `mx-auto grid ${CONTAINED_CONTENT_MAX_WIDTH_CLASS} grid-cols-1 grid-rows-[auto,minmax(0,1fr)] gap-3 ${containedTab ? 'xl:h-full xl:min-h-0' : ''}`
     : `mx-auto grid ${CONTAINED_CONTENT_MAX_WIDTH_CLASS} gap-5 xl:grid-cols-[280px,minmax(0,1fr)] ${containedTab ? 'xl:h-full xl:min-h-0' : ''}`;
@@ -2102,9 +2113,9 @@ export default function App() {
   const mainClassName = containedTab ? 'flex min-h-0 min-w-0 flex-col gap-5 overflow-hidden' : 'min-w-0 space-y-5';
 
   return (
-    <div className={appShellClassName}>
-      <div className={shellGridClassName}>
-        <Sidebar
+    <div className={editing?'h-dvh overflow-hidden bg-slate-950 text-white':appShellClassName}>
+      <div className={editing?'h-full':shellGridClassName}>
+        {!editing && <Sidebar
           activeTab={activeTab}
           collapsed={sidebarCollapsed}
           hardware={appState.hardware}
@@ -2119,10 +2130,10 @@ export default function App() {
           pipelineRunStatus={pipelineRunStatus}
           recordingStatus={activeRecording ? 'Recording' : ''}
           storeCount={availableStoreTools.length}
-        />
+        />}
 
-        <main className={mainClassName}>
-          {activeTab !== 'home' ? (
+        <main className={editing?'h-full min-w-0':mainClassName}>
+          {activeTab !== 'home' && !editing ? (
             <ResourceStrip
               activeTab={activeTab}
               installedCount={libraryCount}
@@ -2418,9 +2429,14 @@ export default function App() {
             <Suspense fallback={<div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-sm text-slate-300">Loading Recorder...</div>}>
               <RecorderPanel activeRecording={activeRecording} onToast={pushToast} />
             </Suspense>
+          ) : activeTab === 'editors' ? (
+            <Suspense fallback={<p>Loading editors…</p>}>
+              <EditorWorkspace leaveRef={editorLeave} onBack={()=>navigateToTab(editorReturn.current.tab,editorReturn.current.target)} initialProject={editorEntry} onSelected={setEditorEntry} />
+            </Suspense>
           ) : activeTab === 'pipelines' ? (
             <Suspense fallback={<div className="rounded-2xl border border-white/10 bg-white/5 p-6 text-sm text-slate-300">Loading Pipelines...</div>}>
               <PipelineBuilderPanel
+                onOpenEditor={project => { editorReturn.current={tab:'pipelines',target:'outputs'}; setEditorEntry(project); setActiveTab('editors'); }}
                 busyMap={busyMap}
                 graphWorkflowPresets={appState.graphWorkflowPresets}
                 hardware={appState.hardware}
@@ -2497,7 +2513,7 @@ export default function App() {
         </main>
       </div>
 
-      <div className="pointer-events-none fixed right-5 top-5 z-50 space-y-3">
+      <div className={`pointer-events-none fixed right-5 z-50 space-y-3 ${editing ? 'bottom-5' : 'top-5'}`}>
         {toasts.map((toast) => (
           <Toast key={toast.id} onDismiss={dismissToast} toast={toast} />
         ))}

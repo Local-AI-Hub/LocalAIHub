@@ -22,7 +22,11 @@ async function main() {
   archive.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
   for (const file of ['server.cjs', 'client.cjs', 'contracts.cjs', 'bridge.cjs']) archive.file(path.join(root, 'electron', 'agent', file), { name: file });
   await archive.finalize(); await completion;
-  console.log(`Built ${target}`);
+  const releaseDirectory = path.join(root, 'release', version);
+  fs.mkdirSync(releaseDirectory, { recursive: true });
+  const releaseExtension = path.join(releaseDirectory, `LocalAIHub-${version}.mcpb`);
+  fs.copyFileSync(target, releaseExtension);
+  console.log(`Built ${target} and ${releaseExtension}`);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
 

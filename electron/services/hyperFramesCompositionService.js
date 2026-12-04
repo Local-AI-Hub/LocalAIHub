@@ -67,21 +67,7 @@ function sceneTimings(items, planArtifact, settings, narrationDuration) {
   if (narrationDuration > cursor+0.1) throw new Error('Narration is longer than the visual timeline. Extend the scene plan or provide more visual duration.');
   return {scenes,duration:cursor};
 }
-function parseSubtitleFile(text) {
-  const cues=[];
-  function seconds(value) {const parts=value.replace(',','.').split(':').map(Number); return parts.reduce((total,n)=>total*60+n,0);}
-  for (const block of String(text).replace(/^\uFEFF/,'').split(/\r?\n\s*\r?\n/)) {
-    const lines=block.trim().split(/\r?\n/);
-    if (/^(WEBVTT|NOTE|STYLE|REGION)\b/.test(lines[0])) continue;
-    const index=lines.findIndex(line=>line.includes('-->'));
-    if (index<0) { if (block.trim()) throw new Error('A subtitle cue is missing its timing line.'); continue; }
-    const timing=lines[index].match(/^((?:\d{2,}:)?\d{2}:\d{2}[,.]\d{3})\s+-->\s+((?:\d{2,}:)?\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?$/);
-    if (!timing) throw new Error('A subtitle timing line is invalid. Use standard SRT or WebVTT timestamps.');
-    cues.push({startSeconds:seconds(timing[1]),endSeconds:seconds(timing[2]),text:lines.slice(index+1).join('\n')});
-  }
-  if (!cues.length) throw new Error('The subtitle file has no timed captions.');
-  return cues;
-}
+const {parseSubtitleFile}=require('../shared/editorCaptions.cjs');
 async function captionsFor(artifact, settings, duration) {
   if (!artifact) return [];
   let captions;
@@ -162,7 +148,9 @@ async function composeHyperFramesProject(inputs,options={}) {
     await fs.ensureDir(path.join(projectRoot,'assets','vendor'));
     await fs.copyFile(getHyperFramesAuthoringRuntimeSourcePath(),path.join(projectRoot,'assets','vendor','localaihub-gsap-runtime.js'));
     checkCanceled(options.cancelSignal);
-    const composition={schemaVersion:1,settings,durationSeconds:timeline.duration,scenes:timeline.scenes,captionCount:captions.length,narration:narration || null,scenePlanTitle:inputs.plan?.plan?.title || null};
+    const words=inputs.captions?.transcription?.segments?.flatMap(s=>s.words||[])||[];
+    const editableCaptions=captions.map(c=>({...c,words:words.filter(w=>w.start>=c.startSeconds-.005&&w.start<c.endSeconds)}));
+    const composition={schemaVersion:1,captions:editableCaptions,settings,durationSeconds:timeline.duration,scenes:timeline.scenes,captionCount:captions.length,narration:narration || null,scenePlanTitle:inputs.plan?.plan?.title || null};
     await fs.writeJson(path.join(projectRoot,'composition.json'),composition,{spaces:2});
     const artifact=await buildFileArtifact(path.join(projectRoot,'index.html'),{kind:'file',role:'generated',displayName:settings.title});
     artifact.hyperFramesComposition=composition;

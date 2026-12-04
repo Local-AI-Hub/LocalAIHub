@@ -1701,6 +1701,7 @@ async function buildFileArtifact(filePath, options = {}) {
   const previewKind = getArtifactPreviewKind(kind, mimeType, isAnimated);
   const artifact = {
     kind,
+    ...(options.mediaEdit ? { mediaEdit: options.mediaEdit } : {}),
     attachmentKind: getArtifactAttachmentKind(mimeType),
     displayName: String(options.displayName || path.basename(resolvedPath)).trim() || path.basename(resolvedPath),
     fileName: path.basename(resolvedPath),
@@ -2159,7 +2160,7 @@ async function saveImageArtifactMetadata(filePath, artifact) {
   const imageTransformation = serializeImageTransformationForUi(artifact?.imageTransformation);
   const videoFrameExtraction = serializeVideoFrameExtractionForUi(artifact?.videoFrameExtraction);
   const imageNormalization = serializeImageNormalizationForUi(artifact?.imageNormalization);
-  if (!imageGeneration && !imageTransformation && !videoFrameExtraction && !imageNormalization) {
+  if (!artifact?.mediaEdit && !imageGeneration && !imageTransformation && !videoFrameExtraction && !imageNormalization) {
     return [];
   }
 
@@ -2169,6 +2170,7 @@ async function saveImageArtifactMetadata(filePath, artifact) {
     fileName: String(artifact?.fileName || '').trim(),
     formatLabel: String(artifact?.formatLabel || '').trim(),
     height: Number(artifact?.height || 0) || 0,
+    mediaEdit: artifact?.mediaEdit,
     imageGeneration,
     imageTransformation,
     imageNormalization,
@@ -2193,13 +2195,14 @@ async function saveVideoArtifactMetadata(filePath, artifact) {
   const hyperFramesRender = artifact?.hyperFramesRender && typeof artifact.hyperFramesRender === 'object'
     ? serializeArtifactForUi(artifact.hyperFramesRender)
     : null;
-  if (!compositionExport && !videoGeneration && !videoStitch && !videoNormalization && !mediaTrim && !subtitleBurn && !hyperFramesRender) {
+  if (!artifact?.mediaEdit && !compositionExport && !videoGeneration && !videoStitch && !videoNormalization && !mediaTrim && !subtitleBurn && !hyperFramesRender) {
     return [];
   }
 
-  const suffix = (videoGeneration || videoStitch || videoNormalization || mediaTrim || subtitleBurn || hyperFramesRender) ? '.video.json' : '.composition-export.json';
+  const suffix = (artifact?.mediaEdit || videoGeneration || videoStitch || videoNormalization || mediaTrim || subtitleBurn || hyperFramesRender) ? '.video.json' : '.composition-export.json';
   const metadataPath = path.join(path.dirname(filePath), path.basename(filePath, path.extname(filePath)) + suffix);
   await fs.writeJson(metadataPath, {
+    mediaEdit: artifact?.mediaEdit,
     compositionExport,
     displayName: String(artifact?.displayName || '').trim(),
     fileName: String(artifact?.fileName || '').trim(),
@@ -2288,6 +2291,7 @@ async function saveArtifactIntoDirectory(directoryPath, artifact, options = {}) 
     audioStitch: artifact.audioStitch,
     compositionExport: artifact.compositionExport,
     displayName: artifact.displayName || options.baseName || path.basename(filePath),
+    mediaEdit: artifact.mediaEdit,
     imageTransformation: artifact.imageTransformation,
     videoFrameExtraction: artifact.videoFrameExtraction,
     videoGeneration: artifact.videoGeneration,
@@ -2663,6 +2667,7 @@ async function copyArtifactToOutput(artifact, runDirectories, options = {}) {
     compositionExport: artifact.compositionExport,
     displayName: title,
     hyperFramesRender: artifact.hyperFramesRender,
+    mediaEdit: artifact.mediaEdit,
     imageTransformation: artifact.imageTransformation,
     videoFrameExtraction: artifact.videoFrameExtraction,
     videoGeneration: artifact.videoGeneration,

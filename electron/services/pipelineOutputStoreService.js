@@ -249,8 +249,10 @@ async function buildDiscoveredFileArtifact(filePath) {
     audioTransformation: audioMetadata?.audioTransformation,
     compositionExport: compositionExportMetadata?.compositionExport,
     displayName: path.basename(normalizedFilePath),
+    mediaEdit: imageMetadata?.mediaEdit || videoMetadata?.mediaEdit,
     imageTransformation: imageMetadata?.imageTransformation,
     videoGeneration: videoMetadata?.videoGeneration,
+    subtitleBurn: videoMetadata?.subtitleBurn,
     role: 'output',
   });
 

@@ -277,6 +277,8 @@ function createSystemAudioRecordingService(dependencies = {}) {
 
     const metadata = {
       schemaVersion: 2,
+      outputFolder: !pipelineStorage && input.outputFolder
+        ? await require('./namedFolderService').createFolder(recordingsRoot, path.join(recordingsRoot, '.folders'), input.outputFolder) : '',
       id,
       status: 'recording',
       backend: 'electron',

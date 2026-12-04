@@ -448,7 +448,50 @@ async function assertNoLinks(fsApi, rootPath, candidatePath) {
   }
 }
 
+const namedFolders = require('./namedFolderService');
 function createRecordingService(dependencies = {}) {
+  let organization = Promise.resolve();
+  let otherActiveRecording = () => null;
+  function organize(action) {
+    const task = organization.then(action);
+    organization = task.catch(() => {});
+    return task;
+  }
+  function isActive(id) {
+    return activeRecording?.metadata?.id === id || otherActiveRecording()?.id === id;
+  }
+  async function listRecordingFolders() {
+    const { recordingsRoot } = await getRecordingRoots();
+    return namedFolders.listFolders(recordingsRoot, path.join(recordingsRoot, '.folders'));
+  }
+  async function createRecordingFolder(name) {
+    const { recordingsRoot } = await getRecordingRoots();
+    return namedFolders.createFolder(recordingsRoot, path.join(recordingsRoot, '.folders'), name);
+  }
+  async function moveRecording(id, folder) {
+    if (isActive(id)) throw new Error('Stop the active recording before moving it.');
+    if (typeof folder !== 'string') throw new Error('Choose a recording folder.');
+    const recording = await findRecording(id);
+    const { recordingsRoot } = await getRecordingRoots();
+    await assertNoLinks(fsApi, recordingsRoot, recording.sidecarPath);
+    const metadata = await fsApi.readJson(recording.sidecarPath);
+    metadata.outputFolder = folder ? await createRecordingFolder(folder) : '';
+    await writeJsonAtomic(fsApi, recording.sidecarPath, metadata);
+    return { id, outputFolder: metadata.outputFolder };
+  }
+  async function deleteRecordingFolder(value, options) {
+    const name = namedFolders.nameOf(value);
+    const folder = (await listRecordingFolders()).find(f => f.toLowerCase() === name.toLowerCase());
+    if (!folder) throw new Error('That recording folder no longer exists.');
+    const { recordingsRoot } = await getRecordingRoots();
+    const members = (await readRecentRecordings()).filter(r => r.outputFolder === folder);
+    if (members.some(r => isActive(r.id))) throw new Error('Stop the active recording before deleting its folder.');
+    for (const recording of members) await deleteRecordingFiles(recording, recordingsRoot, options);
+    const marker = path.join(recordingsRoot, '.folders', folder);
+    await assertNoLinks(fsApi, recordingsRoot, marker);
+    await fsApi.rmdir(marker);
+    return { deletedCount: members.length, message: 'Recording folder deleted.' };
+  }
   const fsApi = dependencies.fs || fs;
   const spawnProcess = dependencies.spawn || spawn;
   const ensureStorageFn = dependencies.ensureStorage || ensureStorage;
@@ -626,6 +669,8 @@ function createRecordingService(dependencies = {}) {
 
     const metadata = {
       schemaVersion: 2,
+      outputFolder: !pipelineStorage && input.outputFolder
+        ? await require('./namedFolderService').createFolder(recordingsRoot, path.join(recordingsRoot, '.folders'), input.outputFolder) : '',
       id,
       status: 'recording',
       backend: 'ffmpeg',
@@ -806,7 +851,7 @@ function createRecordingService(dependencies = {}) {
     await assertNoLinks(fsApi, recordingsRoot, directoryPath);
     const entries = await fsApi.readdir(directoryPath, { withFileTypes: true });
     for (const entry of entries) {
-      if (entry.isSymbolicLink()) {
+      if (entry.isSymbolicLink() || (directoryPath === recordingsRoot && entry.name === '.folders')) {
         continue;
       }
       const entryPath = path.join(directoryPath, entry.name);
@@ -848,7 +893,7 @@ function createRecordingService(dependencies = {}) {
     }
   }
 
-  async function listRecentRecordings(options = {}) {
+  async function readRecentRecordings() {
     const { recordingsRoot } = await getRecordingRoots();
     const sidecars = [];
     await collectSidecars(recordingsRoot, sidecars, recordingsRoot);
@@ -859,7 +904,14 @@ function createRecordingService(dependencies = {}) {
       records.push(...entries.filter(Boolean));
     }
     records.sort((left, right) => new Date(right.startedAt || 0) - new Date(left.startedAt || 0));
-    return records.slice(0, Math.max(1, Math.min(250, Number(options.limit || 100))));
+    return records;
+  }
+
+  async function listRecentRecordings(options = {}) {
+    const records = await readRecentRecordings();
+    const filtered = options.folder === undefined ? records : records.filter(r => (r.outputFolder || '') === options.folder);
+    const offset = Math.max(0, Number(options.offset) || 0);
+    return filtered.slice(offset, offset + Math.max(1, Math.min(250, Number(options.limit || 100))));
   }
 
   async function findRecording(id) {
@@ -913,11 +965,15 @@ function createRecordingService(dependencies = {}) {
   }
 
   async function deleteRecording(id, options = {}) {
-    if (activeRecording?.metadata?.id === id) {
+    if (isActive(id)) {
       throw new Error('Stop or cancel the active recording before deleting it.');
     }
     const recording = await findRecording(id);
     const { recordingsRoot } = await getRecordingRoots();
+    return deleteRecordingFiles(recording, recordingsRoot, options);
+  }
+  async function deleteRecordingFiles(recording, recordingsRoot, options) {
+    const id = recording.id;
     const deletionPaths = [recording.outputPath, recording.sidecarPath].filter(Boolean);
     for (const targetPath of deletionPaths) {
       if (!isPathInside(recordingsRoot, targetPath)) {
@@ -957,7 +1013,7 @@ function createRecordingService(dependencies = {}) {
       }
     }
 
-    emit({ type: 'recording-deleted', active: null, recording: { id }, message: 'Recording deleted.' });
+    emit({ type: 'recording-deleted', active: getActiveRecording() || otherActiveRecording(), recording: { id }, message: 'Recording deleted.' });
     return { id, deletionMode: options.deleteMode === 'trash' ? 'trash' : 'permanent', message: 'Recording deleted.' };
   }
 
@@ -970,7 +1026,13 @@ function createRecordingService(dependencies = {}) {
 
   return {
     cancelRecording,
-    deleteRecording,
+    organize,
+    listRecordingFolders,
+    createRecordingFolder: name => organize(() => createRecordingFolder(name)),
+    moveRecording: (id, folder) => organize(() => moveRecording(id, folder)),
+    deleteRecordingFolder: (name, options) => organize(() => deleteRecordingFolder(name, options)),
+    setOtherActiveRecording: getter => { otherActiveRecording = getter; },
+    deleteRecording: (id, options) => organize(() => deleteRecording(id, options)),
     disposeRecording,
     getActiveRecording,
     listDevices,
@@ -987,6 +1049,12 @@ function createRecordingService(dependencies = {}) {
 const defaultService = createRecordingService();
 
 module.exports = {
+  withRecordingOrganization: defaultService.organize,
+  listRecordingFolders: defaultService.listRecordingFolders,
+  createRecordingFolder: defaultService.createRecordingFolder,
+  moveRecording: defaultService.moveRecording,
+  deleteRecordingFolder: defaultService.deleteRecordingFolder,
+  setOtherActiveRecording: defaultService.setOtherActiveRecording,
   cancelRecording: (...args) => defaultService.cancelRecording(...args),
   deleteRecording: (...args) => defaultService.deleteRecording(...args),
   disposeRecording: (...args) => defaultService.disposeRecording(...args),

@@ -66,6 +66,22 @@ function createOperations(deps) {
         if (!tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');
         return deps.diagnostics(tool, args.maxChars, args.referenceOffset);
       }
+      case 'hub_editor_audition': return deps.editorProjects.audition(args);
+      case 'hub_editor_sample_color': return deps.editorProjects.sampleColor(args);
+      case 'hub_editor_import_captions': {
+        if(Boolean(args.filePath)===Boolean(args.outputId))throw Error('Choose one subtitle file or Whisper output.');
+        const artifact=args.outputId?(await deps.listOutputs()).find(o=>o.id===args.outputId)?.artifact:{kind:'file',filePath:args.filePath};
+        if(!artifact)throw Error('Choose an existing caption source.');
+        return require('../services/editorCaptionImport').readTrack(artifact);
+      }
+      case 'hub_editor_presets': return deps.editorProjects.presets(args);
+      case 'hub_editor_photo_analysis': return deps.editorProjects.analyze(args);
+      case 'hub_editor_clip_info': return deps.editorProjects.clipInfo(args);
+      case 'hub_editor_projects': return deps.editorProjects.list();
+      case 'hub_editor_open': return deps.editorProjects.open(args.projectId);
+      case 'hub_editor_create': return deps.editorProjects.create(args);
+      case 'hub_editor_update': return deps.editorProjects.change({...args,preserveDeliveryRange:true});
+      case 'hub_editor_preview': return deps.editorProjects.preview(args);
       case 'hub_job_status': {
         const job = jobs.get(args.jobId);
         if (!job) throw fault('JOB_NOT_FOUND', 'That job is not available in this app session.');
@@ -79,10 +95,11 @@ function createOperations(deps) {
         if (job?.action !== 'install') throw fault('JOB_NOT_FOUND', 'Choose an agent model install job.');
         return deps.modelManager.cancel(job);
       }
+      case 'hub_editor_export':
       case 'hub_tool_action':
       case 'hub_model_install':
       case 'hub_model_uninstall': {
-        const key = JSON.stringify([name, args.toolId, args.action, args.selectionId, args.choiceIndex, Boolean(args.lowDiskConfirmed), args.removalId]);
+        const key = JSON.stringify([name, args.toolId, args.action, args.selectionId, args.choiceIndex, Boolean(args.lowDiskConfirmed), args.removalId, args.projectId, args.revision]);
         const previous = jobRequests.get(args.requestId);
         if (previous) {
           if (previous.key !== key) throw fault('REQUEST_CONFLICT', 'That request ID was used for another tool action or model operation.');
@@ -90,7 +107,11 @@ function createOperations(deps) {
         }
         if (jobs.size >= 1000) throw fault('SESSION_LIMIT', 'Restart the Hub before starting more agent jobs.');
         let tool, action, perform;
-        if (name === 'hub_model_install') {
+        if (name === 'hub_editor_export') {
+          tool = {id:'editor'};
+          action = 'export';
+          perform = () => deps.editorProjects.export(args);
+        } else if (name === 'hub_model_install') {
           const selection = await deps.modelManager.resolveSelection(args);
           tool = selection.tool;
           action = 'install';
@@ -182,10 +203,27 @@ function createOperations(deps) {
           throw fault('REVIEW_EXPIRED', 'Read the current pending validation on an agent-started run.');
         }
         if (name === 'hub_review_decision') return deps.execution.resumePipelineValidation(run.runId, args);
+        if (review.reviewContext?.editorType) return deps.previewEditor(run, review, args);
         if (review.artifact?.kind !== 'image') throw fault('NO_REVIEW_IMAGE', 'This validation is not reviewing an image.');
         return deps.inspectMedia({ id: review.requestId, outputPath: review.artifact.filePath, kind: 'image' }, { preview: true });
       }
       case 'hub_cancel_run': return deps.execution.cancelPipelineRun(args.runId);
+      case 'hub_recordings': {
+        if (args.unfiled && args.folder) throw fault('INVALID_ARGUMENT', 'Choose either a named folder or Unfiled.');
+        const rows = await deps.recordings.listRecentRecordings({...args, folder: args.unfiled ? '' : args.folder});
+        return rows.map(({id, fileName, startedAt, mode, status, outputFolder = '', outputPath}) =>
+          ({id, fileName, startedAt, mode, status, outputFolder, outputPath}));
+      }
+      case 'hub_recording_folders': return deps.recordings.listRecordingFolders();
+      case 'hub_create_recording_folder': return { folder: await deps.recordings.createRecordingFolder(args.folder) };
+      case 'hub_move_recording': return deps.recordings.moveRecording(args.recordingId, args.folder ?? '');
+      case 'hub_output_folders': return deps.listOutputFolders();
+      case 'hub_create_output_folder': return { folder: await deps.createOutputFolder(args.folder) };
+      case 'hub_move_output': {
+        const output = (await deps.listOutputs()).find(o => o.id === args.outputId);
+        if (!output) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
+        return deps.moveOutput(output.outputPath, args.folder || '');
+      }
       case 'hub_outputs': return (await deps.listOutputs()).filter(o => !args.runId || o.runId === args.runId);
       case 'hub_read_output': {
         const output = (await deps.listOutputs()).find(o => o.id === args.outputId);

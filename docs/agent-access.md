@@ -135,3 +135,38 @@ Call `hub_node_types` with a node type to read its config fields, nested inferen
 For example, an Ollama Model Step can set `ollamaOptions` to `{"temperature":0,"seed":42,"num_predict":256}`. An RVC audio transform can set `rvcInference` to `{"pitchChange":-3,"pitchMethod":"harvest","indexRate":0}`. Put settings for the Map Collection reviewer inside `perItemValidation`. Omitting inference overrides preserves the backend defaults.
 
 Use the configured values in the node's `config` in a draft or retrieved pipeline. Validate the complete definition with `hub_validate_pipeline`, then persist it with `hub_save_pipeline`. Previewing a node leaves the saved pipeline untouched.
+
+### Editor projects
+
+Call `hub_editor_create` with just `{"type":"photoEditor"}` for a blank canvas or `{"type":"sceneEditor"}` for an empty timeline. To start from media, also supply either `filePath` or a saved `outputId`. Set `reopen` on a saved edited output to reopen its project or import its original edit recipe. Use `hub_editor_projects` and `hub_editor_open` to find and read existing work. Project IDs are persistent. Layer, asset, sequence, track, and clip IDs are scoped to their project.
+
+Pass the current revision to `hub_editor_update`. The edit action accepts the recipe returned by open. Preserve existing stroke IDs and omit the ID when adding a stroke. Each edit autosaves. Save creates a checkpoint, restore returns to that checkpoint, and saveAs creates an independent named copy. Relink takes a replacement file path of the same media kind. After a revision conflict, open the latest version before editing again.
+
+Use `hub_editor_preview` to inspect a photo or a timed scene frame. Use `hub_editor_export` with a revision and request ID, then poll `hub_job_status`. Its result includes a run ID for `hub_outputs`. In a paused editor node, open the project ID in `pendingValidation.reviewContext` and use the same operations. A pass decision without an explicit recipe applies the project's current edits.
+
+Editor project recipes also support editable photo objects and timelines at 24, 25, 30, 50, or 60 fps (default 30). For photo objects, the order of strokes is the paint order. Use shape brush, line, arrow or text. Points, stroke width and fontSize are normalized to the image (width for sizes). Text takes a local font family and a text string with optional newlines. Scale, rotation in degrees, hidden and locked apply to individual objects. Unlock a layer before editing it.
+
+To convert a single-clip Video project, add timeline to its recipe. Reuse the existing sequence, visual track and first clip IDs from open. Create UUIDs for additional tracks and clips. Start with three tracks in order (visual, narration, music), each with id, kind, locked and clips. Append repeatable overlay, title, effects, music or narration tracks as needed. Later overlay tracks composite above earlier ones. Every clip has id, filePath, inFrame and frames. A null visual filePath uses the project source. Visual clips play consecutively in array order and can have start and end camera objects with zoom, x and y. Audio clips have a local filePath and an additional at field for their start frame on the sequence. Timelines created blank use autoLength, so audio can extend past the visuals or play on its own. Older timelines without autoLength end with the visual sequence. Change locked to false in a separate edit before modifying a locked track. Existing single-clip recipes remain supported.
+Use hub_editor_clip_info with a local filePath to read its frame count, dimensions, audio presence and waveform peaks before placing a clip.
+
+### Media dependencies, atomic edits and photo masks
+
+Open a project to inspect `media`. Each asset has a project-scoped ID, local path, kind, missing flag and list of uses with clip or layer IDs. Unused imports stay in the bin. `missingDependencies` lists missing files used in the project. `missingSource` identifies a missing primary source. For `hub_editor_update`, supply the current project ID and revision and one of these actions.
+
+| Action | Arguments | Result |
+| --- | --- | --- |
+| `importMedia` | `files` or `folderPath` | Imports references. Folder imports include supported media in subfolders. |
+| `relinkAsset` | `assetId`, `filePath` | Replaces every use of the asset while retaining its ID. |
+| `relinkFolder` | `fromFolder`, `folderPath` | Resolves relative paths under the replacement folder, verifying the entire move before committing. |
+| `batch` | `operations` | Applies an ordered group as one revision and undo step. A failure leaves the previous revision intact. |
+
+For example, split and move a visual clip with `[{"kind":"splitClip","id":"<clip UUID>","frame":217,"newId":"<new UUID>"},{"kind":"moveClip","id":"<new UUID>","index":2}]`. The split position is an absolute sequence frame. Pass `snap:true` to snap a split or timed move within three frames of a cut or caption boundary. Use `placeAsset` with an asset ID to create an image layer or timeline clip. Inspect the returned recipe and `affectedIds` after a batch.
+
+Photo recipes store reusable `selection` geometry. Copy it to `sourceEffects.mask` or an image layer's `effects.mask` for a persistent visibility mask. Rectangles and ellipses use two normalized corners, freehand uses a polygon, and color selections take a hex color and normalized tolerance. Feather and brush radius are fractions of the target image width (color feather smooths the color threshold). Invert reverses base coverage; ordered paint/erase strokes modify it afterward. Effects retain the original file and accept brightness, contrast, saturation and temperature under `adjustments`, black/white/gamma under `levels`, and an ordered piecewise-linear `curve`. Image-layer blend modes are normal, multiply, screen, overlay, darken and lighten.
+
+
+### Precision video edits and range audition
+
+Use revision-checked batches for track creation, naming, reordering, and removal of empty additional tracks. Use `insertClip`, `overwriteClip`, and `insertGap` at an absolute frame on the main picture track. Inserting advances later picture and linked media; independently timed clips keep their positions. Overwriting replaces the covered picture and its corresponding linked segments. Roll the incoming cut with `rollEdit` or change the source interval with `slipClip`, using signed `deltaFrames`. Link a timed clip to a visual anchor with `linkClip` and detach it with `unlinkClip`. The three base tracks remain first for compatibility. Projects support up to 32 tracks, 256 clips per track and ten minutes total.
+
+Call `hub_editor_audition` with a project ID, revision, startFrame (inclusive) and endFrame (exclusive) for up to 30 seconds of mixed playback. Optional preview sizes are 360, 640 and 960 pixels. The result contains a local video resource link, native MP3 audio, a stereo peak waveform and measurements taken on the mixed PCM before lossy encoding. The pre-limiter overload count is separate from output sample clipping. Integrated LUFS can be null for silence or ranges too short for gating. Identical render windows and source file signatures reuse cached results. The last 16 previews per project are retained; local video playback depends on the MCP client.

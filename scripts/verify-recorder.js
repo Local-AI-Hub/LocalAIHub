@@ -383,7 +383,8 @@ async function verifySystemAudioLifecycle(tempRoot) {
 
   const recordingsRoot = path.join(tempRoot, 'system-audio-recordings');
   const harness = createSystemAudioHarness(recordingsRoot);
-  const started = await harness.service.startRecording({ mode: 'systemAudio', systemAudio: true, displayId: 'display-primary' }, { displays });
+  const started = await harness.service.startRecording({ mode: 'systemAudio', outputFolder:'Interviews', systemAudio: true, displayId: 'display-primary' }, { displays });
+  assert.strictEqual(started.outputFolder, 'Interviews');
   assert.strictEqual(started.backend, 'electron', 'Electron recording metadata should identify its backend.');
   assert.strictEqual(started.systemAudio, true, 'Electron recording metadata should identify system audio.');
   assert.deepStrictEqual(started.audioSources, ['systemAudio'], 'Electron recording metadata should contain composable audio sources.');
@@ -471,6 +472,26 @@ async function verifyListingAndDeletion(tempRoot) {
   assert(!listed.some((entry) => entry.id === 'recording-misdirected-1234'), 'A sidecar must not claim another recording file inside the managed root.');
   assert.strictEqual(listed.filter((entry) => entry.id).length, 1, 'Malformed sidecars should be ignored.');
 
+  const { createOperations } = require('../electron/agent/operations.cjs');
+  const ops = createOperations({recordings:harness.service});
+  await ops.dispatch('hub_create_recording_folder',{folder:'Archive'});
+  assert.deepStrictEqual(await ops.dispatch('hub_recording_folders',{}),['Archive']);
+  assert.deepStrictEqual(await ops.dispatch('hub_recordings',{folder:'Archive'}),[]);
+  const legacy = await fs.readJson(sidecarPath);
+  delete legacy.outputFolder;
+  await fs.writeJson(sidecarPath,legacy);
+  assert.equal((await ops.dispatch('hub_recordings',{unfiled:true}))[0].id,completed.id);
+  await ops.dispatch('hub_move_recording',{recordingId:completed.id,folder:'archive'});
+  assert.equal((await ops.dispatch('hub_recordings',{folder:'Archive'}))[0].outputFolder,'Archive');
+  await ops.dispatch('hub_move_recording',{recordingId:completed.id});
+  assert.deepStrictEqual(await ops.dispatch('hub_recordings',{folder:'Archive'}),[]);
+  const second = await harness.service.startRecording({mode:'screen',outputFolder:'Archive'});
+  await assert.rejects(harness.service.deleteRecordingFolder('Archive',{deleteMode:'permanent'}), /active recording/);
+  await harness.service.stopRecording();
+  await harness.service.deleteRecordingFolder('Archive',{deleteMode:'permanent'});
+  assert(!await fs.pathExists(second.outputPath));
+  assert(await fs.pathExists(started.outputPath));
+  assert.deepStrictEqual(await ops.dispatch('hub_recording_folders',{}),[]);
   await harness.service.deleteRecording(completed.id, { deleteMode: 'permanent' });
   assert(!(await fs.pathExists(started.outputPath)), 'Permanent deletion should remove the recording file.');
   assert(!(await fs.pathExists(sidecarPath)), 'Permanent deletion should remove the recording sidecar.');

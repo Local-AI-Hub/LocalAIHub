@@ -75,6 +75,7 @@ class Segment:
         self.start = start
         self.end = end
         self.text = text
+        self.words = []
 
 
 class Info:
@@ -91,7 +92,8 @@ class WhisperModel:
         if device == 'cuda' and compute_type in {'float16', 'int8_float16'}:
             raise RuntimeError(f'Requested {compute_type} compute type, but the target device or backend do not support efficient {compute_type} computation.')
 
-    def transcribe(self, audio_path, vad_filter=True):
+    def transcribe(self, audio_path, vad_filter=True, word_timestamps=False):
+        assert word_timestamps
         append_attempt({'stage': 'transcribe', 'device': self.device, 'computeType': self.compute_type, 'audioPath': audio_path, 'vadFilter': bool(vad_filter)})
         if self.device == 'cuda':
             raise RuntimeError('Library cublas64_12.dll is not found or cannot be loaded')

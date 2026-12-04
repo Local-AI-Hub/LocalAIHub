@@ -36,6 +36,14 @@ function getOperations() {
       withIdlePipeline: operation => require('./pipelineExecutionService').withIdlePipelineForToolAction(operation),
     }),
     importHyperFramesProject: args => require('./hyperFramesProjectService').importHyperFramesProject(args),
+    editorProjects: require('./editorProjectService'),
+    async previewEditor(run, review, args) {
+      if (review.reviewContext.projectId) {
+        const project = await require('./editorProjectService').open(review.reviewContext.projectId);
+        review = {...review, artifact:project.asset, reviewContext:{...review.reviewContext, recipe:project.recipe}};
+      }
+      return require('./mediaEditorService').previewEditor(run, review, args, inspectMedia);
+    },
     inspectMedia,
     deliverMedia,
     toolCapabilities: id => require('../shared/pipelineCapabilities.cjs').getToolPipelineCapabilities(id),
@@ -48,6 +56,11 @@ function getOperations() {
     execution: require('./pipelineExecutionService'),
     listTools: listModelTools,
     listModels: tool => require('./modelService').listDownloadedModels(tool),
+    recordings: require('./recordingService'),
+    listOutputFolders: () => require('./pipelineOutputFolders').listOutputFolders(),
+    createOutputFolder: name => require('./pipelineOutputFolders').createOutputFolder(name),
+    moveOutput: (file, folder) => require('./pipelineExecutionService').withIdlePipelineForToolAction(() =>
+      require('./pipelineOutputStoreService').moveOutputToFolder(file, folder)),
     listOutputs: () => require('./pipelineOutputStoreService').listPipelineOutputs(),
     runsRoot: () => path.join(config.getAppPaths().runtimesRoot, 'pipeline-runs'),
   });

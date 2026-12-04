@@ -16,7 +16,7 @@ const schema = require('../electron/shared/pipelineSchema.cjs');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'localaihub-agent-test-'));
 const runtimeRoot = path.join(root, 'runtimes');
 let configState = { hardware: { vramMb: 6144, systemRamMb: 16312 }, agentAccessEnabled: false };
-const config = { updateConfig: async updater => { configState = updater(configState); return configState; }, ensureStorage: async () => fs.ensureDir(runtimeRoot), getAppPaths: () => ({ configRoot: root, runtimesRoot: runtimeRoot }), listGraphWorkflowPresets: async () => [], listPromptStyles: async () => [], readConfig: async () => configState };
+const config = { updateConfig: async updater => { configState = updater(configState); return configState; }, ensureStorage: async () => fs.ensureDir(runtimeRoot), getAppPaths: () => ({ configRoot: root, runtimesRoot: runtimeRoot,projectsRoot:path.join(root,'projects'),tempRoot:path.join(root,'temp') }), listGraphWorkflowPresets: async () => [], listPromptStyles: async () => [], readConfig: async () => configState };
 const originalLoad = Module._load;
 Module._load = function(request, parent, isMain) {
   const owner = String(parent?.filename || '').replace(/\\/g, '/');
@@ -34,7 +34,7 @@ Module._load = function(request, parent, isMain) {
 const execution = require('../electron/services/pipelineExecutionService');
 const store = require('../electron/services/pipelineStoreService');
 const { listPipelineOutputs } = require('../electron/services/pipelineOutputStoreService');
-const operations = createOperations({ version: 'test', schema, execution, store, readConfig: config.readConfig, listTools: async () => [{ id: 'test', name: 'Test', status: 'stopped' }], listModels: async () => [], listOutputs: listPipelineOutputs, runsRoot: () => path.join(runtimeRoot, 'pipeline-runs') });
+const operations = createOperations({ editorProjects:require('../electron/services/editorProjectService'), humanizeError:e=>e.message, version: 'test', schema, execution, store, readConfig: config.readConfig, listTools: async () => [{ id: 'test', name: 'Test', status: 'stopped' }], listModels: async () => [], listOutputs: listPipelineOutputs, runsRoot: () => path.join(runtimeRoot, 'pipeline-runs') });
 execution.setPipelineEventSink(({ run }) => operations.remember(run));
 const descriptorPath = path.join(root, 'agent-connection.json');
 const bridge = createBridge({ dispatch: operations.dispatch, descriptorPath, sanitizeError: e => e.message });
@@ -66,6 +66,178 @@ function mcpClient(serverPath) {
     });
   } };
 }
+async function verifyEditorProjects(client) {
+  const source = path.join(root,'plate.png');
+  const relocated = path.join(root,'relocated.png');
+  await execFile(require('ffmpeg-ffprobe-static').ffmpegPath,['-loglevel','error','-f','lavfi','-i','testsrc2=size=160x120','-frames:v','1',source],{windowsHide:true});
+  const photo = await call('hub_editor_create',{type:'photoEditor',filePath:source,name:'Original plate'});
+  let doc = photo;
+  const send=async (project,action,fields)=>{
+    const response=await client.request('tools/call',{name:'hub_editor_update',arguments:{projectId:project.id,revision:project.revision,action,...fields}});
+    assert(!response.result.isError,JSON.stringify(response.result.content[0]));
+    return response.result.structuredContent.result;
+  };
+  const blank=await call('hub_editor_create',{type:'photoEditor',name:'Media bin verification'});
+  const binProject=await send(blank,'importMedia',{files:[source]});
+  const placed=await send(binProject,'batch',{operations:[{kind:'placeAsset',assetId:binProject.media.find(a=>a.filePath===source).id}]});
+  assert.equal(placed.recipe.strokes.length,1);
+  const masked=await send(placed,'batch',{operations:[{kind:'patchLayer',id:placed.recipe.strokes[0].id,patch:{effects:{mask:{shape:'ellipse',points:[[0,0],[1,1]]}}}}]});
+  assert.equal(masked.recipe.strokes[0].effects.mask.shape,'ellipse');
+  const change = async (action,extra={}) => doc = await call('hub_editor_update',{projectId:doc.id,revision:doc.revision,action,...extra});
+  await change('edit',{recipe:{crop:{x:0.25,y:0,width:0.5,height:1},strokes:[{color:'#008877',width:0.02,points:[[0.3,0.2],[0.6,0.5]]}]}});
+  const layerId=doc.layers[1].id;
+  const fresh = require('../electron/services/editorProjectService').createEditorProjectService(config.getAppPaths);
+  assert.equal((await fresh.open(doc.id)).layers[1].id,layerId);
+  assert(doc.dirty);
+  await assert.rejects(call('hub_editor_update',{action:'save',projectId:doc.id,revision:photo.revision}),/revision/);
+  await change('undo'); assert.equal(doc.layers.length,1);
+  await change('redo'); assert.equal(doc.layers[1].id,layerId);
+  await change('save',{name:'Edited plate'}); assert.equal(doc.dirty,false);
+  const copy = await call('hub_editor_update',{action:'saveAs',projectId:doc.id,revision:doc.revision,name:'Copy'});
+  assert.notEqual(copy.id,doc.id);
+  await fs.rename(source,relocated);
+  assert((await call('hub_editor_open',{projectId:doc.id})).missing);
+  await change('relink',{filePath:relocated}); assert.equal(doc.asset.id,photo.asset.id);
+  await change('restore'); assert(doc.missing);
+  await change('relink',{filePath:relocated});
+  const preview = await client.request('tools/call',{name:'hub_editor_preview',arguments:{projectId:doc.id}});
+  assert.equal(preview.result.content[1]?.type,'image',JSON.stringify(preview.result.content[0]));
+  assert.equal(preview.result.structuredContent.result.streams[0].width,80);
+  async function exported(project) {
+    const args={projectId:project.id,revision:project.revision,requestId:'export-'+project.id};
+    const {jobId} = await call('hub_editor_export',args);
+    assert.equal((await call('hub_editor_export',args)).jobId,jobId);
+    let job;
+    for(let i=0;i<150;i++) {
+      job=await call('hub_job_status',{jobId});
+      if(job.status!=='running')break;
+      await delay(40);
+    }
+    assert.equal(job.status,'completed',JSON.stringify(job.error));
+    return (await call('hub_outputs',{runId:job.result.runId}))[0];
+  }
+  const out = await exported(doc);
+  assert.equal(out.artifact.mediaEdit.projectId,doc.id);
+  assert.equal((await call('hub_editor_create',{type:'photoEditor',outputId:out.id,reopen:true})).id,doc.id);
+  const sidecarPath=out.outputPath.replace(/\.png$/,'.image.json');
+  const legacy=await fs.readJson(sidecarPath);
+  delete legacy.mediaEdit.projectId;
+  await fs.writeJson(sidecarPath,legacy);
+  const migrated=await call('hub_editor_create',{type:'photoEditor',outputId:out.id,reopen:true});
+  assert.notEqual(migrated.id, doc.id);
+  assert.equal(migrated.asset.filePath,relocated);
+  assert.deepEqual(migrated.recipe.crop,doc.recipe.crop);
+  const scene=await call('hub_editor_create',{type:'sceneEditor',outputId:out.id,recipe:{duration:0.3}});
+  const sequence=(await fresh.open(scene.id)).sequence;
+  assert.equal(sequence.tracks[0].clips[0].assetId,scene.asset.id);
+  assert.equal(sequence.tracks[0].id,scene.sequence.tracks[0].id);
+  const frame=await call('hub_editor_preview',{projectId:scene.id,timeSeconds:0.2});
+  assert.equal(frame.timeSeconds,0.2);
+  assert((await exported(scene)).outputPath.endsWith('.mp4'));
+  const uuid=require('crypto').randomUUID;
+  await change('edit',{recipe:{...doc.recipe,strokes:[...doc.recipe.strokes,{shape:'text',points:[[0.1,0.2]],text:'Two\nlines',font:'Georgia',fontSize:0.08,width:0.01,color:'#ffcc99',locked:true}]}});
+  assert.equal((await fresh.open(doc.id)).recipe.strokes.at(-1).text,'Two\nlines');
+  await assert.rejects(()=>change('edit',{recipe:{...doc.recipe,strokes:doc.recipe.strokes.slice(0,-1)}}),/unlock/i);
+  const timeline={id:sequence.id,tracks:[{id:sequence.tracks[0].id,kind:'visual',locked:true,clips:[{id:sequence.tracks[0].clips[0].id,inFrame:0,frames:3},{id:uuid(),filePath:relocated,inFrame:0,frames:5}]},...['narration','music'].map(kind=>({id:uuid(),kind,clips:[]}))]};
+  const multi=await call('hub_editor_update',{projectId:scene.id,revision:scene.revision,action:'edit',recipe:{...scene.recipe,timeline}});
+  assert.equal(multi.sequence.tracks[0].clips[0].assetId,scene.asset.id);
+  const shortened=structuredClone(multi.recipe);
+  shortened.timeline.tracks[0].clips.pop();
+  await assert.rejects(()=>call('hub_editor_update',{projectId:scene.id,revision:multi.revision,action:'edit',recipe:shortened}),/unlock/i);
+  const unlocked=structuredClone(multi.recipe);
+  unlocked.timeline.tracks[0].locked=false;
+  await call('hub_editor_update',{projectId:scene.id,revision:multi.revision,action:'edit',recipe:unlocked});
+  const clipInfo=await call('hub_editor_clip_info',{filePath:relocated});
+  assert(clipInfo.width>0 && clipInfo.height>0 && clipInfo.frames>0);
+  const multiFrame=await call('hub_editor_preview',{projectId:scene.id,timeSeconds:0.12});
+  assert.equal(multiFrame.timeSeconds,4/30);
+  const box={color:'#ffffff',width:.02,points:[[.1,.1],[.8,.8]]};
+  const precise=await call('hub_editor_create',{type:'photoEditor',filePath:relocated,recipe:{
+    crop:{x:.1,y:.1,width:.8,height:.8},imageSize:{width:240,height:120},canvasSize:{width:320,height:180},guides:[{axis:'x',position:.5}],
+    strokes:[{...box,shape:'image',filePath:relocated},{...box,shape:'rectangle',dashed:true},{...box,shape:'ellipse'},
+    {...box,points:[[.2,.3]],shape:'text',font:'Arial',text:'Title',fontSize:.1,outline:'#000000',shadow:'#114477'}]}});
+  assert.deepEqual((await fresh.open(precise.id)).recipe,precise.recipe);
+  const thumbnail=await exported(precise);
+  const ff=require('ffmpeg-ffprobe-static');
+  const probe=async file=>JSON.parse((await execFile(ff.ffprobePath,['-v','error','-show_streams','-of','json',file])).stdout).streams[0];
+  const thumb=await probe(thumbnail.outputPath);
+  assert.deepEqual([thumb.width,thumb.height],[320,180]);
+  const finish=await call('hub_editor_create',{type:'photoEditor',filePath:relocated,recipe:{
+    adjustments:{temperature:.5,brightness:.2,mask:[{radius:.12,points:[[.5,.5]]}]},
+    delivery:{width:128,height:72,format:'webp',quality:85}}});
+  const finished=await exported(finish);
+  assert.equal(path.extname(finished.outputPath),'.webp');
+  assert.deepEqual(finished.artifact.mediaEdit.recipe,finish.recipe);
+  const deliveredScene=await call('hub_editor_create',{type:'sceneEditor',filePath:relocated,recipe:{
+    timeline,delivery:{width:320,height:180,fps:60,startFrame:1,endFrame:6}}});
+  const rangeResponse=await client.request('tools/call',{name:'hub_editor_audition',arguments:{projectId:deliveredScene.id,revision:deliveredScene.revision,startFrame:1,endFrame:6}});
+  assert(!rangeResponse.result.isError,JSON.stringify(rangeResponse.result.content[0]));
+  assert.deepEqual(rangeResponse.result.content.map(c=>c.type),['text','audio','resource_link']);
+  assert(rangeResponse.result.structuredContent.result.waveform.length>0);
+  const film=await probe((await exported(deliveredScene)).outputPath);
+  assert.deepEqual([film.width,film.height,film.r_frame_rate,Number(film.nb_frames)],[320,180,'60/1',10]);
+  const sample=(x,y)=>call('hub_editor_sample_color',{projectId:precise.id,revision:precise.revision,x,y});
+  assert.equal((await sample(0,0)).alpha,0);
+  assert.equal((await sample(160,90)).alpha,255);
+  const groupId=uuid();
+  const groupRecipe={...precise.recipe,sourceOpacity:0,strokes:[{...box,id:uuid(),shape:'rectangle',groupId,opacity:.5},{...box,id:uuid(),shape:'ellipse',groupId,opacity:.25}]};
+  const group=await call('hub_editor_update',{projectId:precise.id,revision:precise.revision,action:'edit',recipe:groupRecipe});
+  const moved=await call('hub_editor_update',{projectId:group.id,revision:group.revision,action:'moveGroup',groupId,dx:.05,dy:.04});
+  for(const [i,layer] of (await fresh.open(group.id)).recipe.strokes.entries()){
+    assert.equal(layer.groupId,groupId);assert.equal(layer.opacity,groupRecipe.strokes[i].opacity);
+    assert(Math.abs(layer.points[0][0]-.15)<1e-8&&Math.abs(layer.points[0][1]-.14)<1e-8);
+  }
+  const flat=await call('hub_editor_create',{type:'photoEditor',filePath:relocated,recipe:{sourceOpacity:0,strokes:[
+    {shape:'image',filePath:relocated,width:.01,color:'#ffffff',points:[[0,0],[1,1]],opacity:.5}]}});
+  const alpha=await call('hub_editor_sample_color',{projectId:flat.id,revision:flat.revision,x:80,y:60});
+  assert(Math.abs(alpha.alpha-128)<=1,'Half-opacity image layer must preserve alpha over a transparent source.');
+  await call('hub_editor_update',{projectId:moved.id,revision:moved.revision,action:'undo'});
+  const cap=require('../electron/shared/editorCaptions.cjs');
+  for(const [ext,content] of [['srt','1\n00:00:00,000 --> 00:00:00,400\nFirst cue'],['vtt','WEBVTT\n\n00:00.000 --> 00:00.400\nFirst cue']]){
+    const filePath=path.join(root,'captions.'+ext);
+    await fs.writeFile(filePath,content);
+    assert.equal((await call('hub_editor_import_captions',{filePath})).cues[0].text,'First cue');
+  }
+  const transcript={kind:'text',transcription:{segments:[{start:0,end:.8,text:'first SECOND',words:[{word:'first',start:0,end:.28},{word:' SECOND',start:.301,end:.75}]}]}};
+  const handoff=await require('../electron/services/editorCaptionImport').attachCaptions({...scene.recipe,duration:1},transcript,{kind:'image'});
+  const captions=handoff.timeline.captions,original=captions.cues[0];
+  captions.cues=cap.splitCue(original,1,original.words[1].start,uuid);
+  captions.style.size=14;
+  assert.equal(captions.cues[1].start,.301);
+  const t={...handoff.timeline,settings:{width:320,height:180,fps:24}};
+  t.tracks[0].clips[0].frames=24;
+  t.tracks[0].clips[0].end=t.tracks[0].clips[0].start;
+  const timed=await call('hub_editor_create',{type:'sceneEditor',filePath:relocated,recipe:{...handoff,timeline:t}});
+  assert.deepEqual((await fresh.open(timed.id)).recipe.timeline.captions,captions);
+  const movie=await exported(timed);
+  const stream=await probe(movie.outputPath);
+  assert.deepEqual([stream.width,stream.height,stream.r_frame_rate,Number(stream.nb_frames)],[320,180,'24/1',24]);
+  const raw=async file=>(await execFile(ff.ffmpegPath,['-v','error','-i',file,'-vf','crop=320:52:0:128,format=gray','-f','rawvideo','pipe:1'],{encoding:'buffer',maxBuffer:2000000})).stdout;
+  const pixels=await raw(movie.outputPath),stride=320*52;
+  function diff(a,b){let sum=0;for(let i=0;i<stride;i++)sum+=Math.abs(pixels[a*stride+i]-pixels[b*stride+i]);return sum/stride;}
+  assert(diff(7,8)>diff(6,7)+1,'Caption must switch on the first 24 fps frame at or after the second word.');
+  assert(diff(19,20)>diff(18,19)+1,'Caption must disappear on the first frame after the cue ends.');
+  const imported=require('../electron/services/editorCaptionImport');
+  const burn=await imported.burnedEdit({sourceVideoPath:movie.outputPath,editableCues:transcript.transcription.segments});
+  assert.equal(burn.recipe.timeline.captions.cues[0].words[1].start,.301);
+  const sourceNode=schema.createNode('imageInput',{config:{filePath:relocated}});
+  const subs=schema.createNode('fileInput',{config:{filePath:path.join(root,'captions.vtt')}});
+  const editor=schema.createNode('sceneEditor',{config:{review:true,recipe:{duration:1}}});
+  const endNode=schema.createNode('videoOutput');
+  const graph=schema.createEmptyPipeline({id:'verify-caption-entry',name:'Caption handoff',nodes:[sourceNode,subs,editor,endNode],
+    edges:[schema.createEdge(sourceNode.id,'image',editor.id,'visual'),schema.createEdge(subs.id,'file',editor.id,'captions'),schema.createEdge(editor.id,'video',endNode.id,'video')]});
+  await call('hub_save_pipeline',{definition:graph});
+  const run=await call('hub_run_pipeline',{pipelineId:graph.id,requestId:'caption-handoff'});
+  for(let i=0;i<200&&execution.getActiveRunSnapshot()?.status==='running';i++)await delay(25);
+  const review=execution.getActiveRunSnapshot()?.pendingValidation;
+  assert(review?.reviewContext?.projectId,JSON.stringify(execution.getActiveRunSnapshot()).slice(-1500));
+  const reviewDoc=await fresh.open(review.reviewContext.projectId);
+  assert.equal(reviewDoc.recipe.timeline.captions.cues[0].text,'First cue');
+  await call('hub_review_decision',{runId:run.runId,requestId:review.requestId,decision:'pass'});
+  assert.equal((await waitRun(run.runId)).status,'completed');
+  assert((await call('hub_editor_projects')).some(p=>p.id===copy.id));
+}
+
 async function main() {
   let client;
   try {
@@ -197,6 +369,7 @@ async function main() {
     client.child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
     assert.equal((await client.request('tools/list',{})).result.tools.length,TOOLS.length);
     assert.equal((await client.request('tools/call',{name:'hub_status',arguments:{}})).result.isError,false);
+    await verifyEditorProjects(client);
     assert.equal((await client.request('tools/call',{name:'hub_status',arguments:{extra:true}})).error.code,-32602);
     assert.equal((await client.request('made_up',{})).error.code,-32601);
     await bridge.stop();

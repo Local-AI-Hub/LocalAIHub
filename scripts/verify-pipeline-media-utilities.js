@@ -23,12 +23,12 @@ Module._load = function patchedModuleLoad(request, parent, isMain) {
     };
   }
 
-  if (normalizedParent.endsWith('/electron/services/pipelineArtifactService.js') && request === './configService') {
+  if (['pipelineArtifactService.js','editorProjectService.js','editorClipInfo.js'].some(file=>normalizedParent.endsWith('/electron/services/'+file)) && request === './configService') {
     return {
       ensureStorage: async () => {
         fs.mkdirSync(TEST_STORAGE_ROOT, { recursive: true });
       },
-      getAppPaths: () => ({ runtimesRoot: TEST_STORAGE_ROOT }),
+      getAppPaths: () => ({ runtimesRoot: TEST_STORAGE_ROOT,projectsRoot:path.join(TEST_STORAGE_ROOT,'projects'),tempRoot:path.join(TEST_STORAGE_ROOT,'temp') }),
     };
   }
   if (normalizedParent.endsWith('/electron/services/pipelineExecutionService.js')) {
@@ -1160,7 +1160,105 @@ async function verifyValidationDoesNotExposeBurnControlsForPlainVideo() {
   assert.strictEqual(pause.pendingValidation?.artifact?.kind, pipelineSchema.PORT_KIND_VIDEO, 'Expected plain video validation to review a video artifact.');
   assert.strictEqual(pause.pendingValidation?.retryControls, null, 'Expected unrelated video validation not to expose Burn Subtitles retry controls.');
 }
+async function verifyMediaEditorsAndWords() {
+  await fsp.mkdir(TEST_STORAGE_ROOT, { recursive: true });
+  const image = path.join(TEST_STORAGE_ROOT, 'editor-input.png');
+  await createSyntheticImage(image, {size: '96x64'});
+  const file = pipelineSchema.createNode('imageInput', {config:{filePath:image}});
+  const photo = pipelineSchema.createNode('photoEditor');
+  const scene = pipelineSchema.createNode('sceneEditor', {config:{review:false, recipe:{duration:0.4}}});
+  const sink = pipelineSchema.createNode('videoOutput');
+  const pipeline = pipelineSchema.createEmptyPipeline({nodes:[file,photo,scene,sink],edges:[
+    pipelineSchema.createEdge(file.id,'image',photo.id,'visual'),
+    pipelineSchema.createEdge(photo.id,'image',scene.id,'visual'),
+    pipelineSchema.createEdge(scene.id,'video',sink.id,'video'),
+  ]});
+  analyzeExecutablePipeline(pipeline,'Media editors');
+  const {pause} = await runUntilValidationPause(pipeline,photo.id,'photo edit');
+  const recipe = {crop:{x:0.25,y:0,width:0.5,height:1},strokes:[{color:'#00ff00',width:0.05,points:[[0.25,0.5],[0.75,0.5]]}]};
+  assert.throws(()=>resumePipelineValidation(pause.runId,{decision:'pass',recipe:{crop:{width:3}}}));
+  const projectId=pause.pendingValidation.reviewContext.projectId;
+  const projects=require('../electron/services/editorProjectService');
+  const project=await projects.open(projectId);
+  await projects.change({action:'edit',projectId,revision:project.revision,recipe});
+  resumePipelineValidation(pause.runId,{decision:'pass',requestId:pause.pendingValidation.requestId});
+  const result = await waitFor('edited video output',()=>{
+    const run=getActiveRunSnapshot(); return ['failed','completed'].includes(run.status) && run;
+  });
+  assert.equal(result.status,'completed', result.message);
+  const edited = result.resultsByNodeId[photo.id].outputs.image;
+  assert.equal(edited.mediaEdit.projectId,projectId);
+  const clip = result.resultsByNodeId[scene.id].outputs.video;
+  const probe = await mediaUtilityService.probeVideoFile(clip.filePath);
+  assert.equal(probe.width,48); assert.equal(probe.height,64); assert.equal(probe.frameCount,12);
+  const {execFileSync} = require('child_process');
+  const rgb = execFileSync(resolveFfmpegPath(),['-loglevel','error','-i',edited.filePath,'-f','rawvideo','-pix_fmt','rgb24','pipe:1'],{windowsHide:true});
+  assert(rgb[(32*48+24)*3+1]>200,'Expected green brush in cropped image.');
+  const {renderMediaEdit} = require('../electron/services/mediaEditorService');
+  const preview = await renderMediaEdit('sceneEditor',clip,{duration:0.3},TEST_STORAGE_ROOT,undefined,0.15);
+  assert.equal(preview.timeSeconds,5/30);
+  const lastPreview = await renderMediaEdit('sceneEditor',clip,{duration:0.3},TEST_STORAGE_ROOT,undefined,8);
+  assert.equal(lastPreview.timeSeconds,8/30);
+  const agentPreview = await require('../electron/services/mediaEditorService').previewEditor(
+    {directories:{artifactsDir:TEST_STORAGE_ROOT}},
+    {artifact:clip,requestId:'preview',reviewContext:{editorType:'sceneEditor',recipe:{duration:0.3}}},
+    {timeSeconds:0.2}, async image => ({kind:image.kind,timeSeconds:0}));
+  assert.equal(agentPreview.timeSeconds,0.2);
+  assert((await fsp.stat(preview.destinationPath)).size>0,'Expected rendered video frame preview.');
+  const saved = await fsp.readdir(result.directories.outputsDir);
+  const metadata=readJson(path.join(result.directories.outputsDir,saved.find(name=>name.endsWith('.video.json'))));
+  assert.equal(metadata.mediaEdit.sourcePath,edited.filePath);
+  const blue=path.join(TEST_STORAGE_ROOT,'timeline-blue.png'), sound=path.join(TEST_STORAGE_ROOT,'timeline-tone.wav');
+  await createSyntheticImage(blue,{size:'96x64',color:'blue'});
+  await createSyntheticAudio(sound,{duration:0.3});
+  const uuid=require('crypto').randomUUID;
+  const sequence={id:uuid(),tracks:[
+    {id:uuid(),kind:'visual',clips:[{id:uuid(),filePath:null,inFrame:0,frames:6},{id:uuid(),filePath:blue,inFrame:0,frames:9}]},
+    {id:uuid(),kind:'narration',clips:[{id:uuid(),filePath:sound,inFrame:0,frames:8,at:6}]},
+    {id:uuid(),kind:'music',clips:[{id:uuid(),filePath:sound,inFrame:0,frames:2,at:12}]}
+  ]};
+  const wide=path.join(TEST_STORAGE_ROOT,'timeline-wide.png');
+  await createSyntheticImage(wide,{size:'960x540'});
+  const previewProject=await projects.create({type:'sceneEditor',filePath:wide,recipe:{timeline:sequence}});
+  const proxyArgs={projectId:previewProject.id,revision:previewProject.revision};
+  const proxy=await projects.proxy(proxyArgs);
+  const proxyMeta=await mediaUtilityService.probeVideoFile(require('url').fileURLToPath(proxy.url));
+  assert.equal(proxyMeta.width,640);assert.equal(proxyMeta.height,360);assert.equal(proxyMeta.frameCount,15);assert(proxyMeta.audioPresent);
+  assert.equal((await projects.proxy(proxyArgs)).url,proxy.url);
+  const source={kind:'image',filePath:image};
+  const composed=await renderMediaEdit('sceneEditor',source,{timeline:sequence},TEST_STORAGE_ROOT);
+  const sequenceProbe=await mediaUtilityService.probeVideoFile(composed.destinationPath);
+  assert.equal(sequenceProbe.frameCount,15);assert(sequenceProbe.audioPresent);
+  const decode=(file,args)=>execFileSync(resolveFfmpegPath(),['-v','error','-i',file,...args,'pipe:1'],{windowsHide:true});
+  const pcm=decode(composed.destinationPath,['-vn','-ac','1','-ar','8000','-f','s16le']);
+  const peak=(a,b)=>{let max=0;for(let i=a;i<b;i++)max=Math.max(max,Math.abs(pcm.readInt16LE(2*i)));return max;};
+  assert(peak(0,900)<100);assert(peak(1900,2800)>200);
+  const boundary=await renderMediaEdit('sceneEditor',source,{timeline:sequence},TEST_STORAGE_ROOT,undefined,0.2);
+  assert.equal(boundary.timeSeconds,0.2);
+  const pixels=decode(boundary.destinationPath,['-pix_fmt','rgb24','-f','rawvideo']);
+  assert(pixels[2]>200 && pixels[0]<50);
+  const layer={shape:'text',width:0.02,fontSize:0.22,font:'Arial',color:'#ffffff',text:'A\nB',points:[[0.1,0.1]],rotation:5,scale:1.1};
+  const arrow={shape:'arrow',points:[[0.1,0.8],[0.9,0.8]],color:'#00ff00',width:0.04};
+  const ink=await renderMediaEdit('photoEditor',source,{strokes:[layer,arrow,{...arrow,color:'#000000',hidden:true}]},TEST_STORAGE_ROOT);
+  const raster=decode(ink.destinationPath,['-f','rawvideo','-pix_fmt','rgb24']);
+  let white=0,green=0;
+  for(let i=0;i<raster.length;i+=3){if(raster[i]>180&&raster[i+1]>180&&raster[i+2]>180)white++;if(raster[i+1]>180&&raster[i]<90)green++;}
+  assert(white>20&&green>20,'Expected multiline text and visible arrow in photo export');
+  const info=await projects.clipInfo({filePath:sound});
+  assert(info.peaks.some(p=>p>0.01));
+  const captions = {kind:'text',transcription:{segments:[{start:0,end:3,text:'First two words',words:[
+    {word:'First',start:0.1,end:0.5},{word:' two',start:0.6,end:1.0},{word:' words',start:2.0,end:2.8},
+  ]}]}};
+  const settings={wordsPerCaption:2,runDirectories:{artifactsDir:TEST_STORAGE_ROOT},node:{label:'Word timing'}};
+  const exported=await mediaUtilityService.exportSubtitlesArtifact(captions,settings);
+  assert((await fsp.readFile(exported.destinationPath,'utf8')).includes('00:00:02,000 --> 00:00:02,800'));
+  const burned=await mediaUtilityService._test.prepareSubtitleSource(captions,settings);
+  assert.equal(burned.captionCount,2);
+  assert((await fsp.readFile(burned.subtitlePath,'utf8')).includes('0:00:02.00,0:00:02.80'));
+}
+
 async function main() {
+  await verifyMediaEditorsAndWords();
   await cleanupActiveRun();
   verifySchemaAndUiContracts();
   verifySafeFfmpegArgs();

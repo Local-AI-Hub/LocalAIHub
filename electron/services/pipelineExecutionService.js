@@ -6292,6 +6292,7 @@ function buildWhisperTranscriptArtifact(node, audioArtifact, result = {}) {
     .map((segment) => ({
       end: Number.isFinite(Number(segment?.end)) ? Math.round(Number(segment.end) * 100) / 100 : null,
       start: Number.isFinite(Number(segment?.start)) ? Math.round(Number(segment.start) * 100) / 100 : null,
+      ...(Array.isArray(segment?.words) ? { words: segment.words.map(({ word, start, end }) => ({ word, start, end })) } : {}),
       text: String(segment?.text || '').trim(),
     }))
     .filter((segment) => segment.text);
@@ -8183,6 +8184,7 @@ async function executeBurnSubtitlesNode(node, graph, run, reportProgress) {
   const captionArtifact = getNodeInputArtifact(node.id, 'captions', graph, run.resultsByNodeId, run);
   return burnSubtitlesIntoVideoArtifact(videoArtifact, captionArtifact, {
     captionMode: effectiveConfig.captionMode || 'auto',
+    wordsPerCaption: effectiveConfig.wordsPerCaption || 0,
     displayName: node.label || 'Burn Subtitles / Captions',
     durationPerCaptionSeconds: effectiveConfig.durationPerCaptionSeconds || 3,
     fontSize: effectiveConfig.fontSize || 28,
@@ -8219,6 +8221,7 @@ async function executeExportSubtitlesNode(node, graph, run, reportProgress) {
   const captionArtifact = getNodeInputArtifact(node.id, 'captions', graph, run.resultsByNodeId, run);
   return exportSubtitlesArtifact(captionArtifact, {
     captionMode: node.config?.captionMode || 'auto',
+    wordsPerCaption: node.config?.wordsPerCaption || 0,
     displayName: node.label || 'Export Subtitles',
     durationPerCaptionSeconds: node.config?.durationPerCaptionSeconds || 3,
     node,
@@ -8480,6 +8483,7 @@ function createSoundEffectEvent(item, library, timeSeconds, mode, layerConfig, n
     libraryId: library.id,
     libraryName: library.name,
     reason: mode,
+    ...(Number.isInteger(layerConfig.boundaryIndex)?{boundaryIndex:layerConfig.boundaryIndex}:{}),
     sourceLibrary: library.name,
     timeSeconds: normalizeTimelineSeconds(timeSeconds) || 0,
     volume: layerConfig.volume,
@@ -8767,9 +8771,9 @@ async function buildSoundEffectsLayerSchedule(visualItems, timingPlan, layerConf
       }
       const offsetSeconds = (deterministicFloat([seed, 'scene', index]) - 0.5) * Math.min(0.8, layerConfig.minSpacingSeconds * 0.25);
       const timeSeconds = Math.min(Math.max(0.1, boundary.boundarySeconds + offsetSeconds), Math.max(0.1, totalDurationSeconds - 0.1));
-      const event = addDeterministicSoundEffectEvent(layerPlan.scheduledEvents, items, library, timeSeconds, 'sceneAligned', layerConfig, [seed, 'scene-item', index]);
+      const event = addDeterministicSoundEffectEvent(layerPlan.scheduledEvents, items, library, timeSeconds, 'sceneAligned', {...layerConfig,boundaryIndex:boundary.boundaryIndex}, [seed, 'scene-item', index]);
       if (!event && reuseSoleEffect && layerConfig.avoidRepeats && items.length === 1) {
-        const reused = addDeterministicSoundEffectEvent(layerPlan.scheduledEvents, items, library, timeSeconds, 'sceneAligned', { ...layerConfig, avoidRepeats: false }, [seed, 'scene-item', index]);
+        const reused = addDeterministicSoundEffectEvent(layerPlan.scheduledEvents, items, library, timeSeconds, 'sceneAligned', { ...layerConfig,boundaryIndex:boundary.boundaryIndex, avoidRepeats: false }, [seed, 'scene-item', index]);
         layerPlan.notes.push(reused ? 'Reused the only available effect at scene boundary ' + (index + 1) + '.' : 'Spacing or overlap rules skipped scene boundary ' + (index + 1) + '.');
       } else if (!event) {
         layerPlan.notes.push('Repeat, spacing or overlap rules skipped scene boundary ' + (index + 1) + '.');
@@ -10168,6 +10172,45 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
     return executeBurnSubtitlesNode(node, graph, run, reportProgress);
   }
 
+  if (node.type === 'photoEditor' || node.type === 'sceneEditor') {
+    let input = getNodeInputArtifact(node.id, 'visual', graph, run.resultsByNodeId, run);
+    let projectId;
+    let recipe = require('../shared/mediaEdits.cjs').validateRecipe(node.type, node.config?.recipe);
+    if(node.type==='sceneEditor'){
+      const edits=require('../shared/mediaEdits.cjs');
+      if(require('util').isDeepStrictEqual(recipe,edits.defaults.sceneEditor)){
+        const {hasBurnCaptions,burnedEdit}=require('./editorCaptionImport');
+        const edit=input?.mediaEdit||input?.compositionExport?.editorEdit||(hasBurnCaptions(input?.subtitleBurn)?await burnedEdit(input.subtitleBurn):null);
+        if(edit?.type==='sceneEditor'){
+          recipe=edits.validateRecipe(node.type,edit.recipe);
+          input={...input,filePath:edit.sourcePath,kind:edit.sourceKind};
+        }
+      }
+      const captions=getNodeInputArtifact(node.id,'captions',graph,run.resultsByNodeId,run);
+      if(captions)recipe=await require('./editorCaptionImport').attachCaptions(recipe,captions,input);
+    }
+    if (node.config?.review !== false) {
+      const projects = require('./editorProjectService');
+      const project = await projects.create({type:node.type,filePath:input.filePath,recipe,name:node.label});
+      projectId = project.id;
+      recipe = project.recipe;
+      const decision = await waitForUserValidation(run, node, input, {
+        reviewContext: { editorType: node.type, recipe, projectId },
+        message: 'Review the framing and apply your edits to continue.',
+      });
+      if (decision.decision !== 'pass') throw new PipelineCancelledError('Editor review cancelled.');
+      let current = await projects.open(projectId);
+      if (decision.recipe && JSON.stringify(decision.recipe) !== JSON.stringify(current.recipe)) {
+        current = await projects.change({projectId, revision:current.revision, action:'edit', recipe:decision.recipe});
+      }
+      recipe = current.recipe;
+      input = current.asset;
+    }
+    const rendered = await require('./mediaEditorService').renderMediaEdit(node.type, input, recipe, run.directories.artifactsDir, activeRunAbortController?.signal);
+    if (projectId) Object.values(rendered.outputs)[0].mediaEdit.projectId = projectId;
+    return rendered;
+  }
+
   if (node.type === 'exportSubtitles') {
     return executeExportSubtitlesNode(node, graph, run, reportProgress);
   }
@@ -10523,6 +10566,9 @@ function resumePipelineValidation(runId, payload = {}) {
     throw new Error('Local AI Hub is still preparing that validation step. Try again.');
   }
 
+  const editor = pendingValidation.reviewContext;
+  const recipe = editor?.editorType && decision === 'pass'
+    ? (editor.projectId && !payload.recipe ? null : require('../shared/mediaEdits.cjs').validateRecipe(editor.editorType, payload.recipe ?? editor.recipe)) : null;
   const comment = String(payload.comment || '').trim();
   const retryOverrideConfig = decision === 'fail'
     ? applyValidationRetryOverrides(activeRun, pendingValidation, payload)
@@ -10541,6 +10587,7 @@ function resumePipelineValidation(runId, payload = {}) {
   emitPipelineEvent();
   resolve({
     action: 'route',
+    recipe,
     comment,
     decision,
     retryOverrides: retryOverrideConfig && Object.keys(retryOverrideConfig).length ? retryOverrideConfig : null,

@@ -53,6 +53,10 @@ function checkSettings(config, location) {
 
 function checkNodeConfig(type, config, location) {
   checkSettings(config, location);
+  if (['photoEditor','sceneEditor'].includes(type)) {
+    require('../shared/mediaEdits.cjs').validateRecipe(type, config.recipe);
+    if (config.review !== undefined && typeof config.review !== 'boolean') throw fault('INVALID_PIPELINE','Editor review must be true or false.');
+  }
   if (type === 'hyperframesRender') {
     const { qualityValues, fpsValues } = require('../shared/hyperFramesRenderSettings.cjs');
     const message = config.quality !== undefined && !qualityValues.includes(String(config.quality).trim().toLowerCase())
@@ -106,6 +110,13 @@ function describeNode(schema, entry, config) {
     properties.quality.enum = qualityValues;
     properties.fps.enum = fpsValues;
   }
+  if (entry.type === 'photoEditor') {
+    properties.recipe.description = 'Crop and points use source-relative coordinates from 0 to 1. Each stroke has color (#RRGGBB), width (0.001–0.05 of source width), and points ([[x,y], ...]).';
+  }
+  if (entry.type === 'sceneEditor') {
+    properties.recipe.description = 'Start and end each have zoom (1–4) and x/y (0–1 across available pan distance). Duration is 0.1–600 seconds. startSeconds trims a video input.';
+  }
+  if (properties.wordsPerCaption) Object.assign(properties.wordsPerCaption, {type:'integer',minimum:0,maximum:100,description:'0 keeps transcript segments. Positive values split available word timings into phrases.'});
   const choices = {};
   if (properties.rvcInference) {
     const operationIds = new Set(schema.COLLECTION_MAP_MAPPING_OPTIONS.map(mapping => mapping.operationId));

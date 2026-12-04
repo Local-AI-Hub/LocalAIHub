@@ -1,33 +1,12 @@
 const fs = require('fs-extra');
 const path = require('path');
 const { getAppPaths } = require('./configService');
-const { assertNoReparsePointTraversal } = require('./pathSafetyService');
 
 const marker = 'output-folder.json';
-function nameOf(value) {
-  const name = String(value || '').trim();
-  if (!name || name.length > 80 || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /[.]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) {
-    throw new Error('Choose a folder name of 1 to 80 characters that is valid on Windows.');
-  }
-  return name;
-}
+const { nameOf, listFolders, createFolder } = require('./namedFolderService');
 function root() { return path.join(getAppPaths().runtimesRoot,'output-folders'); }
-async function listOutputFolders() {
-  await assertNoReparsePointTraversal(getAppPaths().runtimesRoot, root());
-  const entries = await fs.readdir(root(), {withFileTypes:true}).catch(error => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
-  return entries.filter(e => e.isDirectory() && !e.isSymbolicLink()).map(e => e.name).sort((a,b)=>a.localeCompare(b));
-}
-async function createOutputFolder(value) {
-  const name = nameOf(value);
-  const existing = (await listOutputFolders()).find(f => f.toLowerCase() === name.toLowerCase());
-  const target = path.join(root(),existing || name);
-  await assertNoReparsePointTraversal(getAppPaths().runtimesRoot,target);
-  await fs.ensureDir(target);
-  return existing || name;
-}
+function listOutputFolders() { return listFolders(getAppPaths().runtimesRoot, root()); }
+function createOutputFolder(value) { return createFolder(getAppPaths().runtimesRoot, root(), value); }
 async function assignRunFolder(runDirectory, value) {
   if (!value) return;
   const folder = await createOutputFolder(value);

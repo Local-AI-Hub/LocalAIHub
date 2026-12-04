@@ -72,7 +72,9 @@ function createTranscriptionFixture(audioPath, model) {
     language: 'en',
     model,
     segments: [
-      { start: 0, end: 1.4, text: 'Local AI Hub' },
+      { start: 0, end: 1.4, text: 'Local AI Hub', words: [
+        { word: ' Local', start: 0.04, end: 0.5 }, { word: ' AI', start: 0.55, end: 1 }, { word: ' Hub', start: 1.1, end: 1.4 },
+      ] },
       { start: 1.4, end: 4.2, text: 'finished a Whisper pipeline test.' },
     ],
     text: 'Local AI Hub finished a Whisper pipeline test.',
@@ -666,6 +668,13 @@ async function verifyWhisperPipelineRun(tempRoot, audioPath) {
   assert(fs.existsSync(result.supportingPaths[0]), 'Expected the transcription sidecar file to be written to disk.');
 
   const sidecar = JSON.parse(await fsp.readFile(result.supportingPaths[0], 'utf8'));
+  assert.deepStrictEqual(sidecar.segments[0].words, createTranscriptionFixture().segments[0].words);
+  const media = require('../electron/services/mediaUtilityService');
+  const options = {wordsPerCaption:2, runDirectories:{artifactsDir:tempRoot},node:{label:'Whisper integration'}};
+  const exported = await media.exportSubtitlesArtifact(result.artifact, options);
+  assert((await fsp.readFile(exported.destinationPath,'utf8')).includes('00:00:01,100 --> 00:00:01,400'));
+  const burn = await media._test.prepareSubtitleSource(result.artifact, options);
+  assert((await fsp.readFile(burn.subtitlePath,'utf8')).includes('0:00:01.10,0:00:01.40'));
   assert.strictEqual(sidecar.segmentCount, 2, 'Expected the saved sidecar to preserve timed segment metadata.');
   assert.strictEqual(sidecar.runtime.device, 'cpu', 'Expected the saved sidecar to preserve runtime metadata.');
   assert.strictEqual(sidecar.sourceAudio.fileName, path.basename(audioPath), 'Expected the saved sidecar to preserve the source audio file name.');

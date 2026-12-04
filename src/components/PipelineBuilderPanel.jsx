@@ -2,6 +2,7 @@ import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState 
 import pipelineShared from '../../electron/shared/pipelineSchema.cjs';
 import pipelineTemplatesShared from '../../electron/shared/pipelineTemplates.cjs';
 import toolAssetSelectionShared from '../../electron/shared/toolAssetSelection.cjs';
+import { ProjectSession } from './EditorWorkspace';
 import RvcInferenceControls from './RvcInferenceControls';
 import HoverRevealText from './HoverRevealText';
 import {
@@ -2581,7 +2582,7 @@ function PipelineOutputDeletionDialog({ busy, dialog, onClose, onConfirm, onTogg
     </div>
   );
 }
-function PipelineOutputRow({ folders, onMove, busy, onDelete, onOpenPath, onRevealPath, output }) {
+function PipelineOutputRow({ folders, onEdit, onMove, busy, onDelete, onOpenPath, onRevealPath, output }) {
   const artifact = output?.artifact || null;
   const outputPath = output?.outputPath || getArtifactStoragePath(artifact);
   return (
@@ -2612,6 +2613,11 @@ function PipelineOutputRow({ folders, onMove, busy, onDelete, onOpenPath, onReve
       {outputPath ? <input className="store-input mt-4" readOnly value={outputPath} /> : null}
       {artifact?.summary ? <p className="mt-3 text-xs leading-5 text-slate-400">{artifact.summary}</p> : null}
       <div className="mt-3 flex flex-wrap gap-3">
+        {artifact?.kind === 'image' && <button className="ghost-button" onClick={() => onEdit(output, 'photoEditor')}>Edit photo</button>}
+        {['image', 'video'].includes(artifact?.kind) && <button className="ghost-button" onClick={() => onEdit(output, 'sceneEditor')}>Edit scene</button>}
+        {!artifact?.mediaEdit&&artifact?.subtitleBurn?.sourceVideoPath&&(artifact.subtitleBurn.editableCues?.length>0||/\.(srt|vtt)$/i.test(artifact.subtitleBurn.generatedSubtitlePath))&&<button className="ghost-button" onClick={()=>onEdit(output,"sceneEditor",true)}>Edit captions</button>}
+        {artifact?.compositionExport?.editorEdit&&!artifact?.mediaEdit&&<button className="ghost-button" onClick={()=>onEdit(output,'sceneEditor',true)}>Open editable timeline</button>}
+        {artifact?.mediaEdit && <button className="ghost-button" onClick={() => onEdit(output, artifact.mediaEdit.type, true)}>Reopen saved edits</button>}
         <button className="ghost-button px-3 py-1.5 text-xs" onClick={() => onOpenPath(outputPath, false)} type="button">
           Open
         </button>
@@ -2626,7 +2632,7 @@ function PipelineOutputRow({ folders, onMove, busy, onDelete, onOpenPath, onReve
   );
 }
 
-function PipelineOutputsPanel({ folders, onMove, onCreateFolder, onDeleteFolder, busyPath, className = '', expanded, loading, onDelete, onOpenPath, onRefresh, onRevealPath, onToggleExpanded, outputs }) {
+function PipelineOutputsPanel({ folders, onEdit, onMove, onCreateFolder, onDeleteFolder, busyPath, className = '', expanded, loading, onDelete, onOpenPath, onRefresh, onRevealPath, onToggleExpanded, outputs }) {
   const [view, setView] = useState('*');
   const [newName, setNewName] = useState('');
   const selected = view.startsWith('folder:') ? view.slice(7) : '';
@@ -2677,6 +2683,7 @@ function PipelineOutputsPanel({ folders, onMove, onCreateFolder, onDeleteFolder,
             visibleOutputs.map((output) => (
               <PipelineOutputRow
                 folders={folders}
+                onEdit={onEdit}
                 onMove={onMove}
                 busy={busyPath === output.outputPath}
                 key={output.id}
@@ -3268,7 +3275,7 @@ function PipelineTimeline({ draft, runState, recordInputBusy, validationComment,
         <PathButtons onOpenPath={onOpenPath} onRevealPath={onRevealPath} path={runState.directories?.outputsDir || ''} />
       </div>
 
-      {runState.pendingValidation ? (
+      {runState.pendingValidation && !runState.pendingValidation.reviewContext?.editorType ? (
         <ValidationDecisionCard
           busy={validationBusy}
           comment={validationComment}
@@ -3823,7 +3830,7 @@ function ModelTargetFields({ allowLocalTool = false, connectedProviders, localAu
     </>
   );
 }
-export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {}, graphWorkflowPresets: initialGraphWorkflowPresets = EMPTY_GRAPH_WORKFLOW_PRESETS, hardware, initialFocus = '', manifests, moveDeletedPipelineOutputsToRecycleBin = true, navigationRequest = 0, onDeletePromptStyle, onSavePromptStyle, onToast, promptStyles = [], providers, tools }) {
+export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef, busyMap = {}, graphWorkflowPresets: initialGraphWorkflowPresets = EMPTY_GRAPH_WORKFLOW_PRESETS, hardware, initialFocus = '', manifests, moveDeletedPipelineOutputsToRecycleBin = true, navigationRequest = 0, onDeletePromptStyle, onSavePromptStyle, onToast, promptStyles = [], providers, tools }) {
   const [pipelines, setPipelines] = useState([]);
   const [draft, setDraft] = useState(() => unsavedPipelineRef?.current?.draft || createEmptyPipeline());
   const [selectedNodeId, setSelectedNodeId] = useState(() => unsavedPipelineRef?.current?.selectedNodeId || '');
@@ -5975,6 +5982,14 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
   function moveCollectionInputItem(nodeId, itemId, direction) {
     updateNode(nodeId, (currentNode) => moveCollectionInputItemInNode(currentNode, itemId, direction));
   }
+  async function editSavedOutput(output, type, reopen = false) {
+    try {
+      const result = await window.localAIHub.editorProjects.create({type,outputId:output.id,reopen,timelineWorkspace:type==='sceneEditor'});
+      if (!result?.ok) throw new Error(result?.message || 'Could not open the editor.');
+      onOpenEditor(result.data);
+    } catch (error) { onToast(error.message, 'error'); }
+  }
+
   async function handleRunPipeline() {
     if (!analysis.executable) {
       onToast(analysis.primaryIssue?.message || 'This pipeline is not ready to run yet.', 'error');
@@ -6147,7 +6162,7 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
     });
   }
 
-  async function handleValidationDecision(decision) {
+  async function handleValidationDecision(decision, recipe) {
     const pendingValidation = runState?.pendingValidation;
     if (!runState?.runId || !pendingValidation?.nodeId) {
       return;
@@ -6165,6 +6180,7 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
         : null;
       const result = await window.localAIHub.resumePipelineValidation({
         comment: validationComment,
+        recipe: pendingValidation.reviewContext?.projectId ? undefined : recipe,
         decision,
         nodeId: pendingValidation.nodeId,
         requestId: pendingValidation.requestId,
@@ -6178,6 +6194,9 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
 
       if (result.data?.run) {
         applyRunSnapshot(result.data.run);
+      }
+      if (recipe && draft.nodes.some(n => n.id === pendingValidation.nodeId)) {
+        updateNode(pendingValidation.nodeId, n => ({ ...n, config: { ...n.config, recipe } }));
       }
       setValidationComment('');
       setValidationRetryOverrides(null);
@@ -6290,6 +6309,9 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+      {runState?.pendingValidation?.reviewContext?.editorType && <ProjectSession key={runState.pendingValidation.requestId}
+        projectId={runState.pendingValidation.reviewContext.projectId} reviewing busy={validationBusy} onApply={recipe => handleValidationDecision('pass', recipe)}
+        onCancel={() => handleValidationDecision('fail')} />}
       <div className="panel flex flex-wrap items-center justify-between gap-3 p-3" data-pipeline-workspace-navigation="true">
         <div>
           <p className="text-xs uppercase tracking-[0.22em] text-slate-500">Pipeline workspace</p>
@@ -8119,6 +8141,18 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
                   </div>
                 ) : null}
 
+                {['sceneEditor','photoEditor'].includes(selectedNode.type) && <label className="flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={selectedNode.config.review !== false} onChange={e => {
+                    const review = e.target.checked;
+                    updateNode(selectedNode.id, n => ({...n, config: {...n.config, review}}));
+                  }}/>Pause to edit. Clear to apply the node’s saved edits automatically.
+                </label>}
+                {['burnSubtitles','exportSubtitles'].includes(selectedNode.type) && <label className="block text-sm">Words per timed caption (0 keeps transcript segments)
+                  <input className="store-input" type="number" min="0" max="100" value={selectedNode.config.wordsPerCaption ?? 0} onChange={e => {
+                    const wordsPerCaption = Math.max(0, Math.min(100, Math.floor(Number(e.target.value) || 0)));
+                    updateNode(selectedNode.id, n => ({...n, config: {...n.config, wordsPerCaption}}));
+                  }}/>
+                </label>}
                 {selectedNode.type === 'exportSubtitles' ? (
                   <div className="space-y-4">
                     <div className="rounded-[24px] border border-white/10 bg-white/5 px-4 py-3 text-sm leading-6 text-slate-300">
@@ -9464,6 +9498,7 @@ export default function PipelineBuilderPanel({ unsavedPipelineRef, busyMap = {},
             <div className="col-span-full w-full" data-pipeline-home-target="outputs" data-pipeline-outputs-full-width="true">
               <PipelineOutputsPanel
                 folders={outputFolders}
+                onEdit={editSavedOutput}
                 onMove={moveSavedOutput}
                 onCreateFolder={name => changeOutputFolder(name,false)}
                 onDeleteFolder={name => changeOutputFolder(name,true)}

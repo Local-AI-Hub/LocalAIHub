@@ -1228,6 +1228,10 @@ async function verifySingleSceneTransitionMode() {
 
   const exportArtifact = getExportArtifact(completedRun);
   assert.strictEqual(exportArtifact?.compositionExport?.visualTrack?.sceneTransitions?.renderEnabled, true, 'Expected Media Export to render the xfade transition chain.');
+  const sequence=exportArtifact.compositionExport.editorEdit?.recipe.timeline;
+  assert(sequence,'Expected Media Export to preserve an editable sequence.');
+  assert.equal(sequence.tracks[0].clips[1].transition.type,'fade');
+  assert.equal(sequence.tracks[0].clips[1].transition.frames,sequence.settings.fps/2);
   assert.strictEqual(exportArtifact.compositionExport.visualTrack.sceneTransitions.boundaries[0].selectedTransition, 'fade', 'Expected export metadata to carry the selected transition.');
   assert.strictEqual(exportArtifact.compositionExport.visualTrack.totalVisualDurationSeconds, 6, 'Expected export metadata to preserve fixed visual duration.');
   assert.strictEqual(exportArtifact.compositionExport.exportProfile.concatManifestPath, null, 'Expected transition renders to bypass the no-transition concat manifest path.');
@@ -1713,6 +1717,8 @@ async function verifyGlobalSoundEffectsGuard() {
   assert.strictEqual(exportArtifact?.compositionExport?.audioMix?.soundEffectsGlobalMovedEventCount, soundEffects.globalGuard.movedEventCount, 'Expected export audio mix to record moved SFX count.');
   assert.strictEqual(exportArtifact?.compositionExport?.audioMix?.soundEffectsGlobalSkippedEventCount, soundEffects.globalGuard.skippedEventCount, 'Expected export audio mix to record skipped SFX count.');
   assert.strictEqual(exportArtifact?.compositionExport?.soundEffects?.globalGuard?.enabled, true, 'Expected export soundEffects metadata to carry the global guard.');
+  const edit=exportArtifact.compositionExport.editorEdit;
+  assert(edit?.recipe.timeline.tracks.some(tr=>tr.kind==='effects'&&tr.clips.length),'Expected an editable effects track.');
   assertNoSoundEffectOverlaps(exportArtifact.compositionExport.soundEffects.scheduledEvents || []);
 }
 async function verifySoundEffectsTrimNearEnd() {

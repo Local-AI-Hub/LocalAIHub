@@ -320,12 +320,13 @@ function buildXfadeFilterComplex(visualItems, exportProfile, transitionPlan, aud
 }
 
 async function probeVideoFile(sourcePath) {
-  const result = await runCommand(resolveFfprobePath(), ['-v','error','-show_entries','stream=codec_type,width,height,avg_frame_rate,duration,nb_frames:format=duration','-of','json', sourcePath], { timeoutMs: 30000 });
+  const result = await runCommand(resolveFfprobePath(), ['-v','error','-show_entries','stream=codec_type,width,height,avg_frame_rate,duration,nb_frames:stream_side_data=rotation:format=duration','-of','json', sourcePath], { timeoutMs: 30000 });
   const metadata = JSON.parse(result.stdout);
   const video = metadata.streams?.find(stream => stream.codec_type === 'video');
   if (!video) throw new Error('The selected file has no readable video stream.');
   const [numerator, denominator] = String(video.avg_frame_rate || '').split('/').map(Number);
   return {
+    rotated: Math.abs(Number(video.side_data_list?.find(item => item.rotation != null)?.rotation) || 0) % 180 === 90,
     audioPresent: metadata.streams.some(stream => stream.codec_type === 'audio'),
     durationSeconds: Number(video.duration) || Number(metadata.format?.duration) || 0,
     frameCount: Number(video.nb_frames) || null,
@@ -1022,6 +1023,10 @@ async function exportCompositionArtifactToVideo(compositionArtifact, options = {
   }).catch(() => null);
 
   const compositionExport = buildCompositionExportMetadata(compositionArtifact, visualTrack, audioPlan, exportProfile, { ...options, sceneTransitions });
+  try{
+    const edit=require('./editorCompositionHandoff').compositionEdit(visualItems,visualTrack,audioPlan,exportProfile);
+    if(edit)compositionExport.editorEdit=edit;
+  }catch(error){await logger.warn('Could not prepare an editable timeline for this export.',{message:error.message}).catch(()=>{});}
   const metadataPath = await writeCompositionExportMetadata(outputPath, compositionExport);
   const artifact = await buildFileArtifact(outputPath, {
     compositionExport,

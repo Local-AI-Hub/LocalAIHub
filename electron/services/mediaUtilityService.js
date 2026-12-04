@@ -1274,8 +1274,20 @@ function buildAssContent(captions, style = {}) {
     '',
   ].join('\n');
 }
-function extractTranscriptSegments(captionArtifact) {
+function extractTranscriptSegments(captionArtifact, wordsPerCaption) {
   return (Array.isArray(captionArtifact?.transcription?.segments) ? captionArtifact.transcription.segments : [])
+    .flatMap(segment => {
+      const size = Number(wordsPerCaption || 0);
+      const words = segment?.words;
+      if (!Number.isInteger(size) || size <= 0 || !Array.isArray(words) || !words.length ||
+          !words.every(w => typeof w.word === 'string' && Number.isFinite(w.start) && Number.isFinite(w.end) && w.end >= w.start)) return [segment];
+      const captions = [];
+      for (let i = 0; i < words.length; i += size) {
+        const group = words.slice(i, i + size);
+        captions.push({ start: group[0].start, end: group[group.length - 1].end, text: group.map(w => w.word).join('') });
+      }
+      return captions.every(c => c.end > c.start) ? captions : [segment];
+    })
     .map((segment) => ({
       endSeconds: Number(segment?.end),
       startSeconds: Number(segment?.start),
@@ -1530,7 +1542,7 @@ function resolveSubtitleCaptions(captionArtifact, options = {}) {
   }
 
   if (captionMode === 'auto' || captionMode === 'transcriptSegments') {
-    const segments = extractTranscriptSegments(captionArtifact);
+    const segments = extractTranscriptSegments(captionArtifact, options.wordsPerCaption);
     if (segments.length) {
       return {
         captionCount: segments.length,
@@ -1590,13 +1602,16 @@ async function prepareSubtitleSource(captionArtifact, options = {}) {
   }
   const resolved = resolveSubtitleCaptions(captionArtifact, {
     captionMode: textMode,
+    wordsPerCaption: options.wordsPerCaption,
     durationPerCaptionSeconds: options.durationPerCaptionSeconds,
     operationLabel,
   });
   const suffix = resolved.mode === 'transcriptSegments' ? 'transcript-captions' : 'manual-captions';
   const subtitlePath = await nextSubtitlePath(options.runDirectories, options.node, suffix, '.ass');
   await fs.writeFile(subtitlePath, buildAssContent(resolved.captions, options.subtitleStyle || options), 'utf8');
-  return { captionCount: resolved.captionCount, mode: resolved.mode, subtitleFormat: 'ass', subtitlePath };
+  const words=captionArtifact.transcription?.segments?.flatMap(s=>s.words||[])||[];
+  const editableCues=resolved.captions.length<=1000?resolved.captions.map(c=>({...c,words:words.filter(w=>w.start>=c.startSeconds-.005&&w.start<c.endSeconds)})):undefined;
+  return { captionCount: resolved.captionCount, mode: resolved.mode, subtitleFormat: 'ass', subtitlePath,editableCues };
 }
 
 async function exportSubtitlesArtifact(captionArtifact, options = {}) {
@@ -1604,6 +1619,7 @@ async function exportSubtitlesArtifact(captionArtifact, options = {}) {
   const outputFormat = normalizeSubtitleOutputFormat(options.outputFormat, operationLabel);
   const resolved = resolveSubtitleCaptions(captionArtifact, {
     captionMode: options.captionMode || 'auto',
+    wordsPerCaption: options.wordsPerCaption,
     durationPerCaptionSeconds: options.durationPerCaptionSeconds,
     operationLabel,
   });
@@ -1779,6 +1795,8 @@ async function burnSubtitlesIntoVideoArtifact(videoArtifact, captionArtifact, op
   const subtitleBurn = {
     backend: 'ffmpeg',
     backendLabel: 'Bundled ffmpeg',
+    editableCues:subtitleSource.editableCues,
+    editorSource:videoArtifact?.mediaEdit||videoArtifact?.compositionExport?.editorEdit,
     captionCount: subtitleSource.captionCount,
     captionMode: subtitleSource.mode,
     captionSource: buildArtifactReference(captionArtifact),

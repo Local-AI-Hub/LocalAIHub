@@ -62,6 +62,7 @@ function Sidebar({
           <NavButton active={activeTab === 'store'} count={storeCount} label="Store" onClick={() => onChangeTab('store')} />
           <NavButton active={activeTab === 'models'} count={modelManagerCount} label="Model Manager" onClick={() => onChangeTab('models')} />
           <NavButton active={activeTab === 'recorder'} count={null} detail={recordingStatus} label="Recorder" onClick={() => onChangeTab('recorder')} />
+          <NavButton active={activeTab === 'editors'} label="Editors" onClick={() => onChangeTab('editors')} />
           <NavButton active={activeTab === 'pipelines'} count={null} detail={pipelineRunStatus} label="Pipelines" onClick={() => onChangeTab('pipelines')} />
           <NavButton active={activeTab === 'statistics'} count={null} label="Statistics" onClick={() => onChangeTab('statistics')} />
           <NavButton active={activeTab === 'settings'} count={null} label="Settings" onClick={() => onChangeTab('settings')} />
