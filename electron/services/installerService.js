@@ -6189,7 +6189,15 @@ async function updateToolInstallation(toolState, options = {}) {
     throw error;
   }
 }
+async function installDarktable(installRoot,progress) {
+  return require('./darktableInstaller').install({
+    paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
+    download:downloadFile,progress,logger:createLogger('installer',{toolId:'darktable',toolName:'darktable'}),
+  });
+}
+
 module.exports = {
+  installDarktable,
   getToolInstallPreflight,
   inspectToolRepair,
   installTool,

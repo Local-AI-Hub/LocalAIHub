@@ -29,24 +29,48 @@ foreach($s in $data.layers){
   $g.TranslateTransform(-$cx,-$cy)
   }
   $brush=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($s.color))
-  if($s.shape -in @('image','rectangle','ellipse')){
+  if($s.shape -in @('image','rectangle','ellipse','path')){
     $a,$b=$s.pts
     $rect=[Drawing.RectangleF]::new([Math]::Min($a[0],$b[0]),[Math]::Min($a[1],$b[1]),[Math]::Abs($a[0]-$b[0]),[Math]::Abs($a[1]-$b[1]))
     if($s.shape -eq 'image'){
       $im=[Drawing.Image]::FromFile($s.filePath)
       try{$g.DrawImage($im,$rect)}finally{$im.Dispose()}
     }else{
-      $pen=[Drawing.Pen]::new($brush,[single]($s.width*$data.width))
-      if($s.dashed){$pen.DashStyle='Dash'}
-      if($s.shape -eq 'ellipse'){$g.DrawEllipse($pen,$rect)}else{$g.DrawRectangle($pen,$rect.X,$rect.Y,$rect.Width,$rect.Height)}
-      $pen.Dispose()
+      $outline=[Drawing.Drawing2D.GraphicsPath]::new()
+      if($s.shape -eq 'path'){
+        $vertices=[Drawing.PointF[]]@($s.route | ForEach-Object {[Drawing.PointF]::new([single]$_[0],[single]$_[1])})
+        $outline.AddLines($vertices)
+        if($s.path.closed){$outline.CloseFigure()}
+      }elseif($s.shape -eq 'ellipse'){$outline.AddEllipse($rect)}else{$outline.AddRectangle($rect)}
+      if($s.fill -and ($s.shape -ne 'path' -or $s.path.closed)){
+        if($s.texture){
+          $texture=[Drawing.Image]::FromFile($s.texture)
+          $fill=[Drawing.TextureBrush]::new($texture,[Drawing.Drawing2D.WrapMode]::Clamp)
+          $fill.TranslateTransform($rect.X,$rect.Y)
+          $fill.ScaleTransform([single]($rect.Width/$texture.Width),[single]($rect.Height/$texture.Height))
+        }else{$fill=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($s.fill))}
+        $g.FillPath($fill,$outline)
+        $fill.Dispose()
+        if($s.texture){$texture.Dispose()}
+      }
+      if(!$s.noStroke){
+        $pen=[Drawing.Pen]::new($brush,[single]($s.width*$data.width))
+        if($s.dashed){$pen.DashStyle='Dash'}
+        $g.DrawPath($pen,$outline)
+        $pen.Dispose()
+      }
+      $outline.Dispose()
     }
   }elseif($s.shape -eq 'text'){
-    if($s.textClip){
+    if($s.textClip -and !$s.path){
       $box=$s.textClip
       $g.SetClip([Drawing.RectangleF]::new($box.x,$box.y,$box.width,$box.height))
     }
     $font=[Drawing.Font]::new([string]$s.font,[single]($s.fontSize*$data.width),[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
+    if($font.Name -ne $s.font){
+      $font.Dispose()
+      $font=[Drawing.Font]::new('Segoe UI',[single]($s.fontSize*$data.width),[Drawing.FontStyle]::Regular,[Drawing.GraphicsUnit]::Pixel)
+    }
     $format=[Drawing.StringFormat]::GenericTypographic.Clone()
     $lines=([string]$s.text).Replace("`r",'').Split("`n")
     $tracking=[single]$s.tracking
@@ -56,7 +80,20 @@ foreach($s in $data.layers){
       if(!$text){return 0}
       return $g.MeasureString($text,$font,100000,$format).Width+[Math]::Max(0,$text.Length-1)*$tracking
     }
-    if($s.wrapWidth){
+    if($s.path){
+      $lines=@($lines -join ' ')
+      $route=$s.route
+      $routeLength=0.0
+      $distances=[double[]]::new($route.Length)
+      for($j=1;$j -lt $route.Length;$j++){
+        $dx=$route[$j][0]-$route[$j-1][0]
+        $dy=$route[$j][1]-$route[$j-1][1]
+        $routeLength+=[Math]::Sqrt($dx*$dx+$dy*$dy)
+        $distances[$j]=$routeLength
+      }
+      $pos=$routeLength*$s.path.offset
+      $ascent=$font.Size*$font.FontFamily.GetCellAscent(0)/$font.FontFamily.GetEmHeight(0)
+    }elseif($s.wrapWidth){
       $wrapped=[Collections.Generic.List[string]]::new()
       foreach($para in $lines){
         $line=''
@@ -72,13 +109,37 @@ foreach($s in $data.layers){
       $lines=$wrapped.ToArray()
     }
     $block=if($s.wrapWidth){$s.wrapWidth}else{($lines | ForEach-Object {Measure-Line $_} | Measure-Object -Maximum).Maximum}
+    $glyphIndex=0
     for($i=0;$i -lt $lines.Length;$i++){
-      $y=[single]($cy+$i*$font.Size*$spacing)
+      $y=[single]($cy+$i*$font.Size*$spacing-$s.baseline)
       $x=$cx
       if($s.align -eq 'center'){$x+=($block-(Measure-Line $lines[$i]))/2}
       if($s.align -eq 'right'){$x+=$block-(Measure-Line $lines[$i])}
-      $runs=if($tracking){[Globalization.StringInfo]::GetTextElementEnumerator($lines[$i])}else{@($lines[$i])}
+      $runs=if($tracking -or $s.path -or $s.kerning){[Globalization.StringInfo]::GetTextElementEnumerator($lines[$i])}else{@($lines[$i])}
       foreach($run in $runs){
+      $kern=if($glyphIndex -lt $s.kerning.Length){[single]$s.kerning[$glyphIndex]}else{0}
+      $glyphIndex++
+      $x+=$kern
+      if($s.path){
+        $advance=Measure-Line ([string]$run)
+        $pos+=$kern
+        $mid=$pos+$advance/2
+        $pos+=$advance+$tracking
+        if($mid -lt 0 -or $mid -gt $routeLength){continue}
+        $j=[Array]::BinarySearch($distances,[double]$mid)
+        if($j -lt 0){$j=-$j-1}
+        if($j -lt 1){$j=1}
+        $length=$distances[$j]-$distances[$j-1]
+        if($length -le 0){continue}
+        $t=($mid-$distances[$j-1])/$length
+        $dx=$route[$j][0]-$route[$j-1][0]
+        $dy=$route[$j][1]-$route[$j-1][1]
+        $beforeGlyph=$g.Save()
+        $g.TranslateTransform([single]($route[$j-1][0]+$t*$dx),[single]($route[$j-1][1]+$t*$dy))
+        $g.RotateTransform([single]([Math]::Atan2($dy,$dx)*180/[Math]::PI))
+        $x=-$advance/2
+        $y=-$ascent-$s.baseline
+      }
       $radius=[Math]::Max(1,$font.Size*.045)
       if($s.shadow){
         $shadow=[Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml($s.shadow))
@@ -94,7 +155,7 @@ foreach($s in $data.layers){
         $glyph.Dispose()
       }
       $g.DrawString([string]$run,$font,$brush,[single]$x,$y,$format)
-        $x+=(Measure-Line ([string]$run))+$tracking
+        if($s.path){$g.Restore($beforeGlyph)}else{$x+=(Measure-Line ([string]$run))+$tracking}
       }
     }
     $format.Dispose()

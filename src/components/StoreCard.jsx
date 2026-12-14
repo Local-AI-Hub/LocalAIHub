@@ -21,7 +21,7 @@ function installButtonLabel(manifest) {
   return manifest?.installContract?.lifecycleMode === 'official-installer' ? 'Install Desktop App' : 'Install';
 }
 
-function StoreCard({ manifest, compatibility, progress, busy, installedTool, onInstall }) {
+function StoreCard({ manifest, compatibility, progress, busy, installedTool, onInstall, extraActions }) {
   const capabilities = getInstallCapabilities(manifest);
   return (
     <article className="store-card h-full">
@@ -40,6 +40,7 @@ function StoreCard({ manifest, compatibility, progress, busy, installedTool, onI
           </div>
 
           <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+            {extraActions}
             {capabilities.map((capability) => {
               const installed = capabilityIsInstalled(installedTool, capability.id);
               const capabilityBusy = busy === capability.id;
@@ -51,7 +52,7 @@ function StoreCard({ manifest, compatibility, progress, busy, installedTool, onI
                   onClick={() => onInstall(manifest.id, capability.id)}
                   type="button"
                 >
-                  {capabilityBusy ? 'Installing...' : installed ? capability.installedLabel || 'Installed' : capability.installLabel || installButtonLabel(manifest)}
+                  {capabilityBusy ? (capability.id==='launch'?'Launching...':'Installing...') : installed ? capability.installedLabel || 'Installed' : capability.installLabel || installButtonLabel(manifest)}
                 </button>
               );
             })}
@@ -104,6 +105,7 @@ function StoreCard({ manifest, compatibility, progress, busy, installedTool, onI
 
 function areStoreCardPropsEqual(prevProps, nextProps) {
   return (
+    prevProps.extraActions === nextProps.extraActions &&
     prevProps.manifest === nextProps.manifest &&
     prevProps.installedTool === nextProps.installedTool &&
     prevProps.progress === nextProps.progress &&

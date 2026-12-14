@@ -1,3 +1,4 @@
+import CameraPhoto from './CameraPhoto';
 import EditorMediaBin from './EditorMediaBin';
 import timeline from '../../electron/shared/editorTimeline.cjs';
 import React,{useEffect,useRef,useState} from 'react';
@@ -18,6 +19,8 @@ async function pick(kind){
 }
 
 export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onCancel,onCopy,onSaved,navigation}){
+  const [cameraOpen,setCameraOpen]=useState(false);
+  const [progress,setProgress]=useState('');
   const [project,setProject]=useState(null),[recipe,showRecipe]=useState(null);
   const [name,setName]=useState(''),[error,setError]=useState(''),[exported,setExported]=useState('');
   const [saving,setSaving]=useState(false),[acting,setActing]=useState(false);
@@ -122,15 +125,36 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
         if(latest.revision!==doc.revision)throw Error('This project changed. Reload it to review the latest edits.');
         await onApply(doc.recipe);return;
       }
+      if(['developRaw','useCameraVersion','proofCmyk'].includes(which)){
+        let active=true;
+        const timer=setInterval(()=>call('handoffStatus',{projectId:args.projectId}).then(s=>{if(active)setProgress(s.message);}).catch(()=>{}),500);
+        try{
+          const result=await call(which==='proofCmyk'?'proofCmyk':'change',{...args,...filePath,action:which});
+          if(which!=='proofCmyk')display(result);
+          return result;
+        }finally{active=false;clearInterval(timer);setProgress('');}
+      }
+      if(['exportPsd','exportPsb','exportTiff','exportExr'].includes(which)){
+        let active=true;
+        const timer=setInterval(()=>call('handoffStatus',{projectId:args.projectId}).then(s=>{if(active)setProgress(s.message);}).catch(()=>{}),600);
+        try{
+          const out=await call('saveDocument',{...args,action:which});
+          if(out.filePath)setExported(out.filePath+' — '+out.note);
+        }finally{active=false;clearInterval(timer);setProgress('');}
+        return;
+      }
+      if(which==='saveOra'){const out=await call('saveOra',args);if(out.filePath)setExported(out.filePath);return;}
       if(which==='export'){const out=await call('export',args);setExported([out.filePath,out.sidecarPath].filter(Boolean).join(' · '));return;}
       if(which==='relink'){args.filePath=filePath||await pick(doc.asset.kind);if(!args.filePath)return;}
-      if(['importMedia','relinkFolder','relinkAsset','batch'].includes(which))Object.assign(args,filePath);
+      if(['importMedia','relinkFolder','relinkAsset','batch','cutout','repair','makeLinked'].includes(which))Object.assign(args,filePath);
       if(which==='save'||which==='saveAs')args.name=name.trim();
       if(which==='restore'&&!window.confirm('Restore this project to its last explicit save?'))return;
       const changed=await call('change',{...args,action:which});
       if(which==='saveAs'&&reviewing){setExported('Saved project copy: '+changed.name);return;}
+      if(which==='makeLinked')navigation?.refresh();
       if(which==='saveAs')onCopy(changed);
       else{display(changed);if(which==='save')onSaved?.();}
+      return changed;
     }catch(e){setError(e.message);}
     finally{actionLock.current=false;if(alive.current)setActing(false);}
   }
@@ -146,13 +170,18 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
   return <Frame ref={dialog} className="editor-frame" data-properties={details?'shown':'hidden'} aria-label="Editor workspace"
     onCancel={reviewing?e=>e.preventDefault():undefined} onKeyDown={e=>{if(e.key==='Escape'&&menu.current?.open){closeMenu();menu.current.querySelector('summary')?.focus();e.preventDefault();}}}>
     <header className="editor-bar">
+      {navigation?.parent&&<button disabled={leaving} onClick={()=>leave(navigation.returnToParent)}>Return to parent photo</button>}
       {navigation?<><button disabled={leaving} onClick={navigation.back}>← Back to Hub</button>
         <div className="editor-switch" aria-label="Workspace">{Object.entries(labels).map(([t,label])=><button key={t} disabled={leaving} aria-pressed={type===t}
           onClick={()=>{if(t!==type)leave(()=>navigation.select(t,''));}}>{label}</button>)}</div></>:<span>{labels[type]} pipeline review</span>}
       <details className="editor-project-menu" ref={menu}><summary title="Project menu"><span>{project?.name||'Project'}</span></summary>
         <div className="editor-popover">
-          {navigation&&<><button disabled={leaving} onClick={()=>{closeMenu();leave(navigation.create);}}>New {labels[type]?.toLowerCase()} project</button>{picker()}</>}
+          {navigation&&<>{type==='photoEditor'&&<button disabled={leaving} onClick={async()=>{
+              closeMenu();try{const {filePath}=await call('pickOra');if(filePath)leave(async()=>{try{onCopy(await call('create',{type,filePath}));}catch(e){setError(e.message);}});}catch(e){setError(e.message);}
+            }}>Open layered OpenRaster file…</button>}<button disabled={leaving} onClick={()=>{closeMenu();leave(navigation.create);}}>New {labels[type]?.toLowerCase()} project</button>{picker()}</>}
           {project&&<>
+            {type==='photoEditor'&&Object.entries({exportPsd:'Layered PSD',exportPsb:'Large document PSB',exportTiff:'16-bit TIFF',exportExr:'Float EXR'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}…</button>)}
+            {type==='photoEditor'&&<button disabled={locked} onClick={()=>action('saveOra')}>Export layered source canvas (.ora)…</button>}
             <label>Project name<input className="store-input" value={name} maxLength={200} onChange={e=>setName(e.target.value)}/></label>
             <div className="flex gap-2"><button disabled={locked||!name.trim()} onClick={()=>action('save')}>Save</button>
               <button disabled={locked||!name.trim()} onClick={()=>action('saveAs')}>Save as copy</button></div>
@@ -161,6 +190,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
             {!project.draft&&project.dirty&&<button disabled={locked} onClick={()=>action('restore')}>Restore last save</button>}
           </>}
         </div></details>
+      {project&&type==='photoEditor'&&<button disabled={locked} onClick={()=>{closeMenu();setError('');setCameraOpen(true);}}>Camera &amp; print</button>}
       {project&&<><EditorMediaBin project={project} action={action} busy={locked} report={setError}/><small className="editor-save-state" role="status">{saving?'Saving…':project.draft?(project.dirty?'Draft autosaved':'Untitled'):project.dirty?'Autosaved':'Saved'}</small>
         <div className="editor-history"><button disabled={locked||!project.canUndo} onClick={()=>action('undo')}>Undo</button>
           <button disabled={locked||!project.canRedo} onClick={()=>action('redo')}>Redo</button></div>
@@ -169,6 +199,8 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
       {project&&<button className="editor-primary" disabled={locked||project.missingDependencies?.length>0||project.missing||!!recipe?.timeline&&!timeline.duration(recipe.timeline)} onClick={()=>action(reviewing?'apply':'export')}>{reviewing?'Apply and resume':'Export to Outputs'}</button>}
     </header>
     {error&&<div className="editor-notice" role="alert">{error} <button disabled={locked} onClick={()=>action('reload')}>Reload project</button></div>}
+    {cameraOpen&&project&&<CameraPhoto project={project} locked={locked} action={action} error={error} progress={progress} close={()=>setCameraOpen(false)} cancel={()=>call('handoffStatus',{projectId:project.id,cancel:true}).catch(e=>setError(e.message))}/>}
+    {!cameraOpen&&progress&&<div className="editor-notice" role="status">{progress} <button onClick={()=>call('handoffStatus',{projectId:project.id,cancel:true}).catch(e=>setError(e.message))}>Cancel export</button></div>}
     {exported&&<div className="editor-notice" role="status">{exported} <button onClick={()=>setExported('')}>Dismiss</button></div>}
     {!!project?.missingDependencies?.filter(id=>id!==project.asset.id).length&&<p className="editor-notice" role="alert">This project has missing media. Open Media to relink it.</p>}
     {project?.missingSource&&<div className="editor-notice" role="alert">Missing source · {project.asset.filePath} <button disabled={locked} onClick={()=>action('relink')}>Relink source</button></div>}
@@ -177,7 +209,8 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
       {error&&<p role="alert">{error}</p>}<footer><button disabled={acting} onClick={()=>setDestination(null)}>Cancel</button><button disabled={acting} onClick={()=>finishLeave(false)}>Discard changes</button><button disabled={acting||!name.trim()} className="editor-primary" onClick={()=>finishLeave(true)}>Save</button></footer></dialog>}
     {!project&&!error&&<p className="p-4">Opening project.</p>}
     {project&&!project.missingSource&&<MediaEditReview key={project.asset.filePath} review={{artifact:{...project.asset,fileUrl:project.fileUrl},reviewContext:{editorType:project.type}}}
-      project={project} analyze={async fields=>call('analyze',{...await ready(),...fields})} precision={op=>action('batch',{operations:[op]})} prepareRange={async fields=>call('audition',{...await ready(),...fields})} onImportPhoto={path=>action('relink',path)} prepareFrame={async timeSeconds=>call('preview',{...await ready(),timeSeconds})}
+      project={project} openChild={navigation?async child=>{try{const {projectId}=await ready();navigation.enter(projectId,child);}catch(e){setError(e.message);}}:undefined}
+      makeLinked={(ids,name)=>action('makeLinked',{layerIds:ids,name})} maskForSelection={async()=>call('captureFilterMask',await ready())} previewSelection={async()=>call('repairSelection',await ready())} repair={fields=>action('repair',{repair:fields})} cutout={async fields=>fields.operation==='exportChannel'?call('exportAlpha',{...await ready(),name:fields.name}):action('cutout',{cutout:fields})} analyze={async fields=>call('analyze',{...await ready(),...fields})} precision={op=>action('batch',{operations:[op]})} prepareRange={async fields=>call('audition',{...await ready(),...fields})} onImportPhoto={path=>action('relink',path)} prepareFrame={async timeSeconds=>call('preview',{...await ready(),timeSeconds})}
       prepareProxy={async size=>call('proxy',{...await ready(),size})} recipe={recipe} setRecipe={setRecipe} onGesture={active=>{editGroup.current=active?crypto.randomUUID():null;}}/>}
   </Frame>;
 }
@@ -186,14 +219,18 @@ export default function EditorWorkspace({initialProject,onSelected,onBack,leaveR
   const [type,setType]=useState(initialProject?.type||localStorage.getItem('hub-editor-type')||'photoEditor');
   const [id,setId]=useState(initialProject?.id||'');
   const [generation,setGeneration]=useState(0);
+  const [parents,setParents]=useState([]);
   const [rows,setRows]=useState([]),[message,setMessage]=useState('');
   async function refresh(){try{setRows(await call('list'));}catch(e){setMessage(e.message);}}
   useEffect(()=>{refresh();},[]);
   useEffect(()=>{localStorage.setItem('hub-editor-type',type);},[type]);
-  function select(t,projectId){setGeneration(n=>n+1);setType(t);setId(projectId);setMessage('');onSelected({id:projectId,type:t});}
+  function navigate(t,projectId){setGeneration(n=>n+1);setType(t);setId(projectId);setMessage('');onSelected({id:projectId,type:t});}
+  function select(t,projectId){setParents([]);navigate(t,projectId);}
+  function enter(parent,child){setParents(p=>[...p,parent]);navigate('photoEditor',child);}
+  function returnToParent(){const parent=parents.at(-1);setParents(p=>p.slice(0,-1));navigate('photoEditor',parent);}
   function selectCreated(project){select(project.type,project.id);refresh();}
   function create(){select(type,'');}
   return <div className="editor-host">{message&&<p className="editor-notice" role="alert">{message}</p>}
     <ProjectSession key={generation} projectId={id} onSaved={refresh} onCopy={selectCreated}
-      navigation={{type,rows,select,refresh,create,leaveRef,back:onBack}}/></div>;
+      navigation={{type,rows,select,refresh,create,enter,returnToParent,parent:parents.at(-1),leaveRef,back:onBack}}/></div>;
 }

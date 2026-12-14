@@ -253,6 +253,17 @@ dialog.editor-frame[open] {display:flex}
 }
 .editor-properties[data-photo-panel] :is(.photo-actions, .canvas-size, .canvas-guide, .photo-layers header) > button:enabled:hover {background: #33454f}
 .editor-properties .photo-layout-fields label:has(input[type=number]), .editor-properties .photo-layout-fields label:has(select) {display: grid}
+.cutout-scroll {overflow: auto; max-height: 55vh; min-width: 0}
+.cutout-pad {position: relative; touch-action: none; cursor: crosshair; min-height: 1px; background: #252c33}
+.cutout-checker {background: repeating-conic-gradient(#b6bbc1 0 25%, #707880 0 50%) 0 0 / 18px 18px}
+.cutout-black,.cutout-alpha {background: black}
+.cutout-white {background: white}
+.cutout-pad img,.cutout-pad svg {position: absolute; inset: 0; width: 100%; height: 100%; user-select: none}
+.cutout-pad img {pointer-events: none}
+.cutout-pad svg * {vector-effect: non-scaling-stroke; stroke: #50e0d2; stroke-width: 1.5px}
+.cutout-pad svg path,.cutout-pad svg rect:not([data-part]) {fill: none}
+.cutout-pad svg circle {fill: #164f59}
+.cutout-pad svg [data-part] {cursor: grab}
 .photo-group-members {display: grid; grid-template-columns: repeat(auto-fit,minmax(min(130px,100%),1fr)); gap: 6px; margin: 8px 0}
 .photo-group-members label {display: flex; align-items: center; gap: 6px}
 .editor-properties[data-photo-panel="Layers"] .flex label:has(> input[type="range"]) {min-width: 0}
@@ -261,3 +272,40 @@ dialog.editor-frame[open] {display:flex}
 }
 .editor-properties[data-photo-panel="Layers"] label.flex > input[type="range"] {grid-area: 2 / 1 / 3 / -1; width: 100%}
 .editor-properties[data-photo-panel="Layers"] label.flex > output {color: #a8ccd5; font-variant-numeric: tabular-nums}
+.photo-repair {display:grid;gap:12px;min-width:0;border:0;padding:0}
+.photo-repair label {display:grid;gap:5px}
+.photo-repair small {color:#b8c9d3}
+.photo-repair textarea {min-height:4em}
+.photo-repair-surface {position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair}
+.photo-composite {margin-block:12px;border-block:1px solid #39444d;padding-block:9px}
+.photo-composite summary {cursor:pointer;font-weight:600}
+.photo-composite[open] > :not(summary) {margin-top:10px}
+.photo-composite fieldset,.photo-composite label {display:grid;gap:6px;min-width:0}
+.photo-composite label:has(>input[type=checkbox]) {display:flex;align-items:center;gap:7px}
+.photo-composite fieldset fieldset {padding:9px;border:1px solid #39444d;border-radius:4px}
+.photo-composite input:not([type=checkbox]),.photo-composite select {max-width:100%;min-width:0}
+
+.editor-project-menu > .editor-popover {max-height: 70vh; overflow-y: auto;}
+.camera-photo {margin:auto;width:min(820px,94vw);max-height:90vh;overflow:auto;background:#141f29;color:#e4eef5;border:1px solid #455b6a;border-radius:10px;padding:18px;display:grid;gap:14px;font-size:14px;overflow-wrap:anywhere}
+.camera-photo::backdrop {background:#040911ac}
+.camera-photo header,.camera-photo fieldset>div {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.camera-photo header {justify-content:space-between;font-size:17px}
+.camera-photo fieldset {display:grid;gap:10px;min-width:0;border:1px solid #384c5b;border-radius:7px;padding:14px}
+.camera-photo legend {padding:0 6px;color:#99ecf8;font-weight:600}
+.camera-photo button,.camera-photo select {padding:7px 11px;color:#dbf8ff;background:#233947;border:1px solid #436479;border-radius:5px;max-width:100%}
+.camera-photo select {display:block;width:100%;margin-top:5px}
+.camera-photo button:enabled:hover {background:#325569}
+.camera-photo button:disabled {opacity:.45}
+.camera-photo small {color:#afc4d0;font-size:12px}
+.camera-photo figure {flex:1;min-width:200px}
+.camera-photo img {width:100%;max-height:42vh;object-fit:contain}
+.camera-photo>p {position:sticky;bottom:0;background:#243945;padding:10px;border-radius:5px}
+.design-controls {display:grid;gap:8px;min-width:0;padding:10px;border:1px solid #3b5060;border-radius:7px;margin-block:8px}
+.design-controls:empty {display:none}
+.design-controls>summary {cursor:pointer;font-weight:600;color:#95e5f2}
+.design-controls>label:not(.photo-slider),.design-stop {display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.design-controls select,.design-controls input:not([type=range]) {max-width:100%;min-width:0}
+.design-stop {border-top:1px solid #405263;padding:6px 0}
+.design-stop .photo-slider {width:100%}
+.design-glyphs {display:grid;grid-template-columns:repeat(auto-fit,minmax(30px,1fr));max-height:200px;overflow:auto;gap:2px;margin:6px 0}
+.editor-properties .design-glyphs button {font-size:18px;padding:3px;min-width:0}

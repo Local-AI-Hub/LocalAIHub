@@ -165,6 +165,8 @@ async function requestToolJson(tool, endpoint, payload, actionLabel, options = {
   try {
     const response = await fetch(requestUrl, {
       method,
+      ...(options.signal ? {signal:options.signal} : {}),
+      ...(options.localOnly ? {redirect:'error'} : {}),
       headers: method === 'GET'
         ? undefined
         : {
@@ -322,7 +324,28 @@ async function interrogateImageWithWorkflowTool(tool, options = {}) {
   };
 }
 
+async function inpaintWithWorkflowTool(tool, {image,mask,width,height,prompt,strength}) {
+  assertRunningImageTool(tool,'photo inpainting');
+  const url=new URL(getToolBaseUrl(tool));
+  if(!['http:','https:'].includes(url.protocol)||!['localhost','127.0.0.1','[::1]'].includes(url.hostname))
+    throw Error('Photo inpainting needs a Forge or Automatic1111 server on this computer.');
+  const result=await requestToolJson(tool,'/sdapi/v1/img2img',{
+    init_images:[image],mask,prompt,width,height,steps:20,denoising_strength:strength,
+    batch_size:1,n_iter:1,inpainting_fill:1,mask_blur:0,inpaint_full_res:false,
+    resize_mode:0,include_init_images:false,do_not_save_samples:true,do_not_save_grid:true
+  },'photo-inpaint',{localOnly:true,signal:AbortSignal.timeout(12*60*1000)});
+  if(typeof result?.images?.[0]!=='string'||!result.images[0].length)
+    throw Error('The local inpainting tool returned no image. Check its checkpoint and retry.');
+  const bytes=Buffer.from(result.images[0].replace(/^data:image\/\w+;base64,/,''),'base64');
+  if(!(bytes.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')) ||
+       bytes[0]===255&&bytes[1]===216&&bytes[2]===255 ||
+       bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WEBP'))
+    throw Error('The local inpainting tool returned an unreadable image.');
+  return bytes;
+}
+
 module.exports = {
+  inpaintWithWorkflowTool,
   assertRunningImageTool,
   generateImageWithWorkflowTool,
   interrogateImageWithWorkflowTool,

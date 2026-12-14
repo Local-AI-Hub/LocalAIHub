@@ -1,3 +1,4 @@
+const photoLimits=require('../shared/photoLimits.cjs');
 const path = require('path');
 const fs = require('fs-extra');
 const { randomUUID } = require('crypto');
@@ -32,7 +33,7 @@ function paintLayer(strokes, width, height) {
   return Buffer.concat([Buffer.from(header), Buffer.from(pixels.buffer)]);
 }
 
-async function renderMediaEdit(type, input, value, directory, signal, previewTime) {
+async function renderMediaEdit(type, input, value, directory, signal, previewTime, compositeContext) {
   const recipe = validateRecipe(type, value);
   const photo = type === 'photoEditor';
   if (!input?.filePath || !(photo ? ['image'] : ['image','video']).includes(input.kind)) throw new Error('Connect a supported visual input to the editor.');
@@ -43,25 +44,35 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
   const format = photo && previewTime === undefined ? recipe.delivery?.format || 'png' : 'png';
   const outputPath = prefix + (photo ? (format==='jpeg'?'.jpg':'.'+format) : previewTime !== undefined ? '.png' : '.mp4');
   const adjustedPath=prefix+'-adjusted.pam';
-  const styled=photo && recipe.strokes.some(s=>s.shape||s.rotation||s.scale||s.hidden||s.opacity!=null);
+  const styled=photo && recipe.strokes.some(s=>s.brush||s.shape||s.rotation||s.scale||s.hidden||s.opacity!=null);
   const layerPath = prefix + (styled?'-layers.png':'.pam');
   const work=prefix+'-work';
   let timeSeconds = 0;
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe'];
   try {
     if (photo) {
+      if(!photoLimits.fits(w,h))throw Error("Resize the photo to at most 16,384 pixels per side and 50.3 megapixels.");
       const color=require('./photoProfile');
       let sourcePath=await color.normalized(input.filePath,work,signal);
       const normalized=new Map([[input.filePath,sourcePath]]);
       for(const layer of recipe.strokes.filter(s=>s.shape==='image'&&!s.hidden)){
-        if(!normalized.has(layer.filePath))normalized.set(layer.filePath,await color.normalized(layer.filePath,work,signal));
+        if(!normalized.has(layer.filePath)){
+          const meta=await probeVideoFile(layer.filePath);
+          if(!photoLimits.fits(meta.width,meta.height))throw Error('Resize the placed image to at most 16,384 pixels per side and 50.3 megapixels.');
+          normalized.set(layer.filePath,await color.normalized(layer.filePath,work,signal));
+        }
         layer.filePath=normalized.get(layer.filePath);
       }
-      const blended=recipe.strokes.some(s=>!s.hidden&&s.effects?.blend&&s.effects.blend!=='normal');
+      const advanced=require('../shared/photoComposite.cjs').advanced(recipe);
+      const blended=advanced||recipe.strokes.some(s=>!s.hidden&&s.effects?.blend&&s.effects.blend!=='normal');
       if(blended){
-        if(w*h>33554432)throw Error('Use up to 32 megapixels when blending layers.');
         await fs.ensureDir(work);
-        sourcePath=await require('./photoBlend').blendPhoto(renderMediaEdit,{...input,filePath:sourcePath},recipe,w,h,work,signal);
+        if(advanced){
+          const engine=require('./photoCompositeService');
+          const {pixels}=await engine.compose(renderMediaEdit,{...input,filePath:sourcePath},recipe,w,h,work,signal,compositeContext);
+          sourcePath=path.join(work,'composite.pam');
+          await engine.pam(sourcePath,pixels,w,h);
+        }else sourcePath=await require('./photoBlend').blendPhoto(renderMediaEdit,{...input,filePath:sourcePath},recipe,w,h,work,signal);
       }else if(recipe.sourceEffects||recipe.adjustments && require('../shared/photoFinish.cjs').fields.some(key=>recipe.adjustments[key])){
         await require('./photoFinish').adjustedSource(sourcePath,adjustedPath,w,h,recipe.adjustments,signal,recipe.sourceEffects);
         sourcePath=adjustedPath;
@@ -80,7 +91,7 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
         crop+=',split[foreground][matte];[matte]lutrgb=r=255:g=255:b=255:a=255[white];[white][foreground]overlay=format=rgb';
       }
       if (!blended&&recipe.strokes.length) {
-        const scale = Math.min(1, Math.sqrt(33554432/(w*h)));
+        const scale = 1;
         const width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
         if(styled){
           const {geometry}=require('../shared/photoGeometry.cjs');
@@ -95,6 +106,7 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
             await runCommand(resolveFfmpegPath(),['-v','error','-i',pam,'-frames:v','1',png],{signal,errorMessage:'Could not prepare the image layer.'});
             layer.filePath=png;
           }
+          await require('./designPixels').prepare(layers,width,height,work,signal);
           await fs.writeJson(prefix+'.json',{width,height,layers});
           const script=await fs.readFile(path.join(__dirname,'paintEditorLayers.ps1'),'utf8');
           await runCommand('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{signal,env:{HUB_PAINT_INPUT:prefix+'.json',HUB_PAINT_OUTPUT:layerPath},errorMessage:'Could not draw the photo layers.'});

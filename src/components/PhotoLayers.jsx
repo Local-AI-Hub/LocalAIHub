@@ -4,11 +4,20 @@ import React from 'react';
 import {PhotoIcon} from './PhotoRail';
 import layout from '../../electron/shared/photoLayout.cjs';
 import {LayerLayoutControls} from './StudioControls';
+import repairNames from '../../electron/shared/photoRepair.cjs';
+import {DesignFields} from './PhotoDesign';
 import shapes from '../../electron/shared/photoGeometry.cjs';
+
+export function CompositeOutline({layer:s,w,h}){
+  if(!s||s.hidden||s.shape==='adjustment')return null;
+  const f=layout.frame(s,w,h),m=layout.matrix(s,w,h),{center:[x,y]}=shapes.geometry(s,w,h);
+  const transform=m?'matrix('+m.join(' ')+')':`translate(${x} ${y}) rotate(${s.rotation||0}) scale(${s.scale||1}) translate(${-x} ${-y})`;
+  return <rect {...f} transform={transform} fill="none" stroke="#51dcdd" strokeDasharray="4 3" vectorEffect="non-scaling-stroke" pointerEvents="none"/>;
+}
 
 export function LayerDrawing({layer:s,w,h,select,selected,endpoint}) {
   const clipId=React.useId();
-  if(s.hidden)return null;
+  if(s.hidden||s.shape==='adjustment')return null;
   const textClip=s.shape==='text'&&s.layout?layout.frame(s,w,h):null;
   const {pts,center:[cx,cy]}=shapes.geometry(s,w,h);
   const matrix=layout.matrix(s,w,h);const transform=matrix?`matrix(${matrix.join(" ")})`:`translate(${cx} ${cy}) rotate(${s.rotation||0}) scale(${s.scale||1}) translate(${-cx} ${-cy})`;
@@ -26,7 +35,7 @@ export function LayerDrawing({layer:s,w,h,select,selected,endpoint}) {
   const url=s.filePath&&'file:///'+s.filePath.replace(/\\/g,'/').split('/').map((v,i)=>i?encodeURIComponent(v):v).join('/');
   const pen={stroke:s.color,strokeWidth:s.width*w,strokeDasharray:s.dashed?[4*s.width*w,2*s.width*w].join(' '):undefined};
   return <g style={{mixBlendMode:s.effects?.blend||'normal'}} opacity={s.opacity??1} data-layer={s.id} className={selected?"photo-selected-object":undefined} transform={transform} onPointerDown={select}>
-    {s.shape==='image'?<EffectImage effects={s.effects} href={url} {...box} preserveAspectRatio="none"/>:
+    {(s.shape==='linked'||s.shape==='path'||s.path)?<rect {...box} fill="transparent"/>:s.shape==='image'?<EffectImage effects={s.effects} href={url} {...box} preserveAspectRatio="none"/>:
       s.shape==='rectangle'?<rect {...box} fill="transparent" {...pen}/>:
       s.shape==='ellipse'?<ellipse cx={cx} cy={cy} rx={box.width/2} ry={box.height/2} fill="transparent" {...pen}/>:
       s.shape==='text'?<g clipPath={textClip?'url(#'+clipId+')':undefined}>
@@ -39,7 +48,7 @@ export function LayerDrawing({layer:s,w,h,select,selected,endpoint}) {
     {selected&&!s.locked&&['line','arrow'].includes(s.shape)&&pts.slice(0,2).map(([x,y],i)=><circle key={i} cx={x} cy={y} r={w*.009} fill="white" stroke="#007d77" onPointerDown={e=>endpoint(e,i)}/>)}
   </g>;
 }
-export function LayersPanel({recipe,setRecipe,id,select,addImage,w,h,sourceUrl}) {
+export function LayersPanel({recipe,setRecipe,id,select,addImage,w,h,sourceUrl,makeLinked}) {
   const items=recipe.strokes,i=items.findIndex(x=>x.id===id),s=items[i];
   const [members,setMembers]=React.useState([]);
   function group(groupId){
@@ -81,6 +90,8 @@ export function LayersPanel({recipe,setRecipe,id,select,addImage,w,h,sourceUrl})
     setRecipe(r=>({...r,strokes:r.strokes.map(x=>x.id===layer.id?{...x,...patch}:x)}));
   }
   function label(layer,index){
+    if(layer.name)return layer.name;
+    if(layer.repairMode)return repairNames[layer.repairMode]+' '+items.slice(0,index+1).filter(s=>s.repairMode===layer.repairMode).length;
     const kind=layer.shape||'brush';
     if(kind==='text'&&layer.text.trim())return layer.text.split('\n')[0];
     if(kind==='image')return layer.filePath.split(/[\\/]/).pop();
@@ -110,18 +121,23 @@ export function LayersPanel({recipe,setRecipe,id,select,addImage,w,h,sourceUrl})
         <button className="ghost-button" disabled={s.locked||i===items.length-1||items[i+1].locked} onClick={()=>move(1)}>Raise</button>
         <button className="ghost-button" disabled={s.locked||items.slice(i+1).some(x=>x.locked)} onClick={()=>{setRecipe({...recipe,strokes:items.filter(x=>x.id!==id)});select('');}}>Delete</button>
       </div>
-      <LayerLayoutControls layer={s} w={w} h={h} update={update} ids={[...new Set([id,...members])]} recipe={recipe} setRecipe={setRecipe}/><details><summary>Select and group layers</summary><div className="photo-group-members">
+      {makeLinked&&<button disabled={s.locked} onClick={async()=>{
+        const ids=[...new Set([id,...members])];const result=await makeLinked(ids,s.name||label(s,i));
+        if(result?.affectedIds){setMembers([]);select(result.affectedIds[0]);}
+      }}>Make selected layers a shared document</button>}
+      <DesignFields key={s.id} s={s} items={items} patch={update}/>
+      {s.shape!=='adjustment'&&<LayerLayoutControls layer={s} w={w} h={h} update={update} ids={[...new Set([id,...members])]} recipe={recipe} setRecipe={setRecipe}/>}<details><summary>Select and group layers</summary><div className="photo-group-members">
         {items.map((x,i)=><label key={x.id} className="mr-2"><input type="checkbox" disabled={x.locked||x.id===id} checked={members.includes(x.id)||x.id===id} onChange={e=>setMembers(e.target.checked?[...members,x.id]:members.filter(v=>v!==x.id))}/>{i+1}. {x.shape||'Brush'}</label>)}
         </div><div className="photo-actions"><button disabled={s.locked||!members.some(v=>v!==id&&items.some(x=>x.id===v))} onClick={()=>group(crypto.randomUUID())}>Group selected</button>
         {s.groupId&&<button disabled={items.some(x=>x.groupId===s.groupId&&x.locked)} onClick={()=>setRecipe({...recipe,strokes:items.map(x=>x.groupId===s.groupId?{...x,groupId:undefined}:x)})}>Ungroup</button>}</div>
       </details>
       <fieldset disabled={s.locked} className="flex flex-wrap items-center gap-2">
         <label className="photo-slider"><span>Opacity</span><output>{Math.round((s.opacity??1)*100)}%</output><input type="range" min="0" max="1" step=".01" value={s.opacity??1} onChange={e=>update({opacity:+e.target.value})}/></label>
-        <label className="photo-slider"><span>Size</span><output>{Number((s.scale||1).toFixed(2))}×</output><input type="range" min=".05" max="5" step=".05" value={s.scale||1} onChange={e=>update({scale:+e.target.value})}/></label>
-        <label className="photo-slider"><span>Rotation</span><output>{s.rotation||0}°</output><input type="range" min="-180" max="180" step="1" value={s.rotation||0} onChange={e=>update({rotation:+e.target.value})}/></label>
-        {s.shape!=='image'&&<label>{s.shape==='text'?'Fill':'Stroke'} <input aria-label="Layer color" type="color" value={s.color} onChange={e=>update({color:e.target.value})}/></label>}
+        {s.shape!=='adjustment'&&<><label className="photo-slider"><span>Size</span><output>{Number((s.scale||1).toFixed(2))}×</output><input type="range" min=".05" max="5" step=".05" value={s.scale||1} onChange={e=>update({scale:+e.target.value})}/></label>
+        <label className="photo-slider"><span>Rotation</span><output>{s.rotation||0}°</output><input type="range" min="-180" max="180" step="1" value={s.rotation||0} onChange={e=>update({rotation:+e.target.value})}/></label></>}
+        {!['image','linked','adjustment'].includes(s.shape)&&<label>{s.shape==='text'?'Fill':'Stroke'} <input aria-label="Layer color" type="color" value={s.color} onChange={e=>update({color:e.target.value})}/></label>}
         {s.shape==='text'&&<label>Font size (px) <input type="number" className="store-input w-24" min={Math.ceil(.005*w)} max={Math.max(1,Math.floor(.5*w))} key={id+s.fontSize} defaultValue={Math.round(s.fontSize*w)} onBlur={e=>{if(e.target.value&&e.target.validity.valid)update({fontSize:Math.min(.5,Math.max(.005,+e.target.value/w))});}}/></label>}
-        {s.shape!=='image'&&s.shape!=='text'&&<label><input type="checkbox" checked={!!s.dashed} onChange={e=>update({dashed:e.target.checked})}/> Dashed</label>}
+        {!['image','text','linked','adjustment'].includes(s.shape)&&<label><input type="checkbox" checked={!!s.dashed} onChange={e=>update({dashed:e.target.checked})}/> Dashed</label>}
         {s.shape==='text'&&['outline','shadow'].map(k=><label key={k}><input type="checkbox" checked={!!s[k]} onChange={e=>update({[k]:e.target.checked?'#000000':undefined})}/> {k} <input type="color" disabled={!s[k]} value={s[k]||'#000000'} onChange={e=>update({[k]:e.target.value})}/></label>)}
         {s.shape==='text'&&<><textarea aria-label="Layer text" className="store-input" value={s.text} maxLength={2000} onChange={e=>update({text:e.target.value})}/>
           <label>Local font <input className="store-input" list="editor-fonts" defaultValue={s.font} key={id+s.font} onBlur={e=>{if(e.target.value.trim())update({font:e.target.value.trim()});}}/></label>

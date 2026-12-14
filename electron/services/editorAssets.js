@@ -12,6 +12,12 @@ function derivedId(project,file){
   const hex=createHash('sha256').update(project+'\0'+key(file)).digest('hex');
   return [hex.slice(0,8),hex.slice(8,12),'5'+hex.slice(13,16),'8'+hex.slice(17,20),hex.slice(20,32)].join('-');
 }
+function photoMattes(doc){
+  if(doc.type!=='photoEditor')return [];
+  return [doc.layout?.selection,doc.layout?.sourceEffects?.mask,...(doc.layout?.sourceFilters||[]).map(f=>f.mask),
+    ...(doc.layers||[]).flatMap(s=>[s.effects?.mask,...(s.filters||[]).map(f=>f.mask)])]
+    .filter(s=>s?.shape==='matte').concat(doc.layout?.alphaChannels||[]);
+}
 function inventory(doc){
   const byPath=new Map(),ids=new Set();
   function asset(file,id){
@@ -26,6 +32,7 @@ function inventory(doc){
   asset(doc.asset.filePath,doc.asset.id).uses.push({kind:'source',id:doc.layers?.[0].id||doc.asset.id});
   for(const a of doc.mediaBin||[])asset(a.filePath,a.id);
   for(const [index,layer] of (doc.layers||[]).entries())if(layer.filePath)asset(layer.filePath).uses.push({kind:'layer',id:layer.id,index});
+  for(const [index,matte] of photoMattes(doc).entries())asset(matte.filePath).uses.push({kind:'alpha',id:matte.name||'mask',index});
   for(const track of doc.sequence?.tracks||[])for(const [index,c] of track.clips.entries()){
     if(track.kind==='title'||c.gap)continue;
     asset(c.filePath||doc.asset.filePath,c.assetId).uses.push({kind:'clip',id:c.id,trackId:track.id,trackKind:track.kind,index});
@@ -82,11 +89,12 @@ async function change(doc,action,args){
   }
   const changes=new Map();
   for(const [a,file] of moves){
+    if(a.uses.some(u=>u.kind==='alpha')&&path.extname(file).toLowerCase()!=='.png')throw Error('Relink an alpha channel to a grayscale PNG.');
     if(kind(file)!==a.kind||!await fs.stat(file).then(s=>s.isFile(),()=>false))throw Error('Missing or incompatible replacement: '+file);
     if(byPath.has(key(file))&&key(file)!==key(a.filePath))throw Error('The replacement is already a separate project asset.');
     changes.set(key(a.filePath),file);
   }
-  for(const item of [doc.asset,...doc.mediaBin,...(doc.layers||[]),...(doc.sequence?.tracks||[]).flatMap(t=>t.clips)]){
+  for(const item of [doc.asset,...doc.mediaBin,...photoMattes(doc),...(doc.layers||[]),...(doc.sequence?.tracks||[]).flatMap(t=>t.clips)]){
     if(item.filePath&&changes.has(key(item.filePath)))item.filePath=changes.get(key(item.filePath));
   }
 }

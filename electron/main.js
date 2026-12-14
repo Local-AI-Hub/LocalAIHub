@@ -2633,10 +2633,67 @@ function registerIpcHandlers() {
   );
 
   const editorProjects = require('./services/editorProjectService');
-  for (const method of ['create','list','open','change','export','proxy','audition','analyze','presets','clipInfo','photoThumbnail','preview']) {
+  for (const method of ['create','list','open','change','export','proxy','audition','analyze','glyphs','presets','clipInfo','photoThumbnail','compositeView','captureFilterMask','repairSelection','inpaintStatus','installCutout','preview']) {
     ipcMain.handle('editor-projects:'+method, (_event, payload) =>
       withPlainEnglishErrors(() => editorProjects[method](payload), 'Could not '+method+' the editor project.', { refreshMode:'none' }));
   }
+  ipcMain.handle('editor-projects:proofCmyk',(_,args)=>withPlainEnglishErrors(()=>editorProjects.proofCmyk(args),'Could not preview this printer profile.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:camera',(event,args)=>withPlainEnglishErrors(async()=>{
+    const camera=require('./services/cameraPhoto'),paths=getAppPaths(),win=BrowserWindow.fromWebContents(event.sender);
+    let folder;
+    if(args.action==='install'){
+      const installed=await require('./services/installerService').installDarktable(args.installRoot,sendInstallProgress);
+      return {bin:installed.bin};
+    }
+    if(args.action==='link'){
+      const selection=await dialog.showOpenDialog(win,{title:'Choose a trusted darktable installation or bin folder',properties:['openDirectory']});
+      if(!selection.canceled)folder=selection.filePaths[0];
+    }
+    if(args.action==='launch')await camera.launch(paths,args.filePath);
+    if(['raw','xmp','profile'].includes(args.action)){
+      const [name,extensions]={raw:['Camera RAW',camera.extensions],xmp:['darktable sidecar',['xmp']],profile:['CMYK printer profile',['icc','icm']]}[args.action];
+      const selection=await dialog.showOpenDialog(win,{title:name,properties:['openFile'],filters:[{name,extensions}],
+        ...(args.action==='profile'?{defaultPath:require('./services/photoProof').colorDir()}:{})});
+      return {filePath:selection.filePaths[0]};
+    }
+    return {bin:(await camera.discover(paths,folder))?.bin};
+  },'Could not access darktable. Check the installation in Store.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:handoffStatus',(_,args)=>withPlainEnglishErrors(async()=>editorProjects.handoffStatus(args),'Could not read export progress.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:saveDocument',(event,args)=>withPlainEnglishErrors(async()=>{
+    const {formats,layeredWarning,masterWarning}=require('./services/photoHandoff');
+    if(!Object.hasOwn(formats,args.action))throw Error('Select a photo handoff format.');
+    const ext=formats[args.action],win=BrowserWindow.fromWebContents(event.sender);
+    const layered=ext==='psd'||ext==='psb';
+    const answer=await dialog.showMessageBox(win,{type:'warning',message:'Export '+ext.toUpperCase()+' copy?',detail:layered?layeredWarning:masterWarning,
+      buttons:layered?['Export pixel layers','Cancel']:['Require 16-bit processing','Cancel','Allow 8-bit fallback'],defaultId:0,cancelId:1});
+    if(answer.response===1)return {canceled:true};
+    const chosen=await dialog.showSaveDialog(win,{title:'Export a new photo copy',defaultPath:'Photo.'+ext,filters:[{name:ext.toUpperCase(),extensions:[ext]}]});
+    if(chosen.canceled||!chosen.filePath)return {canceled:true};
+    return editorProjects.exportDocument({...args,allow8Bit:answer.response===2},chosen.filePath.toLowerCase().endsWith('.'+ext)?chosen.filePath:chosen.filePath+'.'+ext);
+  },'Could not export this photo.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:saveOra',(event,args)=>withPlainEnglishErrors(async()=>{
+    const chosen=await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender),{title:'Export layered source canvas',defaultPath:'Composite.ora',filters:[{name:'OpenRaster',extensions:['ora']}]});
+    if(chosen.canceled||!chosen.filePath)return {canceled:true};
+    return editorProjects.exportOra(args,/\.ora$/i.test(chosen.filePath)?chosen.filePath:chosen.filePath+'.ora');
+  },'Could not export this layered document.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:pickOra',event=>withPlainEnglishErrors(async()=>{
+    const chosen=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Open layered document',properties:['openFile'],filters:[{name:'OpenRaster',extensions:['ora']}]});
+    return {filePath:chosen.filePaths[0]};
+  },'Could not open the layered document picker.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:exportAlpha', (event, {projectId, revision, name}) =>
+    withPlainEnglishErrors(async () => {
+      const project=await editorProjects.open(projectId);
+      if(project.revision!==revision)throw Error('The project changed. Reopen the latest revision before exporting a channel.');
+      const channel=project.recipe.alphaChannels?.find(item=>item.name===name);
+      if(!channel)throw Error('Choose a saved alpha channel.');
+      const safeName=name.replace(/[<>:"/\\|?*\x00-\x1f]/g,'_');
+      const result=await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender),{
+        title:'Export grayscale alpha channel',defaultPath:safeName+'.png',filters:[{name:'Grayscale PNG',extensions:['png']}]});
+      if(result.canceled||!result.filePath)return {canceled:true};
+      const target=path.extname(result.filePath).toLowerCase()==='.png'?result.filePath:result.filePath+'.png';
+      if(path.resolve(target).toLowerCase()!==path.resolve(channel.filePath).toLowerCase())await fs.promises.copyFile(channel.filePath,target);
+      return {filePath:target};
+    }, 'Could not export this alpha channel.', {refreshMode:'none'}));
   ipcMain.handle('pipelines:pick-file', (_event, payload) =>
     withPlainEnglishErrors(async () => {
       const kind = String(payload?.kind || 'file').trim().toLowerCase();

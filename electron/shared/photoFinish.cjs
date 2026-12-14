@@ -51,17 +51,17 @@ function maskBand(strokes,w,h,top,rows) {
   return mask;
 }
 
-function adjustBand(data,w,h,top,adjustments) {
+function adjustBand(data,w,h,top,adjustments,max=255) {
   const {brightness,contrast,saturation,temperature,mask}=adjustments;
   const coverage=mask && maskBand(mask,w,h,top,data.length/(4*w));
-  const gain=2**(contrast*2),offset=127.5*(1-gain)+brightness*255;
+  const gain=2**(contrast*2),offset=max*(.5*(1-gain)+brightness);
   for(let i=0;i<data.length;i+=4) {
     const mix=coverage?coverage[i/4]/255:1;
     if(!mix)continue;
     const luma=.2126*data[i]+.7152*data[i+1]+.0722*data[i+2];
     for(let c=0;c<3;c++) {
       const old=data[i+c],color=luma+(old-luma)*(1+saturation);
-      const changed=Math.max(0,Math.min(255,color*gain+offset+(1-c)*temperature*64));
+      const changed=Math.max(0,Math.min(max,color*gain+offset+(1-c)*temperature*64*max/255));
       data[i+c]=Math.round(old+mix*(changed-old));
     }
   }

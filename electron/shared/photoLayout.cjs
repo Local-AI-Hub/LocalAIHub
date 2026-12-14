@@ -16,8 +16,8 @@ function rows(s,measure){
 function frame(s,w,h){
   const {pts}=geometry(s,w,h),xs=pts.map(p=>p[0]),ys=pts.map(p=>p[1]);
   const x=Math.min(...xs),y=Math.min(...ys);
-  const width=s.shape==='text'?s.wrapWidth||Math.max(s.fontSize*w,...s.text.split('\n').map(line=>line.length*s.fontSize*w*.6)):Math.max(1,Math.max(...xs)-x);
-  const height=s.shape==='text'?s.fontSize*w*(s.lineSpacing||1.2)*Math.max(1,s.text.split('\n').length):Math.max(1,Math.max(...ys)-y);
+  const width=s.shape==='text'&&!s.path?s.wrapWidth||Math.max(s.fontSize*w,...s.text.split('\n').map(line=>line.length*s.fontSize*w*.6)):Math.max(1,Math.max(...xs)-x);
+  const height=s.shape==='text'&&!s.path?s.fontSize*w*(s.lineSpacing||1.2)*Math.max(1,s.text.split('\n').length):Math.max(1,Math.max(...ys)-y);
   return {x,y,width,height};
 }
 function box(s,w,h){

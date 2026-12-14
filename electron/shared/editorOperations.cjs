@@ -97,7 +97,7 @@ function apply(recipe,op,newId,assets=[]){
     const i=layers?.findIndex(s=>s.id===op.id),layer=layers?.[i];
     if(!layer||layer.locked)throw Error('Choose an unlocked layer.');
     affected.add(layer.id);
-    if(op.kind==='patchLayer')patchFields(layer,op.patch,['color','width','points','opacity','hidden','rotation','scale','groupId','dashed','text','font','fontSize','outline','shadow','effects','layout','wrapWidth','align','lineSpacing','tracking']);
+    if(op.kind==='patchLayer')patchFields(layer,op.patch,['color','width','points','opacity','hidden','rotation','scale','groupId','dashed','text','font','fontSize','outline','shadow','effects','layout','wrapWidth','align','lineSpacing','tracking','path','fill','noStroke','brush','pressures','warp','baseline','kerning','filters','clipped','atop','name','projectId']);
     if(op.kind==='duplicateLayer'){
       const copy={...structuredClone(layer),id:op.newId||newId()};
       layers.splice(i+1,0,copy);affected.add(copy.id);

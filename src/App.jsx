@@ -13,6 +13,7 @@ import ResourceStrip from './components/ResourceStrip';
 import SettingsPanel from './components/SettingsPanel';
 import Sidebar from './components/Sidebar';
 import StatisticsPanel from './components/StatisticsPanel';
+import {darktableEntry} from './components/CameraPhoto';
 import StoreCard from './components/StoreCard';
 import PaginationControls, { clampPaginationPage, getPaginatedItems } from './components/PaginationControls';
 import ToolUpdatesPanel from './components/ToolUpdatesPanel';
@@ -171,6 +172,7 @@ export default function App() {
   const [settingsEntryTarget, setSettingsEntryTarget] = useState('');
   const [activePipelineRun, setActivePipelineRun] = useState(null);
   const [activeRecording, setActiveRecording] = useState(null);
+  const [darktableBin,setDarktableBin]=useState('');
   const [storeSearch, setStoreSearch] = useState('');
   const [storeCategory, setStoreCategory] = useState('All categories');
   const [libraryPage, setLibraryPage] = useState(1);
@@ -378,7 +380,7 @@ export default function App() {
   );
 
   const availableStoreTools = useMemo(() => {
-    return (appState.manifests || []).filter((manifest) => !allInstallCapabilitiesInstalled(manifest, toolMap[manifest.id]));
+    return [...(appState.manifests || []).filter((manifest) => manifest.id!=='darktable'&&!allInstallCapabilitiesInstalled(manifest, toolMap[manifest.id])),darktableEntry];
   }, [appState.manifests, toolMap]);
 
   const storeCategories = useMemo(() => {
@@ -1595,12 +1597,21 @@ export default function App() {
     return succeeded;
   }
 
+  useEffect(()=>{
+    if(activeTab!=='store'||busyMap['install:darktable'])return;
+    let live=true;
+    window.localAIHub.editorProjects.camera({action:'status'}).then(r=>{
+      if(live&&r.ok)setDarktableBin(r.data.bin||'');
+    }).catch(()=>{});
+    return ()=>{live=false;};
+  },[activeTab,busyMap['install:darktable']]);
+
   async function installStoreTool(toolId, capability = 'webui') {
     const manifest = manifestMap[toolId];
     const subject = manifest?.name || 'This tool';
     const capabilityId = String(capability || 'webui').trim().toLowerCase();
     const installRoot = effectiveStoreInstallRoot;
-    if (!installRoot) {
+    if (!installRoot && !(toolId==='darktable'&&(capabilityId==='link'||darktableBin))) {
       pushToast('Choose an install folder before starting this install.', 'error');
       return;
     }
@@ -1610,6 +1621,15 @@ export default function App() {
     pendingStoreInstalls.current.add(toolId);
     markBusy(busyKey, capabilityId);
     try {
+      if(toolId==='darktable'){
+        const action=capabilityId==='link'?'link':darktableBin?'launch':'install';
+        const result=await window.localAIHub.editorProjects.camera({action,installRoot});
+        if(!result.ok)throw Error(result.message||'Could not complete the darktable action.');
+        setDarktableBin(result.data.bin||'');
+        if(action==='install')pushToast('darktable is ready in Camera & print.','success');
+        if(action==='link'&&result.data.bin)pushToast('Connected darktable to the photo editor.','success');
+        return;
+      }
       const preflightResult = await window.localAIHub.getToolInstallPreflight({
         capability: capabilityId,
         installRoot,
@@ -2404,7 +2424,17 @@ export default function App() {
                 </div>
                 <div className="grid min-h-0 gap-3 xl:flex-1 xl:grid-cols-2 xl:grid-rows-3 2xl:grid-cols-3 2xl:grid-rows-2">
                   {storeTools.length ? (
-                    pagedStoreTools.map((manifest) => (
+                    pagedStoreTools.map((manifest) => manifest.id==='darktable'?(
+                      <StoreCard key={manifest.id}
+                        manifest={{...manifest,installSummary:darktableBin||('Install in '+effectiveStoreInstallRoot.replace(/[\\/]+$/, '')+'\\tools\\darktable\\app'),
+                          installCapabilities:darktableBin?[{id:'launch',installLabel:'Launch'}]:manifest.installCapabilities}}
+                        busy={busyMap['install:darktable']}
+                        progress={progressMap.darktable}
+                        compatibility={darktableBin?{tone:'good',label:'Connected',message:darktableBin}:evaluateCompatibility(manifest,appState.hardware)}
+                        onInstall={onStoreInstall}
+                        extraActions={<button className="ghost-button compact-card-button" type="button"
+                          disabled={!!busyMap['install:darktable']} onClick={()=>onStoreInstall('darktable','link')}>Link existing install</button>}/>
+                    ):(
                       <StoreCard
                         key={manifest.id}
                         busy={busyMap[`install:${manifest.id}`]}

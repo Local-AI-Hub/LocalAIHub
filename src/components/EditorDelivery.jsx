@@ -1,3 +1,4 @@
+import photoLimits from '../../electron/shared/photoLimits.cjs';
 import {PresetControls} from './StudioControls';
 import {EffectImage} from './PhotoEffects';
 import React,{useId,useMemo,useState} from 'react';
@@ -61,7 +62,7 @@ export function DeliveryControls({recipe,setRecipe,photo=false,total}) {
         <>{field('startFrame','From frame (inclusive)',0,total-1)}{field('endFrame','To frame (exclusive)',1,total)}
           <label>Frame rate<select className="store-input" name="fps" defaultValue={d.fps??''}><option value="">Sequence rate</option>{[24,25,30,50,60].map(v=><option key={v}>{v}</option>)}</select></label></>}
       {!photo&&<label>Caption sidecar<select name="captionSidecar" defaultValue={d.captionSidecar||''}><option value="">None</option><option value="srt">SRT</option><option value="vtt">WebVTT</option></select></label>}
-      {field('width','Export width',photo?1:2,photo?8192:4096,photo?1:2)}{field('height','Export height',photo?1:2,photo?8192:4096,photo?1:2)}
+      {field('width','Export width',photo?1:2,photo?photoLimits.maxSide:4096,photo?1:2)}{field('height','Export height',photo?1:2,photo?photoLimits.maxSide:4096,photo?1:2)}
       <button type="submit" className="ghost-button">Apply export settings</button>
       <button type="button" onClick={()=>{setRecipe(r=>({...r,delivery:undefined}));setError('');}}>Reset to project settings</button>
       {error&&<p role="alert">{error}</p>}

@@ -48,6 +48,7 @@ function describe(icc){
     if(tag==='mluc'&&n>=28){const start=icc.readUInt32BE(p+24),len=icc.readUInt32BE(p+20);if(start+len<=n&&!(len%2))name=Buffer.from(icc.subarray(p+start,p+start+len)).swap16().toString('utf16le');}
     break;
   }
+  name=name.split('\0',1)[0].trim()||'Embedded ICC';
   return {embedded:true,name,colorSpace:icc.toString('ascii',16,20).trim(),workingSpace:'sRGB'};
 }
 async function profile(file){return extract(await fs.readFile(file));}
@@ -59,7 +60,7 @@ async function normalized(file,dir,signal){
   await fs.writeFile(prefix+'.icc',icc);
   await runCommand(resolveFfmpegPath(),['-v','error','-i',file,'-frames:v','1','-vf','sidedata=mode=delete:type=ICC_PROFILE','-pix_fmt','rgba',decoded],{signal,errorMessage:'Could not decode the profiled image.'});
   const script=await fs.readFile(path.join(__dirname,'convertPhotoProfile.ps1'),'utf8');
-  await runCommand('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{signal,env:{HUB_ICC_INPUT:decoded,HUB_ICC_PROFILE:prefix+'.icc',HUB_ICC_SRGB:profilePath(),HUB_ICC_OUTPUT:out},errorMessage:'Windows could not convert the embedded RGB profile to sRGB.'});
+  await runCommand('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{signal,env:{HUB_ICC_PROOF:"no",HUB_ICC_WARN:"no",HUB_ICC_INPUT:decoded,HUB_ICC_PROFILE:prefix+'.icc',HUB_ICC_SRGB:profilePath(),HUB_ICC_OUTPUT:out},errorMessage:'Windows could not convert the embedded RGB profile to sRGB.'});
   return out;
 }
 function crc(bytes){let c=-1;for(const b of bytes){c^=b;for(let n=0;n<8;n++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^-1)>>>0;}

@@ -1,3 +1,6 @@
+import PhotoRepair from './PhotoRepair';
+import PhotoComposite,{useCompositePreview} from './PhotoComposite';
+import compositeSpec from '../../electron/shared/photoComposite.cjs';
 import PhotoEffects from './PhotoEffects';
 import {assetDrag} from './EditorMediaBin';
 import photoLayout from '../../electron/shared/photoLayout.cjs';
@@ -6,20 +9,37 @@ import React, { useEffect, useRef, useState } from 'react';
 import mediaEdits from '../../electron/shared/mediaEdits.cjs';
 
 import {PhotoRail} from './PhotoRail';
-import {LayerDrawing,LayersPanel} from './PhotoLayers';
+import {DesignTools,BrushPanel,DesignGuides} from './PhotoDesign';
+import design from '../../electron/shared/photoDesign.cjs';
+import {LayerDrawing,LayersPanel,CompositeOutline} from './PhotoLayers';
 import geometry from '../../electron/shared/photoGeometry.cjs';
 import PhotoLayout,{cropFromCorners} from './PhotoLayout';
 import {DeliveryControls,FinishControls,FinishedSource} from './EditorDelivery';
 import SceneTimeline from './SceneTimeline';
 
-export default function MediaEditReview({ review, recipe, setRecipe, onGesture, project, onImportPhoto, analyze, precision, prepareRange, prepareProxy, prepareFrame }) {
+export default function MediaEditReview({ review, recipe, setRecipe, onGesture, project, onImportPhoto, cutout, repair, previewSelection, openChild, makeLinked, maskForSelection, analyze, precision, prepareRange, prepareProxy, prepareFrame }) {
   const { editorType } = review.reviewContext;
   const photo = editorType === 'photoEditor';
   const video = review.artifact.kind === 'video';
+  const complex=photo&&(compositeSpec.advanced(recipe)||recipe.strokes?.some(design.special));
+  const compositePreview=useCompositePreview(project,complex);
   const [panel,setPanel]=useState('Layers');
   const [tool, setTool] = useState('Select');
   const [color, setColor] = useState('#378a84');
   const [width, setWidth] = useState(0.008);
+  const [brush,setBrush]=useState({...design.defaults,opacity:1});
+  const samples=useRef(null);
+  const [nodes,setNodes]=useState([]),penDown=useRef(false);
+  function finishPath(closed){
+    if(nodes.length<(closed?3:2))return;
+    const all=nodes.flatMap(n=>[n.anchor,n.incoming,n.outgoing]);
+    const lo=[0,1].map(i=>Math.max(0,Math.min(...all.map(p=>p[i]))-.02));
+    const hi=[0,1].map(i=>Math.min(1,Math.max(...all.map(p=>p[i]))+.02));
+    const normalize=p=>p.map((v,i)=>(v-lo[i])/(hi[i]-lo[i]));
+    const path={closed,nodes:nodes.map(n=>({anchor:normalize(n.anchor),incoming:normalize(n.incoming),outgoing:normalize(n.outgoing)}))};
+    const id=crypto.randomUUID(),next={...recipe,strokes:[...recipe.strokes,{id,shape:'path',path,points:[lo,hi],color,width}]};
+    try{mediaEdits.validateRecipe('photoEditor',next);setRecipe(next);setNodes([]);selectLayer(id);}catch(e){setError(e.message);}
+  }
   const [gesture, setGesture] = useState(null);
   const [size, setSize] = useState([16, 9]);
   const [sourceDuration, setSourceDuration] = useState(Infinity);
@@ -100,6 +120,8 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
   function choose(tool){
     if(drag.current||pan.current||gesture)return;
     setTool(tool);setResultView(false);setError('');
+    if(tool==='Path')setPanel('Layers');
+    if(tool==='Repair')setPanel('Repair');else if(tool==='Brush'||panel==='Repair')setPanel('Layers');
   }
   function selectLayer(id){setPanel('Layers');select(id);setResultView(false);setTool('Select');}
   async function eyedropper(){
@@ -173,6 +195,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
     return [clamp((e.clientX-box.left)/box.width), clamp((e.clientY-box.top)/box.height)];
   }
   function endGesture(e) {
+    if(tool==='Path'){penDown.current=false;return;}
     if(pan.current){pan.current=null;return;}
     if(drag.current){drag.current=null;onGesture(false);return;}
     if (!gesture) return;
@@ -188,6 +211,14 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
       const points = tool==='Text'?[last]:['Arrow','Line','Rectangle','Ellipse'].includes(tool)?[gesture[0],last]:[...gesture,last];
       const id=crypto.randomUUID();
       const layer={id,shape:tool.toLowerCase(),points,color,width,...(tool==='Text'?{text:'Text',font:'Segoe UI',fontSize:0.05}:{})};
+      if(tool==='Brush'){
+        layer.brush=design.brush(brush);
+        layer.opacity=brush.opacity;
+        if(samples.current)layer.pressures=points.map((_,i)=>samples.current[i]??samples.current.at(-1));
+        samples.current=null;
+      }
+      try{mediaEdits.validateRecipe('photoEditor',{...recipe,strokes:[...recipe.strokes,layer]});}
+      catch(err){setError(err.message);setGesture(null);return;}
       setRecipe(r => ({ ...r, strokes: [...r.strokes,layer] }));
       select(id);if(tool==='Text')setTool('Select');
     }
@@ -219,12 +250,17 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
   return <div className="editor-docks text-sm text-slate-100">
     <section className={photo?'editor-stage photo-stage':'editor-stage'} aria-label="Canvas" onDragOver={allowFiles} onDrop={e=>dropImages(e)}>
       {photo&&<>
-        <PhotoRail tool={tool} choose={choose} eyedropper={eyedropper}/>
+        <PhotoRail repair={!!repair} tool={tool} choose={choose} eyedropper={eyedropper}/>
         <div className="photo-tool-options">
           {project?.blankCanvas&&<button className="editor-primary" onClick={()=>onImportPhoto()}>Import photo</button>}
           {tool==='Crop'?<><PhotoLayout {...layoutProps} cropOnly/><button onClick={()=>setRecipe(r=>({...r,crop:mediaEdits.defaults.photoEditor.crop}))}>Reset crop</button></>:
             <strong>{tool==='Pan'?'Hand':tool}</strong>}
-          {(drawing||tool==='Text')&&<label>{tool==='Text'?'Fill':'Color'} <input type="color" aria-label="Drawing color" value={color} onChange={e=>setColor(e.target.value)}/></label>}
+          {tool==='Path'&&<><small>Click to add an anchor. Drag for handles.</small>
+            <button disabled={nodes.length<2} onClick={()=>finishPath(false)}>Finish open</button>
+            <button disabled={nodes.length<3} onClick={()=>finishPath(true)}>Close path</button>
+            <button disabled={!nodes.length} onClick={()=>setNodes(nodes.slice(0,-1))}>Back</button>
+            <button onClick={()=>{setNodes([]);choose('Select');}}>Cancel</button></>}
+          {(drawing||tool==='Text'||tool==='Path')&&<label>{tool==='Text'?'Fill':'Color'} <input type="color" aria-label="Drawing color" value={color} onChange={e=>setColor(e.target.value)}/></label>}
           {(drawing||tool==='Mask')&&<label>{tool==='Mask'?'Radius':'Width'} <input aria-label={tool==='Mask'?'Mask radius in pixels':'Stroke width in pixels'} type="range" min={tool==='Mask'?.005:.001} max={tool==='Mask'?.5:.05} step=".001" value={tool==='Mask'?radius:width} onChange={e=>(tool==='Mask'?setRadius:setWidth)(+e.target.value)}/> <output>{Number(((tool==='Mask'?radius:width)*w).toFixed(1))} px</output></label>}
           {tool==='Mask'&&<label><input type="checkbox" checked={showMask} onChange={e=>setShowMask(e.target.checked)}/> Show mask</label>}
         </div>
@@ -233,27 +269,45 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
           <button title="Actual pixels" onClick={()=>{setViewWidth(w);setResultView(false);requestAnimationFrame(()=>{const v=viewport.current;if(v)v.scrollTo((v.scrollWidth-v.clientWidth)/2,(v.scrollHeight-v.clientHeight)/2);});}}>100%</button>
           {!resultView&&<output aria-label="Canvas zoom">{zoomPercent}%</output>}
           <button aria-pressed={light} onClick={()=>setLight(!light)}>{light?'Light':'Dark'} backdrop</button>
-          <button aria-pressed={resultView} onClick={()=>setResultView(!resultView)}>Output layout</button>
+          <button disabled={tool==='Repair'} aria-pressed={resultView} onClick={()=>setResultView(!resultView)}>Output layout</button>
         </div></>}
+      {complex&&(compositePreview.error||!compositePreview.url)&&<small role="status">{compositePreview.error||'Rendering composite preview…'}</small>}
       <div ref={viewport} className="editor-viewport">
       <div style={photo&&viewWidth&&!resultView?{width:'max-content',boxSizing:'content-box',padding:'25vh 50%'}:undefined}>
       <div ref={art} hidden={photo&&resultView} className="relative mx-auto overflow-hidden bg-black" style={{ backgroundColor:photo?backgroundColor:undefined,aspectRatio: w+'/'+h, width:photo&&viewWidth?viewWidth:'min(100%, '+(100*w/h)+'cqh)' }}>
         {video ? <video className="block h-full w-full" style={style} ref={player} src={review.artifact.fileUrl} muted onLoadedMetadata={e => { const v=e.currentTarget; setSize([v.videoWidth,v.videoHeight]); setSourceDuration(v.duration); }} onError={() => setError('The source video could not be previewed.')} /> :
           <img className="block h-full w-full" style={photo?{visibility:'hidden'}:style} src={review.artifact.fileUrl} alt="Source framing" onLoad={e => setSize([e.target.naturalWidth,e.target.naturalHeight])} onError={() => setError('The source image could not be previewed.')} />}
         {photo && <svg className="absolute inset-0 h-full w-full touch-none" viewBox={'0 0 '+w+' '+h}
-          onPointerDown={e => { if(tool==='Pan'){e.currentTarget.setPointerCapture(e.pointerId);pan.current={x:e.clientX,y:e.clientY,left:viewport.current.scrollLeft,top:viewport.current.scrollTop};return;} if(tool==='Select'){select('');return;} e.currentTarget.setPointerCapture(e.pointerId); setGesture([point(e)]); }}
+          onPointerDown={e => { if(tool==='Path'){
+            if(nodes.length>=256){setError('Finish this path before adding more anchors.');return;}
+            const anchor=point(e);penDown.current=true;e.currentTarget.setPointerCapture(e.pointerId);
+            setNodes([...nodes,{anchor,incoming:anchor,outgoing:anchor}]);return;
+          } if(tool==='Pan'){e.currentTarget.setPointerCapture(e.pointerId);pan.current={x:e.clientX,y:e.clientY,left:viewport.current.scrollLeft,top:viewport.current.scrollTop};return;} if(tool==='Select'){select('');return;} e.currentTarget.setPointerCapture(e.pointerId); const pressure=design.sample(e);samples.current=tool==='Brush'&&pressure!=null?[pressure]:null; setGesture([point(e)]); }}
           onPointerLeave={()=>{if(cursor.current)cursor.current.style.visibility='hidden';}}
-          onPointerMove={e => { if(cursor.current){const [x,y]=point(e);cursor.current.setAttribute('cx',x*w);cursor.current.setAttribute('cy',y*h);cursor.current.style.visibility='visible';} if(pan.current){viewport.current.scrollTo(pan.current.left+pan.current.x-e.clientX,pan.current.top+pan.current.y-e.clientY);return;} if(drag.current){moveLayer(e);return;} if (gesture) { const p=point(e); setGesture(g => !g ? null : ['Brush','Mask'].includes(tool) ? [...g,p] : [g[0],p]); } }}
-          onPointerCancel={() => {pan.current=null;drag.current=null;onGesture(false);setGesture(null);}} onPointerUp={endGesture}>
-          <g style={{isolation:'isolate'}}>
+          onPointerMove={e => { if(tool==='Path'&&penDown.current){
+            const outgoing=point(e);
+            setNodes(list=>{const anchor=list.at(-1)?.anchor;if(!anchor)return list;
+              const incoming=anchor.map((v,i)=>Math.min(1,Math.max(0,2*v-outgoing[i])));
+              return [...list.slice(0,-1),{anchor,incoming,outgoing}];});return;
+          } if(cursor.current){const [x,y]=point(e);cursor.current.setAttribute('cx',x*w);cursor.current.setAttribute('cy',y*h);cursor.current.style.visibility='visible';} if(pan.current){viewport.current.scrollTo(pan.current.left+pan.current.x-e.clientX,pan.current.top+pan.current.y-e.clientY);return;} if(drag.current){moveLayer(e);return;} if (gesture) { const p=point(e);if(samples.current)samples.current.push(design.sample(e)??1); setGesture(g => !g ? null : ['Brush','Mask'].includes(tool) ? [...g,p] : [g[0],p]); } }}
+          onPointerCancel={() => {penDown.current=false;pan.current=null;drag.current=null;onGesture(false);setGesture(null);}} onPointerUp={endGesture}>
+          {complex&&compositePreview.url&&<image href={compositePreview.url} width={w} height={h} preserveAspectRatio="none"/>}
+          <g style={{isolation:'isolate'}} opacity={complex?0:1}>
           <FinishedSource showMask={tool==='Mask'&&showMask} url={review.artifact.fileUrl} w={w} h={h} adjustments={recipe.adjustments} effects={recipe.sourceEffects} opacity={recipe.sourceOpacity??1}/>
           {strokes.map((s,i)=><LayerDrawing key={s.id||i} layer={s} w={w} h={h} selected={selected===s.id&&tool==='Select'} select={e=>startMove(e,s)} endpoint={(e,n)=>startMove(e,s,n)}/>)}
           </g>
+          {complex&&tool==='Select'&&<CompositeOutline layer={layer} w={w} h={h}/>}
+          {complex&&draft&&<LayerDrawing layer={draft} w={w} h={h}/>}
           {tool==='Mask'&&gesture&&<polyline fill="none" stroke="#33babb" opacity=".4" strokeLinecap="round" strokeLinejoin="round" strokeWidth={radius*2*w} points={gesture.map(([x,y])=>x*w+','+y*h).join(' ')}/>}
           <path pointerEvents="none" fill="black" opacity=".55" fillRule="evenodd" d={`M0 0H${w}V${h}H0Z M${crop.x*w} ${crop.y*h}h${crop.width*w}v${crop.height*h}h${-crop.width*w}Z`}/>
           <rect pointerEvents="none" x={crop.x*w} y={crop.y*h} width={crop.width*w} height={crop.height*h} fill="none" stroke="white" vectorEffect="non-scaling-stroke"/>
           {(recipe.guides||[]).map((g,i)=><line key={i} pointerEvents="none" x1={g.axis==='x'?g.position*w:0} x2={g.axis==='x'?g.position*w:w} y1={g.axis==='y'?g.position*h:0} y2={g.axis==='y'?g.position*h:h} stroke="cyan" vectorEffect="non-scaling-stroke"/>)}
           {['Brush','Mask'].includes(tool)&&<circle key={tool} ref={cursor} style={{visibility:'hidden'}} pointerEvents="none" r={w*(tool==='Mask'?radius:width/2)} fill="none" stroke="white" vectorEffect="non-scaling-stroke" className="photo-brush-cursor"/>}
+          {tool==='Path'&&nodes.length>0&&<g pointerEvents="none">
+            <polyline points={design.pathPixels({path:{nodes,closed:false},points:[[0,0],[1,1]]},w,h).join(' ')} stroke={color} strokeWidth={w*width} fill="none"/>
+            {nodes.map((n,i)=><g key={i}><line x1={n.incoming[0]*w} y1={n.incoming[1]*h} x2={n.outgoing[0]*w} y2={n.outgoing[1]*h} stroke="white" vectorEffect="non-scaling-stroke"/>
+            <circle cx={n.anchor[0]*w} cy={n.anchor[1]*h} r={w*.006} fill="cyan" stroke="black" vectorEffect="non-scaling-stroke"/></g>)}</g>}
+          {tool==='Select'&&<DesignGuides s={layer} w={w} h={h} onGesture={onGesture} patch={delta=>setRecipe(r=>({...r,strokes:r.strokes.map(v=>v.id===selected?{...v,...delta}:v)}))}/>}
           {tool==='Crop'&&[0,1].flatMap(i=>[0,1].map(j=><circle key={i+'-'+j} cx={(crop.x+i*crop.width)*w} cy={(crop.y+j*crop.height)*h} r={Math.max(w,h)*.009} fill="white" stroke="black" onPointerDown={e=>{
             e.stopPropagation();e.currentTarget.ownerSVGElement.setPointerCapture(e.pointerId);
             setGesture([[crop.x+(1-i)*crop.width,crop.y+(1-j)*crop.height],[crop.x+i*crop.width,crop.y+j*crop.height]]);
@@ -264,12 +318,24 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
         const c=recipe.crop,image=recipe.imageSize||{width:Math.max(1,Math.round(c.width*w)),height:Math.max(1,Math.round(c.height*h))},canvas=recipe.canvasSize||image;
         return <svg style={{backgroundColor:recipe.delivery?.format==='jpeg'?'white':backgroundColor,aspectRatio:(recipe.delivery?.width??canvas.width)+'/'+(recipe.delivery?.height??canvas.height)}} className="mx-auto max-h-[100cqh] max-w-full" width={recipe.delivery?.width??canvas.width} height={recipe.delivery?.height??canvas.height} preserveAspectRatio="none" viewBox={'0 0 '+canvas.width+' '+canvas.height}>
           <svg x={(canvas.width-image.width)/2} y={(canvas.height-image.height)/2} width={image.width} height={image.height} viewBox={[c.x*w,c.y*h,c.width*w,c.height*h].join(' ')} preserveAspectRatio="none" overflow="hidden">
-            <g style={{isolation:'isolate'}}><FinishedSource url={review.artifact.fileUrl} w={w} h={h} adjustments={recipe.adjustments} effects={recipe.sourceEffects} opacity={recipe.sourceOpacity??1}/>{recipe.strokes.map(s=><LayerDrawing key={s.id} layer={s} w={w} h={h}/>)}</g></svg></svg>;
+            {complex&&compositePreview.url&&<image href={compositePreview.url} width={w} height={h} preserveAspectRatio="none"/>}
+            <g style={{isolation:'isolate'}} opacity={complex?0:1}><FinishedSource url={review.artifact.fileUrl} w={w} h={h} adjustments={recipe.adjustments} effects={recipe.sourceEffects} opacity={recipe.sourceOpacity??1}/>{recipe.strokes.map(s=><LayerDrawing key={s.id} layer={s} w={w} h={h}/>)}</g></svg></svg>;
       })()}</div>
     </section><aside className="editor-properties" data-photo-panel={photo?panel:undefined} aria-label="Properties" onDragOver={allowFiles} onDrop={e=>dropImages(e,true)}>{!photo&&<h2>Properties</h2>}
-      {photo ? <><nav className="inspector-tabs" aria-label="Photo properties">{['Layers','Canvas','Export'].map(k=><button key={k} aria-pressed={panel===k} onClick={()=>setPanel(k)}>{k}</button>)}</nav>
-        {panel==='Layers'&&<><LayersPanel recipe={recipe} setRecipe={setRecipe} id={selected} select={selectLayer} addImage={()=>addImage()} sourceUrl={review.artifact.fileUrl} w={w} h={h}/>
-         {(!layer||layer.shape==='image')&&<PhotoEffects key={selected||'source'} recipe={recipe} setRecipe={setRecipe} layer={layer} sourceUrl={review.artifact.fileUrl}/>}
+      {photo ? <><nav className="inspector-tabs" aria-label="Photo properties">{(repair?['Layers','Repair','Canvas','Export']:['Layers','Canvas','Export']).map(k=><button key={k} aria-pressed={panel===k} onClick={()=>{if(k==='Repair')choose('Repair');else{if(tool==='Repair')choose('Select');setPanel(k);}}}>{k}</button>)}</nav>
+        {panel==='Repair'&&repair&&<PhotoRepair surface={art.current} w={w} h={h} recipe={recipe} setRecipe={setRecipe} apply={repair} previewSelection={previewSelection}/>}
+        {panel==='Layers'&&<>
+         {tool==='Brush'&&<BrushPanel settings={{...brush,width}} apply={delta=>{
+           if(delta.width)setWidth(delta.width);
+           setBrush(old=>({...old,...delta}));
+         }}/>}
+         <DesignTools color={color} width={width} add={fields=>{
+           const id=crypto.randomUUID(),next={...recipe,strokes:[...recipe.strokes,{id,...fields}]};
+           try{mediaEdits.validateRecipe('photoEditor',next);setRecipe(next);selectLayer(id);}catch(e){setError(e.message);}
+         }}/>
+         <LayersPanel makeLinked={makeLinked} recipe={recipe} setRecipe={setRecipe} id={selected} select={selectLayer} addImage={()=>addImage()} sourceUrl={review.artifact.fileUrl} w={w} h={h}/>
+         {project&&<PhotoComposite {...{recipe,setRecipe,project,layer,openChild,maskForSelection,w,h}} select={selectLayer}/>}
+         {(!layer||layer.shape==='image')&&<PhotoEffects cutout={cutout} key={selected||'source'} recipe={recipe} setRecipe={setRecipe} layer={layer} sourceUrl={review.artifact.fileUrl}/>}
         <PhotoInspection analyze={analyze} layerId={selected} revision={project?.revision}/><FinishControls recipe={recipe} setRecipe={setRecipe} range={range} setTool={choose}/>
         </>}{panel==='Canvas'&&<PhotoLayout {...layoutProps}/>}{panel==='Export'&&<DeliveryControls photo recipe={recipe} setRecipe={setRecipe}/>}</> : <>
         {project&&<button className="primary-button" onClick={()=>{

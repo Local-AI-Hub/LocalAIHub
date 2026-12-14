@@ -4,7 +4,9 @@ const fs = require('fs/promises');
 const path = require('path');
 const MAX_BYTES = 2 * 1024 * 1024;
 
-function requestTimeout(method) {
+function requestTimeout(method,params) {
+  if(method==='hub_editor_update' && ['repair','developRaw','proofCmyk','exportOra','exportPsd','exportPsb','exportTiff','exportExr'].includes(params?.action))return 15*60*1000;
+  if(method==='hub_editor_update' && params?.action==='cutout')return 240000;
   return method === 'hub_editor_audition' || method === 'hub_model_search' ? 120000 : 30000;
 }
 function fault(code, message) { return Object.assign(new Error(message), { code }); }
@@ -50,7 +52,7 @@ function createBridge({ dispatch, descriptorPath, sanitizeError = () => 'The age
           if (!token || supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
             throw fault('UNAUTHORIZED', 'Agent access is disabled or the connection credentials are outdated.');
           }
-          socket.setTimeout(requestTimeout(request.method));
+          socket.setTimeout(requestTimeout(request.method,request.params));
           const data = await dispatch(request.method, request.params || {});
           const result = JSON.stringify({ ok: true, data });
           if (Buffer.byteLength(result) > MAX_BYTES) throw fault('RESULT_TOO_LARGE', 'Request a smaller result or a specific item.');

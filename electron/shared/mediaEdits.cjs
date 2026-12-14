@@ -1,3 +1,4 @@
+const photoLimits=require('./photoLimits.cjs');
 const timeline = require('./editorTimeline.cjs');
 const defaults = {
   photoEditor: { crop: { x: 0, y: 0, width: 1, height: 1 }, strokes: [] },
@@ -43,13 +44,25 @@ function validateRecipe(type, value = {}) {
   const crop = { x: unit(c?.x, 'crop position'), y: unit(c?.y, 'crop position'), width: number(c?.width, 0.0000001, 1, 'width'), height: number(c?.height, 0.0000001, 1, 'height') };
   if (crop.x + crop.width > 1.000001 || crop.y + crop.height > 1.000001) throw new Error('Keep the crop inside the image.');
   let points = 0;
-  if (!Array.isArray(recipe.strokes) || recipe.strokes.length > 100) throw new Error('Use up to 100 drawing layers.');
+  if (!Array.isArray(recipe.strokes) || recipe.strokes.length > photoLimits.maxLayers) throw new Error('Use up to 256 drawing layers.');
   const strokes = recipe.strokes.map(stroke => {
     if (!/^#[a-f0-9]{6}$/i.test(stroke?.color) || !Array.isArray(stroke.points) || !stroke.points.length ||
-        (points += stroke.points.length) > 8000) throw new Error('Use a hex color and up to 8,000 drawing points in total.');
+        (points += stroke.points.length) > photoLimits.maxPoints) throw new Error('Use a hex color and up to 32,000 drawing points in total.');
     const shape=stroke.shape || 'brush';
-    if (!['brush','line','arrow','text','rectangle','ellipse','image'].includes(shape)) throw Error('Choose a supported photo layer.');
-    const extra={};
+    if (!['brush','line','arrow','text','rectangle','ellipse','path','image','linked','adjustment'].includes(shape)) throw Error('Choose a supported photo layer.');
+    const extra=require('./photoDesign.cjs').validate(stroke,shape);
+    if(shape==='linked'){
+      if(!require('./photoComposite.cjs').uuid.test(stroke.projectId))throw Error('Choose a linked photo project.');
+      extra.projectId=stroke.projectId;
+    }
+    if(stroke.name){
+      if(typeof stroke.name!=='string'||stroke.name.length>200)throw Error('Use a layer name up to 200 characters.');
+      extra.name=stroke.name;
+    }
+    if(stroke.filters)extra.filters=require('./photoComposite.cjs').stack(stroke.filters);
+    if(stroke.clipped)extra.clipped=true;
+    if(stroke.atop)extra.atop=true;
+    if(shape!=='image'&&stroke.effects?.blend)extra.effects=require('./layerEffects.cjs').effects({blend:stroke.effects.blend});
     if(stroke.layout)extra.layout=require('./photoLayout.cjs').validate(stroke.layout);
     if(stroke.opacity!=null)extra.opacity=number(stroke.opacity,0,1,'layer opacity');
     if(stroke.groupId){
@@ -65,6 +78,7 @@ function validateRecipe(type, value = {}) {
     if(shape==='image'){
       if(typeof stroke.filePath!=='string'||!(/^[A-Za-z]:[\\/]/).test(stroke.filePath)||/[\x00-\x1f]/.test(stroke.filePath)||!(/\.(png|jpe?g|bmp|gif|tiff?|webp|avif)$/i).test(stroke.filePath)) throw Error('Choose a local PNG, JPEG, GIF, BMP, TIFF, WebP or AVIF image layer.');
       extra.filePath=stroke.filePath;
+      if(stroke.repairMode && Object.hasOwn(require('./photoRepair.cjs'),stroke.repairMode))extra.repairMode=stroke.repairMode;
       if(stroke.effects)extra.effects=require('./layerEffects.cjs').effects(stroke.effects);
     }
     if(shape==='text'){
@@ -78,12 +92,37 @@ function validateRecipe(type, value = {}) {
       if(typeof stroke.font!=='string'||!/^[\p{L}\p{N} ._-]{1,80}$/u.test(stroke.font))throw Error('Choose a local font family.');
       Object.assign(extra,{text:stroke.text,font:stroke.font,fontSize:number(stroke.fontSize,0.005,0.5,'font size')});
     }
-    if(['arrow','line','rectangle','ellipse','image'].includes(shape)&&stroke.points.length!==2)throw Error('Use two endpoints for lines and arrows.');
+    if(['arrow','line','rectangle','ellipse','image','linked'].includes(shape)&&stroke.points.length!==2)throw Error('Use two corners for a placed layer or two endpoints for a line.');
     return { ...extra, ...(typeof stroke.id === 'string' ? {id:stroke.id} : {}), color: stroke.color, width: number(stroke.width, 0.001, 0.05, 'stroke width'),
       points: stroke.points.map(p => [unit(p?.[0], 'point'), unit(p?.[1], 'point')]) };
   });
   const layout={};
-  if(recipe.selection)layout.selection=require('./layerEffects.cjs').selection(recipe.selection);
+  if(recipe.compositeLayers)layout.compositeLayers=true;
+  if(recipe.sourceFilters)layout.sourceFilters=require('./photoComposite.cjs').stack(recipe.sourceFilters);
+  if(recipe.cutoutPaths){
+    const names=new Set();
+    if(!Array.isArray(recipe.cutoutPaths)||recipe.cutoutPaths.length>32)throw Error('Use up to 32 saved paths.');
+    layout.cutoutPaths=recipe.cutoutPaths.map(p=>{
+      const name=typeof p?.name==='string'?p.name.trim():'';
+      if(!name||name.length>80||names.has(name.toLowerCase()))throw Error('Give each path a unique name of up to 80 characters.');
+      names.add(name.toLowerCase());
+      return {name,contours:require('./cutout.cjs').contours(p.contours)};
+    });
+  }
+  if(recipe.alphaChannels){
+    const names=new Set();
+    if(!Array.isArray(recipe.alphaChannels)||recipe.alphaChannels.length>64)throw Error('Use up to 64 named alpha channels.');
+    layout.alphaChannels=recipe.alphaChannels.map(channel=>{
+      const name=typeof channel?.name==='string'?channel.name.trim():'';
+      if(!name||name.length>80||names.has(name.toLowerCase()))throw Error('Give each alpha channel a unique name of up to 80 characters.');
+      names.add(name.toLowerCase());
+      return {name,filePath:require('./layerEffects.cjs').selection({shape:'matte',filePath:channel.filePath}).filePath};
+    });
+  }
+  if(recipe.selection && (!recipe.selectionLayerId||strokes.some(s=>s.shape==='image'&&s.id===recipe.selectionLayerId))){
+    layout.selection=require('./layerEffects.cjs').selection(recipe.selection);
+    if(recipe.selectionLayerId)layout.selectionLayerId=recipe.selectionLayerId;
+  }
   if(recipe.sourceEffects)layout.sourceEffects=require('./layerEffects.cjs').effects(recipe.sourceEffects);
   if(recipe.adjustments)layout.adjustments=require('./photoFinish.cjs').validateAdjustments(recipe.adjustments);
   if(recipe.delivery){
@@ -91,7 +130,7 @@ function validateRecipe(type, value = {}) {
     if(!['png','jpeg','webp'].includes(format)||!Number.isInteger(quality)||quality<1||quality>100)throw Error('Choose PNG, JPEG or WebP and quality from 1 to 100.');
     layout.delivery={format,quality};
     if(width!=null||height!=null){
-      if(![width,height].every(v=>Number.isInteger(v)&&v>=1&&v<=8192)||width*height>33554432)throw Error('Use export dimensions within 8192 pixels and 32 megapixels.');
+      if(!photoLimits.fits(width,height))throw Error('Use export dimensions within 16384 pixels and 50.3 megapixels.');
       Object.assign(layout.delivery,{width,height});
     }
   }
@@ -100,7 +139,7 @@ function validateRecipe(type, value = {}) {
   if(recipe.snapToGuides!=null)layout.snapToGuides=!!recipe.snapToGuides;
   for(const key of ['imageSize','canvasSize'])if(recipe[key]){
     const {width,height}=recipe[key];
-    if(![width,height].every(v=>Number.isInteger(v)&&v>=1&&v<=8192)||width*height>33554432)throw Error('Use whole pixel dimensions up to 8192 and 32 megapixels.');
+    if(!photoLimits.fits(width,height))throw Error('Use whole pixel dimensions up to 16384 and 50.3 megapixels.');
     layout[key]={width,height};
   }
   if(recipe.guides){

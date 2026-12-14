@@ -1,0 +1,78 @@
+const fs=require('fs-extra'),path=require('path'),os=require('os'),assert=require('assert/strict');
+const {randomUUID}=require('crypto');
+const {createEditorProjectService}=require('../electron/services/editorProjectService');
+const {renderMediaEdit}=require('../electron/services/mediaEditorService');
+const {readPlane}=require('../electron/services/photoMatte');
+const {png}=require('../electron/services/photoCompositeService');
+const design=require('../electron/shared/photoDesign.cjs');
+const {paint,warp}=require('../electron/services/designPixels');
+const {validateArguments}=require('../electron/agent/contracts.cjs');
+const w=320,h=180;
+async function verify(dir){
+  const api=createEditorProjectService(()=>({projectsRoot:dir,tempRoot:dir}));
+  const base=path.join(dir,'paper.png'),photo=path.join(dir,'photo.png');
+  await png(base,Buffer.alloc(w*h*4),w,h);
+  const blue=Buffer.alloc(w*h*4,Buffer.from([0,0,255,255]));
+  await png(photo,blue,w,h);
+  const update=(doc,action,more={})=>{
+    const args={projectId:doc.id,revision:doc.revision,action,...more};
+    validateArguments('hub_editor_update',args);return api.change(args);
+  };
+  const layer=(shape,extra={})=>({id:randomUUID(),shape,width:.02,color:'#ffffff',points:[[0,0],[1,1]],...extra});
+  const curve={closed:false,nodes:[{anchor:[.1,.7],outgoing:[.3,.1]},{anchor:[.9,.7],incoming:[.7,.1]}]};
+  const gradient={type:'linear',from:[0,.5],to:[1,.5],stops:[{at:0,color:'#ff0000'},{at:1,color:'#00ff00'}]};
+  const bg=layer('rectangle',{fill:gradient,noStroke:true});
+  const title=layer('text',{path:curve,text:'Curved title',font:'Segoe UI',fontSize:.08,tracking:2,kerning:[1,4],baseline:2});
+  const mesh=design.grid('mesh');mesh[4]=[.3,.7];
+  const subject=layer('image',{filePath:photo,warp:{mode:'mesh',points:mesh},points:[[.2,.6],[.7,.9]]});
+  let doc=await api.create({type:'photoEditor',filePath:base,recipe:{strokes:[bg,subject,title]}});
+  async function pixels(recipe){
+    const out=await renderMediaEdit('photoEditor',doc.asset,recipe,dir);
+    return (await readPlane(out.destinationPath,dir)).pixels;
+  }
+  const at=(p,x,y)=>[...p.subarray((y*w+x)*4,(y*w+x)*4+4)];
+  const original=await pixels(doc.recipe);
+  assert(at(original,2,2)[0]>245);assert(at(original,w-3,2)[1]>245);
+  assert(at(original,100,140)[2]>245);
+  const changed=structuredClone(curve);changed.nodes[0].outgoing=[.3,.9];
+  doc=await update(doc,'batch',{operations:[{kind:'patchLayer',id:title.id,patch:{path:changed}},{kind:'patchLayer',id:bg.id,patch:{fill:{...gradient,type:'radial'}}}]});
+  assert(!(await pixels(doc.recipe)).equals(original));
+  doc=await update(doc,'undo');doc=await update(doc,'save');doc=await api.open(doc.id);
+  assert((await pixels(doc.recipe)).equals(original));
+  const text=await pixels({strokes:[title]});
+  const sum=p=>p.reduce((a,v,i)=>a+(i%4===3?v:0),0);
+  assert(sum(text)>10000);
+  for(const change of [{path:changed},{path:{...curve,reverse:true,offset:.1}},{kerning:[12]},{baseline:10}])
+    assert(!(await pixels({strokes:[{...title,...change}]})).equals(text));
+  const polygon=layer('path',{path:{closed:true,nodes:[{anchor:[0,0]},{anchor:[1,0]},{anchor:[0,1]}]},fill:'#ff0000'});
+  const tri=await pixels({strokes:[polygon]});assert(at(tri,30,20)[0]>245);assert.equal(at(tri,290,170)[3],0);
+  const pen=layer('brush',{points:[[.5,.5]],width:.05,brush:{...design.defaults,pressure:'both'}});
+  const low=await pixels({strokes:[{...pen,pressures:[.2]}]}),high=await pixels({strokes:[{...pen,pressures:[1]}]});
+  assert(sum(high)>5*sum(low));assert((await pixels({strokes:[pen]})).equals(high));
+  assert.equal(design.sample({pointerType:'mouse',pressure:.5}),null);
+  assert.equal(design.sample({pointerType:'pen',pressure:.25}),.25);
+  assert(sum(await pixels({strokes:[{color:'#ffffff',width:.01,points:[[.1,.1],[.9,.9]]}]}))>0);
+  const perspective=await pixels({strokes:[{...subject,warp:{mode:'perspective',points:[[.2,0],[.8,0],[0,1],[1,1]]}}]});
+  assert(at(perspective,68,112)[3]<5&&at(perspective,100,135)[3]>245);
+  const args={type:'brush',name:'Soft pen',action:'save',brush:{...pen.brush,width:pen.width,opacity:.6}};
+  validateArguments('hub_editor_presets',args);
+  await api.presets(args);
+  assert.deepEqual((await createEditorProjectService(()=>({projectsRoot:dir,tempRoot:dir})).presets({type:'brush'})).presets[0].brush,args.brush);
+  assert.deepEqual((await api.presets({...args,action:'remove'})).presets,[]);
+  const font='Absent Hub Typeface 998';
+  validateArguments('hub_editor_glyphs',{font});
+  const missing=await api.glyphs({font});
+  assert(missing.missing&&missing.codes.includes(65));
+  assert((await pixels({strokes:[{...title,font}]})).equals(text));
+  const input=Buffer.from(blue);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)input[(w*y+x)*4]=Math.floor(255*x/w);
+  const frame={width:w,height:h,pixels:input};
+  for(const mode of ['mesh','perspective'])assert((await warp(frame,{mode,points:design.grid(mode)},w,h)).equals(input));
+  const warped=await warp(frame,subject.warp,w,h);
+  assert(at(warped,96,126)[0]>120&&at(input,96,126)[0]<80);
+  await assert.rejects(update(doc,'batch',{operations:[{kind:'patchLayer',id:subject.id,patch:{warp:{mode:'mesh',points:mesh.map(()=>[0,0])}}}]}),/folding/);
+  assert((await api.compositeView({projectId:doc.id,revision:doc.revision})).url.startsWith('data:image/png'));
+  console.log('Verified saved presets, missing font fallback, glyph enumeration, mesh displacement, fold rejection and composite preview.');
+  console.log('Passed gradient, mesh, path title, per-glyph spacing, baseline, direction, pressure, perspective, legacy brush and history.');
+}
+(async()=>{const dir=await fs.mkdtemp(path.join(os.tmpdir(),'hub-design-'));try{await verify(dir);}finally{await fs.remove(dir);}})().catch(e=>{console.error(e.message,e.stderr?.slice(-1000),e.stack?.slice(0,500));process.exitCode=1;});

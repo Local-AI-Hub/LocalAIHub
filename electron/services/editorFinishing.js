@@ -6,15 +6,17 @@ const {renderMediaEdit}=require('./mediaEditorService');
 const {probeVideoFile,resolveFfmpegPath}=require('./mediaCompositionService');
 const {runCommand}=require('./commandService');
 const {assertNoReparsePointTraversal}=require('./pathSafetyService');
-async function presets(root,{action='list',type,name,delivery}){
-  if(!['photoEditor','sceneEditor'].includes(type))throw Error('Choose a photo or video preset.');
+async function presets(root,{action='list',type,name,delivery,brush}){
+  if(!['photoEditor','sceneEditor','brush'].includes(type))throw Error('Choose a photo or video preset.');
   const file=path.join(root,'editor-presets-'+type+'.json');
   await assertNoReparsePointTraversal(root,file);
   const items=await fs.pathExists(file)?await fs.readJson(file):[];
   if(action==='list')return {presets:items};
   if(!['save','remove'].includes(action)||typeof name!=='string'||!name.trim()||name.length>80)throw Error('Choose a preset action and a name of up to 80 characters.');
   name=name.trim();const next=items.filter(p=>p.name.toLowerCase()!==name.toLowerCase());
-  if(action==='save'){
+  if(action==='save'&&type==='brush'){
+    next.push({name,brush:require('../shared/photoDesign.cjs').preset(brush)});
+  }else if(action==='save'){
     const settings={...delivery};delete settings.startFrame;delete settings.endFrame;
     const timeline={id:randomUUID(),autoLength:true,tracks:['visual','narration','music'].map(kind=>({id:randomUUID(),kind,clips:[]}))};
     next.push({name,delivery:validateRecipe(type,{timeline,delivery:settings}).delivery});

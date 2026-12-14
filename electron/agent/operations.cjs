@@ -74,6 +74,7 @@ function createOperations(deps) {
         if(!artifact)throw Error('Choose an existing caption source.');
         return require('../services/editorCaptionImport').readTrack(artifact);
       }
+      case 'hub_editor_glyphs': return deps.editorProjects.glyphs(args);
       case 'hub_editor_presets': return deps.editorProjects.presets(args);
       case 'hub_editor_photo_analysis': return deps.editorProjects.analyze(args);
       case 'hub_editor_clip_info': return deps.editorProjects.clipInfo(args);
