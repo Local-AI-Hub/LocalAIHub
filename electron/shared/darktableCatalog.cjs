@@ -1,0 +1,27 @@
+const darktableEntry={id:'darktable',name:'darktable',icon:'dt',category:'Photography',
+  compatibility:{recommendedRamMb:8192},
+  installCapabilities:[{id:'default',installLabel:'Install'}],
+  installContract:{lifecycleMode:'official-installer'},
+  setupNotes:['Downloads the official Windows x64 installer, checks its SHA-256 checksum and runs setup for your account.','Use Camera & print in the Photo editor. Windows manages removal.'],
+  description:'Camera RAW development, lens correction, XMP sidecars and 16-bit TIFF masters'};
+const audacityEntry={id:'audacity',name:'Audacity',icon:'Au',category:'Audio',
+  compatibility:{recommendedRamMb:4096},
+  installCapabilities:[{id:'default',installLabel:'Install'}],
+  installContract:{lifecycleMode:'portable'},
+  setupNotes:['Installs the verified Windows x64 portable archive.','Open an audio clip in the Video editor to repair a copy.'],
+  description:'Waveform editing, spectral noise repair and audio restoration'};
+const entries=[darktableEntry,audacityEntry];
+const isEditorTool=id=>entries.some(entry=>entry.id===id);
+const byName=(a,b)=>String(a.name||a.id).localeCompare(String(b.name||b.id),'en',{sensitivity:'base',numeric:true});
+function catalog(tools,manifests,bin,audacityBin){
+  const library=tools.filter(t=>!isEditorTool(t.id));
+  const store=manifests.filter(t=>!isEditorTool(t.id));
+  for(const entry of entries){
+    const photo=entry.id==='darktable',installDir=photo?bin:audacityBin;
+    if(installDir)library.push({...entry,status:'installed',integration:photo?'Camera & print':'Waveform restoration',
+      installDir,lifecycleMode:photo?'official-installer':'external'});
+    else store.push(entry);
+  }
+  return {library:library.sort(byName),store:store.sort(byName)};
+}
+module.exports={catalog,byName,isEditorTool};

@@ -76,6 +76,14 @@ async function verify(dir){
   blank=await update(blank,'developRaw',{filePath:raw});
   assert.equal(blank.asset.filePath,blank.cameraVersions[0].filePath);
   assert(!blank.blankCanvas);
+  const collected=await api.change({action:'packageProject',projectId:blank.id,revision:blank.revision,folderPath:dir});
+  const imported=await api.create({type:'photoEditor',packageFolder:collected.folderPath});
+  const versionCopy=imported.cameraVersions[0];
+  for(const k of ['original','filePath','masterPath','sidecarPath']){
+    assert.notEqual(versionCopy[k],blank.cameraVersions[0][k]);
+    assert.deepEqual(await fs.readFile(versionCopy[k]),await fs.readFile(blank.cameraVersions[0][k]));
+  }
+  console.log('Portable RAW, XMP, master and derivative passed.');
   const work=path.join(dir,'editor-assets','camera');
   const before=await fs.readdir(work);
   const project=await api.create({type:'photoEditor',filePath:source});

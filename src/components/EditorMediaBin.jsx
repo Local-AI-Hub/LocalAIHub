@@ -1,4 +1,6 @@
 import React,{useRef,useState} from 'react';
+import {ProductionLibrary,ProductionTag} from './ProductionAssets';
+import Footage from './Footage';
 export const assetDrag='application/x-local-ai-hub-editor-asset';
 export default function EditorMediaBin({project,action,busy,report}){
   const files=useRef(),folder=useRef(),[oldFolder,setOldFolder]=useState(''),[newFolder,setNewFolder]=useState('');
@@ -30,10 +32,13 @@ export default function EditorMediaBin({project,action,busy,report}){
       e.target.value='';
     }}/>
     <div><button disabled={busy} onClick={()=>files.current.click()}>Import files</button> <button disabled={busy} onClick={()=>folder.current.click()}>Import folder</button></div>
+    <ProductionLibrary busy={busy} attach={id=>action('production',{production:{mode:'attach',id}})}/>
+    {project.recipe.timeline&&<Footage key={project.id} project={project} action={action} busy={busy}/>}
     {entries.length>0&&<small>Drag media to the canvas or a track. Expand an asset to see its uses.</small>}
     {entries.map(a=><details key={a.id}><summary draggable={!a.missing} onDragStart={e=>e.dataTransfer.setData(assetDrag,a.id)}>{a.filePath.split(/[\\/]/).pop()} · {a.missing?'Missing':a.kind} · {a.uses.length} uses</summary>
       <small>{a.filePath}</small>{a.uses.map(u=><small key={u.kind+'-'+u.id+'-'+(u.index??'')}>{u.kind==='alpha'?'Alpha channel or mask':u.kind==='clip'?u.trackKind+' clip '+(u.index+1):u.kind==='layer'?'Layer '+u.index:'Source'}</small>)}
       {project.type==='photoEditor'?<button disabled={busy||a.missing} onClick={()=>place(a)}>Add image layer</button>:project.recipe.timeline?.tracks.filter(t=>t.kind!=='title'&&(['visual','overlay'].includes(t.kind)?a.kind!=='audio':a.kind!=='image')).map(t=><button key={t.id} disabled={busy||a.missing||t.locked} onClick={()=>place(a,t)}>Add to {t.name||t.kind}</button>)}
+      <ProductionTag key={JSON.stringify(project.production?.[a.id])} asset={a} record={project.production?.[a.id]} action={action} busy={busy}/>
       <label>Relink file<input type="file" disabled={busy} onChange={e=>{const f=e.target.files[0];if(f)action('relinkAsset',{assetId:a.id,filePath:f.path});e.target.value='';}}/></label>
       <button onClick={()=>setOldFolder(a.filePath.replace(/[\\/][^\\/]+$/,''))}>Use this folder for relinking</button></details>)}
     <details><summary>Relink a moved folder</summary><label>Original folder<input value={oldFolder} onChange={e=>setOldFolder(e.target.value)}/></label>

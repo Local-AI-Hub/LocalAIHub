@@ -1,4 +1,5 @@
 import CameraPhoto from './CameraPhoto';
+import ShotBoard from './ShotBoard';
 import EditorMediaBin from './EditorMediaBin';
 import timeline from '../../electron/shared/editorTimeline.cjs';
 import React,{useEffect,useRef,useState} from 'react';
@@ -22,6 +23,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
   const [cameraOpen,setCameraOpen]=useState(false);
   const [progress,setProgress]=useState('');
   const [project,setProject]=useState(null),[recipe,showRecipe]=useState(null);
+  const [includeFonts,setIncludeFonts]=useState(false);
   const [name,setName]=useState(''),[error,setError]=useState(''),[exported,setExported]=useState('');
   const [saving,setSaving]=useState(false),[acting,setActing]=useState(false);
   const [details,setDetails]=useState(()=>localStorage.getItem('hub-editor-properties')!=='hidden');
@@ -134,19 +136,25 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           return result;
         }finally{active=false;clearInterval(timer);setProgress('');}
       }
-      if(['exportPsd','exportPsb','exportTiff','exportExr'].includes(which)){
+      if(['shotBoard','production','packageProject','footage','dialogue','reviewAudioTake','importAudioTake'].includes(which)){
+        const out=await call('change',{...args,...filePath,action:which});
+        if(which==='importAudioTake'||['shotBoard','production','footage','dialogue'].includes(which)&&out.recipe)display(out);
+        return out;
+      }
+      const videoExport=['exportProRes','exportProResAlpha','exportPngSequence','exportRepairCopy','exportStems','exportOtio'].includes(which);
+      if(videoExport||['exportPsd','exportPsb','exportTiff','exportExr'].includes(which)){
         let active=true;
         const timer=setInterval(()=>call('handoffStatus',{projectId:args.projectId}).then(s=>{if(active)setProgress(s.message);}).catch(()=>{}),600);
         try{
-          const out=await call('saveDocument',{...args,action:which});
-          if(out.filePath)setExported(out.filePath+' — '+out.note);
+          const out=await call(which==='exportRepairCopy'&&filePath?.openInAudacity?'change':videoExport?'saveVideo':'saveDocument',{...args,...(which==='exportRepairCopy'?filePath:{}),action:which});
+          if(out.filePath)setExported((out.folder||out.filePath)+' — '+out.note);
+          return out;
         }finally{active=false;clearInterval(timer);setProgress('');}
-        return;
       }
       if(which==='saveOra'){const out=await call('saveOra',args);if(out.filePath)setExported(out.filePath);return;}
       if(which==='export'){const out=await call('export',args);setExported([out.filePath,out.sidecarPath].filter(Boolean).join(' · '));return;}
       if(which==='relink'){args.filePath=filePath||await pick(doc.asset.kind);if(!args.filePath)return;}
-      if(['importMedia','relinkFolder','relinkAsset','batch','cutout','repair','makeLinked'].includes(which))Object.assign(args,filePath);
+      if(['appendCompound','refreshCompound','importMedia','relinkFolder','relinkAsset','batch','cutout','repair','makeLinked'].includes(which))Object.assign(args,filePath);
       if(which==='save'||which==='saveAs')args.name=name.trim();
       if(which==='restore'&&!window.confirm('Restore this project to its last explicit save?'))return;
       const changed=await call('change',{...args,action:which});
@@ -155,7 +163,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
       if(which==='saveAs')onCopy(changed);
       else{display(changed);if(which==='save')onSaved?.();}
       return changed;
-    }catch(e){setError(e.message);}
+    }catch(e){setError(e.message);if(['shotBoard','footage','packageProject','production'].includes(which))return {error:e.message};}
     finally{actionLock.current=false;if(alive.current)setActing(false);}
   }
   const type=project?.type||navigation?.type;
@@ -176,10 +184,28 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           onClick={()=>{if(t!==type)leave(()=>navigation.select(t,''));}}>{label}</button>)}</div></>:<span>{labels[type]} pipeline review</span>}
       <details className="editor-project-menu" ref={menu}><summary title="Project menu"><span>{project?.name||'Project'}</span></summary>
         <div className="editor-popover">
+          {navigation&&<button disabled={leaving} onClick={async()=>{
+            closeMenu();
+            try{
+              const {folderPath}=await call('packageFolder','open');
+              if(folderPath)leave(async()=>{try{onCopy(await call('create',{type,packageFolder:folderPath}));}catch(e){setError(e.message);}});
+            }catch(e){setError(e.message);}
+          }}>Open portable project…</button>}
+          {project&&<label><input type="checkbox" checked={includeFonts} onChange={e=>setIncludeFonts(e.target.checked)}/> Include matching library fonts I may redistribute</label>}
+          {project&&<button disabled={leaving} onClick={async()=>{
+            closeMenu();
+            try{
+              const {folderPath}=await call('packageFolder','collect');
+              if(!folderPath)return;
+              const out=await action('packageProject',{folderPath,production:{includeFonts}});
+              if(out?.folderPath)setExported(['Collected '+out.projects+' projects and '+out.files+' files in '+out.folderPath,...out.warnings].join(' · '));
+            }catch(e){setError(e.message);}
+          }}>Collect portable project…</button>}
           {navigation&&<>{type==='photoEditor'&&<button disabled={leaving} onClick={async()=>{
               closeMenu();try{const {filePath}=await call('pickOra');if(filePath)leave(async()=>{try{onCopy(await call('create',{type,filePath}));}catch(e){setError(e.message);}});}catch(e){setError(e.message);}
             }}>Open layered OpenRaster file…</button>}<button disabled={leaving} onClick={()=>{closeMenu();leave(navigation.create);}}>New {labels[type]?.toLowerCase()} project</button>{picker()}</>}
           {project&&<>
+            {type==='sceneEditor'&&Object.entries({exportProRes:'ProRes 422 HQ',exportProResAlpha:'ProRes 4444 with alpha',exportPngSequence:'PNG sequence + WAV',exportStems:'Sound stems + pre-limiter mix',exportOtio:'Editable timeline (.otio)'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}</button>)}
             {type==='photoEditor'&&Object.entries({exportPsd:'Layered PSD',exportPsb:'Large document PSB',exportTiff:'16-bit TIFF',exportExr:'Float EXR'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}…</button>)}
             {type==='photoEditor'&&<button disabled={locked} onClick={()=>action('saveOra')}>Export layered source canvas (.ora)…</button>}
             <label>Project name<input className="store-input" value={name} maxLength={200} onChange={e=>setName(e.target.value)}/></label>
@@ -191,7 +217,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           </>}
         </div></details>
       {project&&type==='photoEditor'&&<button disabled={locked} onClick={()=>{closeMenu();setError('');setCameraOpen(true);}}>Camera &amp; print</button>}
-      {project&&<><EditorMediaBin project={project} action={action} busy={locked} report={setError}/><small className="editor-save-state" role="status">{saving?'Saving…':project.draft?(project.dirty?'Draft autosaved':'Untitled'):project.dirty?'Autosaved':'Saved'}</small>
+      {project&&<>{project.recipe.timeline&&<ShotBoard key={project.id} project={project} action={action} busy={locked}/>}<EditorMediaBin project={project} action={action} busy={locked} report={setError}/><small className="editor-save-state" role="status">{saving?'Saving…':project.draft?(project.dirty?'Draft autosaved':'Untitled'):project.dirty?'Autosaved':'Saved'}</small>
         <div className="editor-history"><button disabled={locked||!project.canUndo} onClick={()=>action('undo')}>Undo</button>
           <button disabled={locked||!project.canRedo} onClick={()=>action('redo')}>Redo</button></div>
         <button aria-pressed={details} onClick={()=>{setDetails(!details);localStorage.setItem('hub-editor-properties',details?'hidden':'shown');}}>Properties</button></>}
@@ -210,7 +236,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
     {!project&&!error&&<p className="p-4">Opening project.</p>}
     {project&&!project.missingSource&&<MediaEditReview key={project.asset.filePath} review={{artifact:{...project.asset,fileUrl:project.fileUrl},reviewContext:{editorType:project.type}}}
       project={project} openChild={navigation?async child=>{try{const {projectId}=await ready();navigation.enter(projectId,child);}catch(e){setError(e.message);}}:undefined}
-      makeLinked={(ids,name)=>action('makeLinked',{layerIds:ids,name})} maskForSelection={async()=>call('captureFilterMask',await ready())} previewSelection={async()=>call('repairSelection',await ready())} repair={fields=>action('repair',{repair:fields})} cutout={async fields=>fields.operation==='exportChannel'?call('exportAlpha',{...await ready(),name:fields.name}):action('cutout',{cutout:fields})} analyze={async fields=>call('analyze',{...await ready(),...fields})} precision={op=>action('batch',{operations:[op]})} prepareRange={async fields=>call('audition',{...await ready(),...fields})} onImportPhoto={path=>action('relink',path)} prepareFrame={async timeSeconds=>call('preview',{...await ready(),timeSeconds})}
+      makeLinked={(ids,name)=>action('makeLinked',{layerIds:ids,name})} maskForSelection={async()=>call('captureFilterMask',await ready())} previewSelection={async()=>call('repairSelection',await ready())} repair={fields=>action('repair',{repair:fields})} cutout={async fields=>fields.operation==='exportChannel'?call('exportAlpha',{...await ready(),name:fields.name}):action('cutout',{cutout:fields})} analyze={async fields=>call('analyze',{...await ready(),...fields})} precision={op=>action('batch',{operations:[op]})} grading={async fields=>fields.action==='pickLut'?call('pickLut'):call('grading',{...await ready(),...fields})} interview={async fields=>fields.action==='projects'?call('list'):fields.childId?action(fields.action,{childId:fields.childId}):call('interview',{...await ready(),...fields})} repairCopy={(which,fields)=>action(which,fields)} prepareRange={async fields=>call('audition',{...await ready(),...fields})} onImportPhoto={path=>action('relink',path)} prepareFrame={async timeSeconds=>call('preview',{...await ready(),timeSeconds})}
       prepareProxy={async size=>call('proxy',{...await ready(),size})} recipe={recipe} setRecipe={setRecipe} onGesture={active=>{editGroup.current=active?crypto.randomUUID():null;}}/>}
   </Frame>;
 }

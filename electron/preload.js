@@ -117,7 +117,7 @@ contextBridge.exposeInMainWorld('localAIHub', {
   inspectAiderProject: (projectDir) => invoke('aider:inspect-project', projectDir),
   listAiderModels: (payload) => invoke('aider:list-models', payload),
   pickAiderProjectFolder: () => invoke('aider:pick-project-folder'),
-  editorProjects: Object.fromEntries(['create','list','open','change','export','proxy','audition','analyze','glyphs','presets','clipInfo','photoThumbnail','compositeView','captureFilterMask','camera','proofCmyk','pickOra','saveOra','saveDocument','handoffStatus','repairSelection','inpaintStatus','installCutout','exportAlpha','preview'].map(method =>
+  editorProjects: Object.fromEntries(['packageFolder','create','list','open','change','export','proxy','interview','grading','pickLut','audition','analyze','glyphs','presets','clipInfo','photoThumbnail','compositeView','captureFilterMask','camera','audacity','proofCmyk','pickOra','saveOra','saveDocument','saveVideo','handoffStatus','repairSelection','inpaintStatus','installCutout','exportAlpha','preview'].map(method =>
     [method, payload => invoke('editor-projects:'+method, payload)])),
   pickPipelineFile: (payload) => invoke('pipelines:pick-file', payload),
   pickStorageFolder: () => invoke('settings:pick-storage-folder'),

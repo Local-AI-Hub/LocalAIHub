@@ -5,7 +5,7 @@ function compositionEdit(items,visualTrack,audio,profile){
   const {width,height,encodedDurationSeconds}=profile;
   const fps=profile.fps===12?24:profile.fps;
   const total=Math.round(encodedDurationSeconds*fps);
-  if(![24,25,30,50,60].includes(fps)||total<1||total>600*fps||items.length>64||audio.soundEffectsEvents.length>64)return null;
+  if(!require('../shared/editorClock.cjs').rates.includes(fps)||total<1||total>7200*fps||items.length>64||audio.soundEffectsEvents.length>64)return null;
   const boundaries=profile.sceneTransitions?.renderEnabled?profile.sceneTransitions.boundaries:[];
   const frame=seconds=>Math.round(seconds*fps);
   let elapsed=0;

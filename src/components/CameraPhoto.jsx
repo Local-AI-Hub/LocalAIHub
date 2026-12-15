@@ -1,11 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 
-export const darktableEntry={id:'darktable',name:'darktable',icon:'dt',category:'Photography',
-  compatibility:{recommendedRamMb:8192},
-  installCapabilities:[{id:'default',installLabel:'Install'}],
-  installContract:{lifecycleMode:'official-installer'},
-  setupNotes:['Downloads the official Windows x64 installer, checks its SHA-256 checksum and runs setup for your account.','Use Camera & print in the Photo editor. Windows manages removal.'],
-  description:'Camera RAW development, lens correction, XMP sidecars and 16-bit TIFF masters'};
+
 async function camera(action,filePath){
   const reply=await window.localAIHub.editorProjects.camera({action,filePath});
   if(!reply.ok)throw Error(reply.message||'Could not open darktable.');

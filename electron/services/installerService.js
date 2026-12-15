@@ -6197,6 +6197,10 @@ async function installDarktable(installRoot,progress) {
 }
 
 module.exports = {
+  async installAudacity(installRoot,progress){
+    return require('./audacity').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
+      download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'audacity',toolName:'Audacity'})});
+  },
   installDarktable,
   getToolInstallPreflight,
   inspectToolRepair,

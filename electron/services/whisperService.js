@@ -118,6 +118,7 @@ async function transcribeWithWhisper(tool, payload = {}) {
       pythonPath,
       [helperPath, audioPath, modelName, cacheDir, JSON.stringify(payload.whisperOptions || {})],
       {
+        signal: payload.signal,
         cwd: tool?.appDir || tool?.installDir || path.dirname(audioPath),
         env: {
           HF_HOME: cacheDir,
@@ -128,7 +129,7 @@ async function transcribeWithWhisper(tool, payload = {}) {
     );
 
     const transcription = parseJsonLine(result.stdout);
-    if (!transcription?.text) {
+    if (!transcription?.text && !(payload.allowSilence && Array.isArray(transcription?.segments))) {
       throw new Error('Whisper finished, but it did not return any transcript text.');
     }
 

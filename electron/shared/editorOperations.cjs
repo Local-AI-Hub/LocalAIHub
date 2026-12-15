@@ -12,6 +12,15 @@ function splitClip(track,selected,cutFrame,newId){
   else tail.at=selected.at+n;
   if(clip.cutId)tail.offset=(clip.offset||0)+n;
   if(clip.transition){cut.transition={...clip.transition,frames:Math.min(n,clip.transition.frames)};delete tail.transition;}
+  if(clip.fx){
+    const fx=require('./videoFx.cjs');
+    cut.fx=fx.slice(clip.fx,0,n);tail.fx=fx.slice(clip.fx,n,clip.frames);
+    if(clip.fx.ramp)tail.inFrame=clip.inFrame+Math.floor(fx.offset(clip.fx.ramp,n));
+  }
+  if(clip.grade?.secondary?.keys){
+    const {slice}=require('./regionTrack.cjs');
+    cut.grade=slice(clip.grade,0,n);tail.grade=slice(clip.grade,n,clip.frames);
+  }
   if(clip.gainKeys?.length){cut.gainKeys=timeline.gainSlice(clip.gainKeys,0,n);tail.gainKeys=timeline.gainSlice(clip.gainKeys,n,clip.frames);}
   if(clip.keys?.length){
     const sample=frame=>({...timeline.motionDefault,...timeline.motionAt(clip,frame),frame});
@@ -35,14 +44,14 @@ function rippleDelete(t,track,selected,newId){
       if(b<=selected.at)return [c];
       if(a>=end)return [{...c,at:a-clip.frames}];
       const left=Math.max(0,selected.at-a),right=Math.max(0,b-end);
-      return [...(left?[{...c,frames:left}]:[]),...(right?[{...c,id:left?newId():c.id,at:selected.at,inFrame:c.inFrame+end-a,frames:right}]:[])];
+      return [...(left?[{...timeline.resizeClip(c,left)}]:[]),...(right?[{...c,...(c.fx?{fx:require('./videoFx.cjs').slice(c.fx,end-a,c.frames)}:{}),...(c.grade?{grade:require('./regionTrack.cjs').slice(c.grade,end-a,c.frames)}:{}),id:left?newId():c.id,at:selected.at,inFrame:c.inFrame+end-a,frames:right}]:[])];
     });return {...tr,clips};
   });
   return tracks;
 }
 function snapFrame(t,n,exclude,cursor){
   const fps=t.settings?.fps||30;
-  const candidates=[0,...(cursor==null?[]:[cursor]),...(t.captions?.cues||[]).flatMap(c=>[Math.ceil(c.start*fps),Math.ceil(c.end*fps)]),
+  const candidates=[0,...(cursor==null?[]:[cursor]),...(t.captions?.cues||[]).flatMap(c=>[Math.ceil(c.start*fps-1e-8),Math.ceil(c.end*fps-1e-8)]),
     ...t.tracks.flatMap(tr=>timeline.positions(tr,t).filter(({c})=>c.id!==exclude).flatMap(({at,c})=>[at,at+c.frames]))];
   const near=candidates.reduce((a,b)=>Math.abs(b-n)<Math.abs(a-n)?b:a,Infinity);
   return Math.abs(near-n)<=3?near:n;
@@ -91,7 +100,7 @@ function apply(recipe,op,newId,assets=[]){
   }else if(op.kind==='patchTrack'){
     const tr=recipe.timeline?.tracks.find(t=>t.id===op.id);
     if(!tr||tr.locked)throw Error('Choose an unlocked track.');
-    patchFields(tr,op.patch,['volume','mute','solo','duck']);affected.add(tr.id);
+    patchFields(tr,op.patch,['bus','sound','volume','mute','solo','duck']);affected.add(tr.id);
   }else if(['patchLayer','moveLayer','duplicateLayer','deleteLayer'].includes(op.kind)){
     const layers=recipe.strokes;
     const i=layers?.findIndex(s=>s.id===op.id),layer=layers?.[i];
@@ -115,7 +124,7 @@ function apply(recipe,op,newId,assets=[]){
     const clip=selected.c;
     affected.add(track.id);affected.add(clip.id);
     if(op.kind==='patchClip'){
-      patchFields(clip,op.patch,['speed','freeze','correction','gainKeys','start','end','keys','transition','gain','fadeIn','fadeOut','loop','cutId','offset','text','color','fontSize']);
+      patchFields(clip,op.patch,['sound','speed','freeze','fx','grade','correction','gainKeys','start','end','keys','transition','gain','fadeIn','fadeOut','loop','cutId','offset','text','color','fontSize']);
     }else if(op.kind==='splitClip'){
       const id=op.newId||newId();
       if(!Number.isInteger(op.frame))throw Error('Use a whole sequence frame for the split.');
@@ -139,6 +148,7 @@ function apply(recipe,op,newId,assets=[]){
       }
     }else if(op.kind==='setSourceRange'){
       const {inFrame,outFrame}=op;
+      if(clip.fx?.ramp)throw Error('Reset the speed curve before setting a source range.');
       if(clip.gap||track.kind==='title'||clip.freeze||![inFrame,outFrame].every(Number.isInteger)||inFrame<0||outFrame<=inFrame)throw Error('Choose a source in-frame and a later exclusive out-frame.');
       const speed=clip.speed||1,frames=Math.round((outFrame-inFrame)/speed);
       if(frames<1||Math.ceil(frames*speed)!==outFrame-inFrame)throw Error('Choose a source range that fits whole timeline frames at this speed.');

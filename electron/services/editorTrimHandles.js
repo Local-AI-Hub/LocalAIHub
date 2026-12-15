@@ -7,7 +7,7 @@ async function checkSourceHandles(before,after,source){
   for(const tr of after.tracks)for(const clip of tr.clips){
     if(clip.gap||clip.loop||tr.kind==='title')continue;
     const prev=old.get(clip.id);
-    if(prev&&prev.speed===clip.speed&&prev.freeze===clip.freeze&&prev.inFrame===clip.inFrame&&prev.frames===clip.frames&&prev.filePath===clip.filePath)continue;
+    if(prev&&!clip.fx?.ramp&&!prev.fx?.ramp&&prev.speed===clip.speed&&prev.freeze===clip.freeze&&prev.inFrame===clip.inFrame&&prev.frames===clip.frames&&prev.filePath===clip.filePath)continue;
     const file=clip.filePath||source;
     if(/\.(png|jpe?g|bmp|gif|tiff?|webp|avif)$/i.test(file))continue;
     const audio=['music','effects','narration'].includes(tr.kind),key=(audio?'a:':'v:')+file;
@@ -19,7 +19,7 @@ async function checkSourceHandles(before,after,source){
       if(!(seconds>0))throw Error('Could not determine the available source duration.');
       durations.set(key,Math.ceil(seconds*fps-1e-7));
     }
-    if(clip.inFrame+(clip.freeze?1:Math.ceil(clip.frames*(clip.speed||1)))>durations.get(key))throw Error('The edit needs more source frames than the file contains.');
+    if(clip.inFrame+(clip.freeze?1:clip.fx?.ramp?Math.ceil(require("../shared/videoFx.cjs").offset(clip.fx.ramp,clip.frames)-1e-7):Math.ceil(clip.frames*(clip.speed||1)))>durations.get(key))throw Error('The edit needs more source frames than the file contains.');
   }
 }
 module.exports={checkSourceHandles};

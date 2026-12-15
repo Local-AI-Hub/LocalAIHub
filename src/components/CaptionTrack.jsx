@@ -43,7 +43,7 @@ export default function CaptionTrack({track,change,frame,fps,total,seek,report,s
     }catch(e){report(e.message);}
   }
   if(mode==='lane')return <div className="caption-lane relative h-8 overflow-hidden bg-slate-900">{cues.map(c=><div key={c.id} data-selected={selected===c.id} className="absolute h-full border bg-cyan-900 text-xs" style={{left:100*c.start*fps/total+'%',width:100*(c.end-c.start)*fps/total+'%'}}>
-      <button className="h-full w-full overflow-hidden" onClick={()=>{select(c.id);setWord(1);seek(Math.ceil(c.start*fps));}}>{c.text}</button>
+      <button className="h-full w-full overflow-hidden" onClick={()=>{select(c.id);setWord(1);seek(Math.ceil(c.start*fps-1e-8));}}>{c.text}</button>
       {['start','end'].map(k=><span key={k} title={'Drag cue '+k} className="absolute inset-y-0 w-1.5 cursor-ew-resize touch-none bg-cyan-400" style={{[k==='start'?'left':'right']:0}} onPointerDown={e=>dragBoundary(e,c,k)}/>)}
     </div>)}</div>;
   return <section className="space-y-2"><div className="flex flex-wrap items-center gap-3"><strong>Captions</strong>
@@ -53,11 +53,11 @@ export default function CaptionTrack({track,change,frame,fps,total,seek,report,s
       if(!rows.length)report('No saved Whisper outputs with timed segments were found.');
     }catch(e){report(e.message);}}}>Browse Whisper outputs</button>
     {!!outputs?.length&&<select aria-label="Import Whisper output" value="" onChange={e=>{try{const source=outputs.find(o=>o.id===e.target.value);const imported=captions.importTrack(source.artifact,newId);update([...cues,...imported.cues]);select(imported.cues[0].id);}catch(err){report(err.message);}}}><option value="">Choose transcript</option>{outputs.map(o=><option key={o.id} value={o.id}>{o.displayName||o.outputPath}</option>)}</select>}
-    <button onClick={()=>{const id=newId();update([...cues,{id,start:frame/fps,end:Math.min(total/fps,(frame+fps)/fps),text:'Caption'}]);select(id);}}>Add cue</button></div>
+    <button onClick={()=>{const id=newId();update([...cues,{id,start:frame/fps,end:Math.min(total/fps,(frame+Math.round(fps))/fps),text:'Caption'}]);select(id);}}>Add cue</button></div>
     {cue&&<div className="flex flex-wrap items-center gap-3">
-      <select aria-label="Caption cue" value={cue.id} onChange={e=>{select(e.target.value);setWord(1);}}>{cues.map(c=><option key={c.id} value={c.id}>{c.start.toFixed(2)} s · {c.text.slice(0,45)}</option>)}</select>
+      <select aria-label="Caption cue" value={cue.id} onChange={e=>{select(e.target.value);setWord(1);}}>{cues.map(c=><option key={c.id} value={c.id}>{c.start.toFixed(2)} s Â· {c.text.slice(0,45)}</option>)}</select>
       <textarea aria-label="Caption wording" className="store-input" key={cue.id+cue.text} defaultValue={cue.text} onBlur={e=>{if(e.target.value!==cue.text)patch({text:e.target.value});}}/>
-      {['start','end'].map(k=><label key={k}>{k} {cue[k].toFixed(3)} s <input type="range" min={k==='start'?0:Math.floor(cue.start*fps)+1} max={k==='end'?Math.max(total,Math.ceil(cue.end*fps)):Math.ceil(cue.end*fps)-1} value={Math.round(cue[k]*fps)} onChange={e=>patch({[k]:+e.target.value/fps})}/></label>)}
+      {['start','end'].map(k=><label key={k}>{k} {cue[k].toFixed(3)} s <input type="range" min={k==='start'?0:Math.floor(cue.start*fps)+1} max={k==='end'?Math.max(total,Math.ceil(cue.end*fps-1e-8)):Math.ceil(cue.end*fps-1e-8)-1} value={Math.round(cue[k]*fps)} onChange={e=>patch({[k]:+e.target.value/fps})}/></label>)}
       {tokens.length>1&&<><label>Split before <select value={word} onChange={e=>setWord(+e.target.value)}>{tokens.slice(1).map((v,i)=><option key={i} value={i+1}>{v}</option>)}</select></label>
       <button onClick={split}>{timed?'Split at word timing':'Split at playhead'}</button></>}
       <button disabled={!next} onClick={()=>update(cues.flatMap(c=>c===next?[]:c===cue?[{...c,end:Math.max(c.end,next.end),text:c.text+' '+next.text,words:[...c.words,...next.words]}]:[c]))}>Merge with next</button>

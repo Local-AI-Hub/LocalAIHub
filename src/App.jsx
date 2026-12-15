@@ -13,7 +13,7 @@ import ResourceStrip from './components/ResourceStrip';
 import SettingsPanel from './components/SettingsPanel';
 import Sidebar from './components/Sidebar';
 import StatisticsPanel from './components/StatisticsPanel';
-import {darktableEntry} from './components/CameraPhoto';
+import darktableCatalog from '../electron/shared/darktableCatalog.cjs';
 import StoreCard from './components/StoreCard';
 import PaginationControls, { clampPaginationPage, getPaginatedItems } from './components/PaginationControls';
 import ToolUpdatesPanel from './components/ToolUpdatesPanel';
@@ -172,7 +172,7 @@ export default function App() {
   const [settingsEntryTarget, setSettingsEntryTarget] = useState('');
   const [activePipelineRun, setActivePipelineRun] = useState(null);
   const [activeRecording, setActiveRecording] = useState(null);
-  const [darktableBin,setDarktableBin]=useState('');
+  const [editorBins,setEditorBins]=useState({});
   const [storeSearch, setStoreSearch] = useState('');
   const [storeCategory, setStoreCategory] = useState('All categories');
   const [libraryPage, setLibraryPage] = useState(1);
@@ -364,12 +364,14 @@ export default function App() {
   const currentResources = liveResources || appState.resources;
   const pipelineRunStatus = ['running', 'paused'].includes(activePipelineRun?.status) ? (activePipelineRun.status === 'paused' ? 'Paused' : 'Running') : '';
   const modelManagerCount = Number(appState.downloadedModelCount || 0);
+  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity),
+    [tools,appState.manifests,editorBins]);
   const libraryItems = useMemo(
     () => [
       ...connectedProviders.map((provider) => ({ id: `provider:${provider.id}`, provider, type: 'provider' })),
-      ...tools.map((tool) => ({ id: `tool:${tool.id}`, tool, type: 'tool' })),
-    ],
-    [connectedProviders, tools],
+      ...catalog.library.map((tool) => ({ id: `tool:${tool.id}`, tool, type: 'tool' })),
+    ].sort((a,b)=>darktableCatalog.byName(a.tool||a.provider,b.tool||b.provider)),
+    [connectedProviders, catalog.library],
   );
   const libraryCount = libraryItems.length;
   const libraryTotalPages = Math.max(1, Math.ceil(libraryItems.length / LIBRARY_PAGE_SIZE));
@@ -380,8 +382,8 @@ export default function App() {
   );
 
   const availableStoreTools = useMemo(() => {
-    return [...(appState.manifests || []).filter((manifest) => manifest.id!=='darktable'&&!allInstallCapabilitiesInstalled(manifest, toolMap[manifest.id])),darktableEntry];
-  }, [appState.manifests, toolMap]);
+    return catalog.store.filter((manifest) => !allInstallCapabilitiesInstalled(manifest, toolMap[manifest.id]));
+  }, [catalog.store, toolMap]);
 
   const storeCategories = useMemo(() => {
     const values = [...new Set(availableStoreTools.map((manifest) => manifest.category).filter(Boolean))];
@@ -1597,21 +1599,46 @@ export default function App() {
     return succeeded;
   }
 
+  const editorChanging=['darktable','audacity'].some(id=>busyMap['install:'+id]||busyMap['uninstall:'+id]);
   useEffect(()=>{
-    if(activeTab!=='store'||busyMap['install:darktable'])return;
+    if(editorChanging)return;
     let live=true;
-    window.localAIHub.editorProjects.camera({action:'status'}).then(r=>{
-      if(live&&r.ok)setDarktableBin(r.data.bin||'');
-    }).catch(()=>{});
-    return ()=>{live=false;};
-  },[activeTab,busyMap['install:darktable']]);
+    const refresh=()=>['darktable','audacity'].forEach(id=>{
+      editorApi(id)({action:'status'}).then(r=>{
+        if(live&&r.ok)setEditorBins(old=>({...old,[id]:r.data.bin||''}));
+      }).catch(()=>{});
+    });
+    refresh();
+    window.addEventListener('focus',refresh);
+    return ()=>{live=false;window.removeEventListener('focus',refresh);};
+  },[activeTab,editorChanging]);
+
+  function editorApi(id){
+    return window.localAIHub.editorProjects[id==='darktable'?'camera':'audacity'];
+  }
+  async function editorToolAction(id,action){
+    const name=id==='darktable'?'darktable':'Audacity';
+    if(action==='disconnect'&&!window.confirm('Remove '+name+' from Library and disconnect the editor? The application and your files will stay on disk.'))return;
+    const key=(action==='disconnect'?'uninstall':action)+':'+id;
+    markBusy(key,true);
+    try{
+      const result=await editorApi(id)({action});
+      if(!result.ok)throw Error(result.message||'Could not access '+name+'.');
+      setEditorBins(old=>({...old,[id]:result.data.bin||''}));
+      if(action==='disconnect'){
+        setSettingsToolId(null);
+        pushToast('Removed '+name+' from Library. Reconnect it in Store.','success');
+      }
+    }catch(e){pushToast(e.message,'error');}
+    finally{markBusy(key,false);}
+  }
 
   async function installStoreTool(toolId, capability = 'webui') {
     const manifest = manifestMap[toolId];
     const subject = manifest?.name || 'This tool';
     const capabilityId = String(capability || 'webui').trim().toLowerCase();
     const installRoot = effectiveStoreInstallRoot;
-    if (!installRoot && !(toolId==='darktable'&&(capabilityId==='link'||darktableBin))) {
+    if (!installRoot && !(darktableCatalog.isEditorTool(toolId)&&capabilityId==='link')) {
       pushToast('Choose an install folder before starting this install.', 'error');
       return;
     }
@@ -1621,13 +1648,13 @@ export default function App() {
     pendingStoreInstalls.current.add(toolId);
     markBusy(busyKey, capabilityId);
     try {
-      if(toolId==='darktable'){
-        const action=capabilityId==='link'?'link':darktableBin?'launch':'install';
-        const result=await window.localAIHub.editorProjects.camera({action,installRoot});
-        if(!result.ok)throw Error(result.message||'Could not complete the darktable action.');
-        setDarktableBin(result.data.bin||'');
-        if(action==='install')pushToast('darktable is ready in Camera & print.','success');
-        if(action==='link'&&result.data.bin)pushToast('Connected darktable to the photo editor.','success');
+      if(darktableCatalog.isEditorTool(toolId)){
+        const action=capabilityId==='link'?'link':'install';
+        const result=await editorApi(toolId)({action,installRoot});
+        if(!result.ok)throw Error(result.message||'Could not connect this editor.');
+        setEditorBins(old=>({...old,[toolId]:result.data.bin||''}));
+        clearProgress(toolId);
+        if(result.data.bin)pushToast((toolId==='darktable'?'darktable':'Audacity')+' is ready in Library.','success');
         return;
       }
       const preflightResult = await window.localAIHub.getToolInstallPreflight({
@@ -2286,14 +2313,14 @@ export default function App() {
                         launchProgress={launchProgressMap[tool.id]}
                         migrationBusy={busyMap['settings:migrate-legacy']}
                         migrationEligible={migratableToolIds.has(tool.id)}
-                        onLaunch={launchLibraryTool}
+                        onLaunch={darktableCatalog.isEditorTool(tool.id)?()=>editorToolAction(tool.id,'launch'):launchLibraryTool}
                         onOpenKoboldSetup={() =>
                           openKoboldSetup({
                             autoLaunch: false,
                             notice: 'Choose the GGUF file Local AI Hub should use for future KoboldCpp launches.',
                           })
                         }
-                        onOpenFolder={(toolId) => runAction(`folder:${toolId}`, () => window.localAIHub.openToolFolder(toolId))}
+                        onOpenFolder={(toolId) => darktableCatalog.isEditorTool(toolId)?editorToolAction(toolId,'folder'):runAction(`folder:${toolId}`, () => window.localAIHub.openToolFolder(toolId))}
                         onMigrateManagedData={migrateLegacyStorage}
                         onOpenInterface={openEmbeddedToolUi}
                         onRepair={(capability) => repairLibraryTool(tool, capability)}
@@ -2303,7 +2330,7 @@ export default function App() {
                         onSaveSnapshot={(toolId) => runAction(`snapshot:${toolId}`, () => window.localAIHub.saveSnapshot(toolId))}
                         onStop={(toolId) => runAction(`stop:${toolId}`, () => window.localAIHub.stopTool(toolId))}
                         onToggleSettings={toggleLibraryToolSettings}
-                        onUninstall={uninstallLibraryTool}
+                        onUninstall={darktableCatalog.isEditorTool(tool.id)?()=>editorToolAction(tool.id,'disconnect'):uninstallLibraryTool}
                         onUpdate={updateLibraryTool}
                         progress={progressMap[tool.id]}
                         runningUsageLabel={tool.status === 'running' ? runningUsageLabel : ''}
@@ -2424,16 +2451,15 @@ export default function App() {
                 </div>
                 <div className="grid min-h-0 gap-3 xl:flex-1 xl:grid-cols-2 xl:grid-rows-3 2xl:grid-cols-3 2xl:grid-rows-2">
                   {storeTools.length ? (
-                    pagedStoreTools.map((manifest) => manifest.id==='darktable'?(
+                    pagedStoreTools.map((manifest) => darktableCatalog.isEditorTool(manifest.id)?(
                       <StoreCard key={manifest.id}
-                        manifest={{...manifest,installSummary:darktableBin||('Install in '+effectiveStoreInstallRoot.replace(/[\\/]+$/, '')+'\\tools\\darktable\\app'),
-                          installCapabilities:darktableBin?[{id:'launch',installLabel:'Launch'}]:manifest.installCapabilities}}
-                        busy={busyMap['install:darktable']}
-                        progress={progressMap.darktable}
-                        compatibility={darktableBin?{tone:'good',label:'Connected',message:darktableBin}:evaluateCompatibility(manifest,appState.hardware)}
+                        manifest={{...manifest,installSummary:'Install in '+effectiveStoreInstallRoot.replace(/[\\/]+$/, '')+'\\tools\\'+manifest.id+'\\app'}}
+                        busy={busyMap['install:'+manifest.id]}
+                        progress={progressMap[manifest.id]}
+                        compatibility={evaluateCompatibility(manifest,appState.hardware)}
                         onInstall={onStoreInstall}
                         extraActions={<button className="ghost-button compact-card-button" type="button"
-                          disabled={!!busyMap['install:darktable']} onClick={()=>onStoreInstall('darktable','link')}>Link existing install</button>}/>
+                          disabled={!!busyMap['install:'+manifest.id]} onClick={()=>onStoreInstall(manifest.id,'link')}>Link existing install</button>}/>
                     ):(
                       <StoreCard
                         key={manifest.id}

@@ -8,7 +8,7 @@ export function Audition({frame,length,fps,quality,prepare,pause,report,revision
     if(!result||!player.current||!dialog.current?.open)return;
     player.current.currentTime=0;player.current.play().catch(()=>{});
   },[result]);
-  const first=start??Math.max(0,frame-fps),last=end??Math.min(length,frame+fps+1);
+  const first=start??Math.max(0,frame-Math.round(fps)),last=end??Math.min(length,frame+Math.round(fps)+1);
   const valid=first>=0&&last<=length&&last>first&&last-first<=30*fps;
   async function play(){
     pause();setLoading(true);

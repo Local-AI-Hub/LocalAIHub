@@ -127,6 +127,11 @@ async function verifyEditorProjects(client) {
   assert.notEqual(migrated.id, doc.id);
   assert.equal(migrated.asset.filePath,relocated);
   assert.deepEqual(migrated.recipe.crop,doc.recipe.crop);
+  const cameraFile=path.join(path.dirname(source),'native-rate.mkv');
+  await execFile(require('ffmpeg-ffprobe-static').ffmpegPath,['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=60000/1001','-frames:v','40','-c:v','ffv1',cameraFile],{windowsHide:true});
+  const native=await call('hub_editor_create',{type:'sceneEditor',filePath:cameraFile,timelineWorkspace:true});
+  assert.equal(native.recipe.timeline.settings.fps,60000/1001);
+  assert.equal(native.recipe.timeline.tracks[0].clips[0].frames,40);
   const scene=await call('hub_editor_create',{type:'sceneEditor',outputId:out.id,recipe:{duration:0.3}});
   const sequence=(await fresh.open(scene.id)).sequence;
   assert.equal(sequence.tracks[0].clips[0].assetId,scene.asset.id);

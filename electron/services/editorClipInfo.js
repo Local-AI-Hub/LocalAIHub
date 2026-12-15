@@ -8,7 +8,7 @@ const {resolveFfmpegPath,resolveFfprobePath}=require('./mediaCompositionService'
 async function clipInfo({filePath},paths=getAppPaths){
   if(typeof filePath!=='string'||!path.isAbsolute(filePath)||/^[/\\]{2}/.test(filePath)||!(/\.(png|jpg|jpeg|gif|webp|avif|bmp|tiff?|mp4|m4v|mkv|webm|avi|mov|wmv|mpe?g|wav|mp3|m4a|aac|ogg|opus|flac|aiff?|wma)$/i).test(filePath))throw Error('Choose a local media clip.');
   const opts={timeoutMs:60000,errorMessage:'Could not read the selected media clip.'};
-  const meta=await runCommand(resolveFfprobePath(),['-v','error','-protocol_whitelist','file,pipe','-show_entries','stream=index,codec_name,codec_type,width,height,avg_frame_rate,r_frame_rate,time_base,duration,duration_ts,sample_rate,channels:stream_side_data=rotation:format=duration','-of','json',filePath],opts);
+  const meta=await runCommand(resolveFfprobePath(),['-v','error','-protocol_whitelist','file,pipe','-show_entries','stream=index,codec_name,codec_type,pix_fmt,bits_per_raw_sample,color_space,color_primaries,color_range,color_transfer,width,height,avg_frame_rate,r_frame_rate,time_base,duration,duration_ts,sample_rate,channels:stream_side_data=rotation:format=duration','-of','json',filePath],opts);
   const data=JSON.parse(meta.stdout);
   const audio=data.streams.some(s=>s.codec_type==='audio');
   const frames=Math.max(1,Math.round((Number(data.format.duration)||5)*30));

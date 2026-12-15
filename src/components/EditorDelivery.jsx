@@ -1,3 +1,4 @@
+import clock from '../../electron/shared/editorClock.cjs';
 import photoLimits from '../../electron/shared/photoLimits.cjs';
 import {PresetControls} from './StudioControls';
 import {EffectImage} from './PhotoEffects';
@@ -60,7 +61,7 @@ export function DeliveryControls({recipe,setRecipe,photo=false,total}) {
       {photo?<><label>Format<select className="store-input" name="format" defaultValue={d.format||'png'}><option value="png">PNG (alpha)</option><option value="jpeg">JPEG (white matte)</option><option value="webp">WebP (alpha)</option></select></label>
         <label>JPEG / WebP quality<input className="store-input w-24" name="quality" type="number" min="1" max="100" required defaultValue={d.quality??90}/></label></>:
         <>{field('startFrame','From frame (inclusive)',0,total-1)}{field('endFrame','To frame (exclusive)',1,total)}
-          <label>Frame rate<select className="store-input" name="fps" defaultValue={d.fps??''}><option value="">Sequence rate</option>{[24,25,30,50,60].map(v=><option key={v}>{v}</option>)}</select></label></>}
+          <label>Frame rate<select className="store-input" name="fps" defaultValue={d.fps??''}><option value="">Sequence rate</option>{clock.rates.map(v=><option key={v} value={v}>{clock.text(v)}</option>)}</select></label></>}
       {!photo&&<label>Caption sidecar<select name="captionSidecar" defaultValue={d.captionSidecar||''}><option value="">None</option><option value="srt">SRT</option><option value="vtt">WebVTT</option></select></label>}
       {field('width','Export width',photo?1:2,photo?photoLimits.maxSide:4096,photo?1:2)}{field('height','Export height',photo?1:2,photo?photoLimits.maxSide:4096,photo?1:2)}
       <button type="submit" className="ghost-button">Apply export settings</button>

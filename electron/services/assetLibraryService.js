@@ -319,6 +319,10 @@ async function listAssetLibrariesDirect(type) {
 }
 
 async function listAssetLibraries(type) {
+  if(type==='production'){
+    const result=await require('./productionAssets').manage(null,{production:{mode:'list'}},getAppPaths());
+    return result.entries;
+  }
   return queueOperation(() => listAssetLibrariesDirect(type));
 }
 

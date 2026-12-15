@@ -66,6 +66,8 @@ function createOperations(deps) {
         if (!tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');
         return deps.diagnostics(tool, args.maxChars, args.referenceOffset);
       }
+      case 'hub_editor_interview': return deps.editorProjects.interview(args);
+      case 'hub_editor_grading': return deps.editorProjects.grading(args);
       case 'hub_editor_audition': return deps.editorProjects.audition(args);
       case 'hub_editor_sample_color': return deps.editorProjects.sampleColor(args);
       case 'hub_editor_import_captions': {
@@ -247,6 +249,10 @@ function createOperations(deps) {
   }
   async function dispatch(name, args) {
     validateArguments(name, args);
+    // The scan holds the mutation queue. Its abort signal must reach it before it finishes.
+    if (name === 'hub_editor_update' && args.action === 'footage' && args.footage?.mode === 'cancel') {
+      return execute(name, args);
+    }
     if (TOOLS.find(t => t.name === name).annotations.readOnlyHint) return execute(name, args);
     const task = mutation.then(() => execute(name, args));
     mutation = task.catch(() => {});

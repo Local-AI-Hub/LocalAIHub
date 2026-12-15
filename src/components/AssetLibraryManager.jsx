@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import {ProductionLibrary} from './ProductionAssets';
 const LIBRARY_TABS = [
   {
     type: 'soundEffects',
@@ -285,6 +286,7 @@ export default function AssetLibraryManager({ onToast }) {
 
   return (
     <div className="space-y-3">
+      <ProductionLibrary/>
       {fontPreviewCss ? <style>{fontPreviewCss}</style> : null}
       <div className="flex flex-wrap gap-2">
         {LIBRARY_TABS.map((tab) => (

@@ -1,3 +1,8 @@
+import {Inserts,Routing,BusMixer,RepairTake} from './SoundPost';
+import Interview from './Interview';
+import clock from '../../electron/shared/editorClock.cjs';
+import VideoEffects from './VideoEffects';
+import Grading from './Grading';
 import {MarkerControls,TimingControls} from './StudioControls';
 import {Audition,PictureEdit,ClipPrecision} from './SequencePrecision';
 import {assetDrag} from './EditorMediaBin';
@@ -11,6 +16,7 @@ import timeline from '../../electron/shared/editorTimeline.cjs';
 
 import {Filmstrip,Waveform,Ruler,elapsedTime,trackLanes} from './SequenceLanes';
 import TimelineClipControls,{TransitionFields} from './TimelineClipControls';
+import Dialogue from './Dialogue';
 import CaptionTrack from './CaptionTrack';
 
 const still=/\.(png|jpe?g|bmp|webp|gif|tiff?|avif)$/i;
@@ -19,7 +25,7 @@ const base=file=>file?.split(/[\\/]/).pop();
 
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
 
-export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,prepareFrame,precision,prepareRange}){
+export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,prepareFrame,precision,grading,interview,repairCopy,prepareRange}){
 
   const t=recipe.timeline,fps=t.settings?.fps||30,length=timeline.duration(t),total=Math.max(1,length);
 
@@ -39,6 +45,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
 
   const [meta,setMeta]=useState({}),[message,setMessage]=useState(''),[busy,setBusy]=useState(false);
 
+  const [sources,setSources]=useState({});
   const [proxy,setProxy]=useState(null);
 
   const cache=useRef(new Map()),screen=useRef(),proxyPlayer=useRef(),latest=useRef(t);
@@ -57,7 +64,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
 
   const source=c=>c.gap||c.text!=null?null:c.filePath||project.asset.filePath;
 
-  const file=active?source(active.clip):null,url=meta[file]?.url||(file===project.asset.filePath?project.fileUrl:'');
+  const file=active?source(active.clip):null,url=sources[file]||meta[file]?.url||(file===project.asset.filePath?project.fileUrl:'');
 
   const proxyUrl=proxy?.timeline===t&&proxy.quality===quality?proxy.url:'';
 
@@ -162,7 +169,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
       if(tr.locked)return;
       if(tr.kind==='title'){
         if(paths)throw Error('Use the title track controls to add text.');
-        const c={id:crypto.randomUUID(),filePath:null,inFrame:0,at:f,frames:Math.min(fps*2,t.autoLength?600*fps-f:total-f),text:'Title',color:'#ffffff',fontSize:.08};
+        const c={id:crypto.randomUUID(),filePath:null,inFrame:0,at:f,frames:Math.min(Math.round(fps*2),t.autoLength?clock.limit(fps)-f:total-f),text:'Title',color:'#ffffff',fontSize:.08};
         modify(tr,[...tr.clips,c]);select(c.id);return;
       }
       const visualFile=tr.kind==='visual'||tr.kind==='overlay';
@@ -180,7 +187,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
         const frames=Math.max(1,Math.round((m.durationSeconds??m.frames/30)*fps));
         if(latest.current!==t)throw Error('The timeline changed during import. Import the files again.');
         if(replace){patch({filePath,inFrame:0,frames:Math.min(clip.frames,frames)});return;}
-        const n=Math.min(600*fps-at,frames);
+        const n=Math.min(clock.limit(fps)-at,frames);
         if(n<1)throw Error('The sequence is at its duration limit.');
         added.push({id:crypto.randomUUID(),filePath,inFrame:0,frames:n,...(tr.kind==='visual'?{start:timeline.neutral,end:timeline.neutral}:{at})});
         at+=n;
@@ -256,7 +263,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
   }
 
   const pose=active?timeline.motionAt(active.clip,active.local):timeline.motionDefault,cam={...pose,zoom:pose.scale};
-  const composited=t.tracks.some(tr=>timeline.layerTrack(tr.kind)&&tr.clips.length)||t.tracks[0].clips.some(c=>c.transition||c.correction||c.freeze||c.speed);
+  const composited=!!t.color||t.tracks.some(tr=>timeline.layerTrack(tr.kind)&&tr.clips.length)||t.tracks[0].clips.some(c=>c.transition||c.fx||c.grade||c.correction||c.freeze||c.speed);
   const [frameImage,setFrameImage]=useState(null);
   const renderQueue=useRef({busy:false,next:null}),frameFn=useRef(prepareFrame);
   frameFn.current=prepareFrame;
@@ -288,13 +295,19 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
 
     try{
 
-      const ratio=settings.fps/fps, convert=n=>Math.round(n*ratio);
+      const ratio=settings.fps/fps, convert=n=>clock.convert(n,fps,settings.fps);
 
       if(ratio!==1&&t.tracks.some(tr=>tr.locked))throw Error('Unlock tracks before changing sequence frame rate.');
 
       const tracks=ratio===1?t.tracks:t.tracks.map(tr=>({...tr,clips:positions(tr).map(({at,c})=>({...c,inFrame:convert(c.inFrame),frames:Math.max(1,convert(at+c.frames)-convert(at)),...(c.at!=null?{at:Math.max(0,convert(c.at))}:{}),...(c.cutId?{offset:convert(c.offset||0)}:{}),...(c.syncId?{syncOffset:convert(c.syncOffset)}:{}),
+        ...(c.multicam?{multicam:{...c.multicam,delta:convert(c.inFrame+c.multicam.delta)-convert(c.inFrame)}}:{}),
         ...(c.transition?{transition:{...c.transition,frames:Math.max(1,convert(c.transition.frames))}}:{}),
         ...(c.fadeIn?{fadeIn:convert(c.fadeIn)}:{}),...(c.fadeOut?{fadeOut:convert(c.fadeOut)}:{}),
+        ...(c.fx?{fx:Object.fromEntries(Object.entries(c.fx).map(([kind,value])=>[kind,value?.keys?{...value,keys:Array.from(new Map(value.keys.map(k=>{
+          const frame=Math.min(Math.max(0,convert(at+c.frames)-convert(at)-(kind==='ramp'?0:1)),convert(k.frame));return [frame,{...k,frame}];
+        })).values())}:value]))}:{}),
+        ...(c.grade?.secondary?.keys?{grade:{...c.grade,secondary:{...c.grade.secondary,
+          keys:Array.from(new Map(c.grade.secondary.keys.map(k=>{const frame=Math.min(Math.max(0,convert(at+c.frames)-convert(at)-1),convert(k.frame));return [frame,{...k,frame}];})).values())}}}:{}),
         ...(c.gainKeys?{gainKeys:Array.from(new Map(c.gainKeys.map(k=>{const frame=Math.min(Math.max(0,convert(at+c.frames)-convert(at)-1),convert(k.frame));return [frame,{...k,frame}];})).values())}:{}),
         ...(c.keys?{keys:Array.from(new Map(c.keys.map(k=>{const frame=Math.min(Math.max(0,convert(at+c.frames)-convert(at)-1),convert(k.frame));return [frame,{...k,frame}];})).values())}:{})}))}));
 
@@ -365,7 +378,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
     handle.onpointerup=event=>{clear();const delta=Math.round((event.clientX-x)*total/b.width);
       if(delta){
         const target=at+delta;
-        const edges=[...(t.captions?.cues||[]).flatMap(c=>[Math.ceil(c.start*fps),Math.ceil(c.end*fps)]),
+        const edges=[...(t.captions?.cues||[]).flatMap(c=>[Math.ceil(c.start*fps-1e-8),Math.ceil(c.end*fps-1e-8)]),
           ...t.tracks.filter(other=>other.id!==tr.id).flatMap(other=>positions(other).filter(({c})=>!c.cutId).flatMap(({at,c})=>[at,at+c.frames]))];
         const nearest=edges.reduce((best,n)=>Math.abs(n-target)<Math.abs(best-target)?n:best,Infinity);
         moveCut(tr,index,snap&&Math.abs(nearest-target)<=3?nearest:target);
@@ -404,9 +417,20 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
     </div><div className="editor-transport flex flex-wrap items-center gap-2">
 
       <button title="Previous frame" aria-label="Previous frame" onClick={()=>seek(f-1)}>&#x23EE;</button>
-      <button disabled={busy||!length} className="play-control" onClick={()=>play().catch(e=>setMessage(e.message))}>{busy?'Preparing…':playing&&proxyUrl?'Pause':'Play'}</button>
+      <button disabled={busy||!length} className="play-control" onClick={()=>play().catch(e=>setMessage(e.message))}>{busy?'Preparingâ€¦':playing&&proxyUrl?'Pause':'Play'}</button>
       <button title="Next frame" aria-label="Next frame" onClick={()=>seek(f+1)}>&#x23ED;</button>
-      <output title={'Frame '+f+' at '+fps+' fps'}>{elapsedTime(f,fps)} / {elapsedTime(length,fps)}</output>
+      <output title={'Frame '+f+' at '+clock.text(fps)+' fps Â· '+elapsedTime(f,fps)+' / '+elapsedTime(length,fps)}>{clock.format(f,fps,t.settings?.dropFrame)} / {clock.format(length,fps,t.settings?.dropFrame)}</output>
+      <form className="flex gap-1" onSubmit={e=>{
+        e.preventDefault();
+        try{
+          const target=clock.decode(e.currentTarget.elements.tc.value.trim(),fps,!!t.settings?.dropFrame);
+          if(target>=length)throw Error('Choose a timecode inside the sequence.');
+          seek(target);setMessage('');
+        }catch(error){setMessage(error.message);}
+      }}>
+        <input aria-label="Go to timecode" className="store-input w-32" name="tc" placeholder={t.settings?.dropFrame?'HH:MM:SS;FF':'HH:MM:SS:FF'} maxLength={11}/>
+        <button type="submit">Go</button>
+      </form>
       <Audition frame={f} length={length} fps={fps} quality={quality} revision={project.revision} pause={()=>proxyPlayer.current?.pause()} prepare={prepareRange} report={setMessage}/>
       <label>Preview <select aria-label="Preview quality" value={quality} onChange={e=>{proxyPlayer.current?.pause();setQuality(+e.target.value);}}>
         {[360,640,960].map(n=><option key={n} value={n}>{n} px</option>)}</select></label>
@@ -420,7 +444,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
         <MarkerControls markers={t.markers||[]} frame={f} seek={seek} apply={precision}/>
         <PictureEdit project={project} frame={f} apply={precision} locked={t.tracks[0].locked}/>
         <select aria-label="Add track"  value="" onChange={e=>{if(e.target.value)precision({kind:'addTrack',trackKind:e.target.value});}}>
-          <option value="">Add track…</option>{['overlay','title','effects','narration','music'].map(k=><option key={k}>{k}</option>)}</select>
+          <option value="">Add trackâ€¦</option>{['overlay','title','effects','narration','music'].map(k=><option key={k}>{k}</option>)}</select>
         <label><input type="checkbox" checked={snap} onChange={e=>setSnap(e.target.checked)}/> Snap</label>
         <label>Zoom <input aria-label="Timeline zoom" type="range" min="1" max="10" value={zoom} onChange={e=>setZoom(+e.target.value)}/></label>
       </div>
@@ -441,7 +465,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
               return <React.Fragment key={c.id}><button className={'sequence-clip kind-'+tr.kind} aria-pressed={inspect==='clip'&&selection===c.id}
                 title={c.text||base(path)} draggable={!tr.locked} onDragStart={e=>{e.dataTransfer.setData('text/plain',c.id);select(c.id);}}
                 onClick={()=>{select(c.id);seek(at);}} style={{left:100*at/total+'%',width:100*c.frames/total+'%',top:48*lane+2}}>
-                {visual&&!c.gap&&<Filmstrip url={meta[path]?.url||(path===project.asset.filePath?project.fileUrl:'')} image={still.test(path)} clip={c} fps={fps}/>}
+                {visual&&!c.gap&&<Filmstrip url={sources[path]||meta[path]?.url||(path===project.asset.filePath?project.fileUrl:'')} image={still.test(path)} clip={c} fps={fps}/>}
                 {timeline.audioTrack(tr.kind)&&<Waveform info={meta[path]} clip={c} fps={fps}/>}
                 <span className="sequence-clip-name">{label(c,tr,i)}</span></button>
                 {tr.kind==='visual'&&i>0&&<button className="transition-handle" aria-label={'Inspect cut into '+label(c,tr,i)} title={c.transition?.type||'Cut'} style={{left:100*at/total+'%'}}
@@ -457,17 +481,24 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
     <aside className="editor-properties video-inspector" aria-label="Properties"><nav className="inspector-tabs" aria-label="Video properties">{['Selection','Sequence','Export'].map(k=><button key={k} aria-pressed={panel===k} onClick={()=>setPanel(k)}>{k}</button>)}</nav>
     {panel==='Selection'&&<><h2>{inspect==='captions'?'Captions':inspect==='transition'?'Transition':inspect==='track'?'Track':clip?track.kind+' clip':'Select a clip or track'}</h2>
     {inspect==='captions'&&<CaptionTrack {...captionProps} mode="inspector"/>}
-    {inspect==='track'&&(()=>{const tr=t.tracks.find(x=>x.id===selection);return tr&&<fieldset disabled={tr.locked}><legend>{tr.kind}{tr.locked?' · locked':''}</legend>
+    {inspect==='track'&&(()=>{const tr=t.tracks.find(x=>x.id===selection);return tr&&<fieldset disabled={tr.locked}><legend>{tr.kind}{tr.locked?' Â· locked':''}</legend>
       <label>Track name<input key={tr.id+tr.name} defaultValue={tr.name||tr.kind} maxLength={80} onBlur={e=>{if(e.target.value!==(tr.name||tr.kind))precision({kind:'renameTrack',trackId:tr.id,name:e.target.value});}}/></label>
       {t.tracks.indexOf(tr)>=3&&<><button disabled={t.tracks.indexOf(tr)===3} onClick={()=>precision({kind:'reorderTrack',trackId:tr.id,index:t.tracks.indexOf(tr)-1})}>Move track up</button><button disabled={t.tracks.at(-1)===tr} onClick={()=>precision({kind:'reorderTrack',trackId:tr.id,index:t.tracks.indexOf(tr)+1})}>Move track down</button><button disabled={!!tr.clips.length} onClick={()=>precision({kind:'removeTrack',trackId:tr.id})}>Remove empty track</button></>}
       {!timeline.layerTrack(tr.kind)&&<label>Track volume <input type="range" min="0" max="4" step=".01" value={tr.volume??1} onChange={e=>patchTrack(tr,{volume:+e.target.value})}/></label>}
+      {!timeline.layerTrack(tr.kind)&&<Routing track={tr} patch={fields=>patchTrack(tr,fields)}/>}
       {tr.kind==='music'&&<label><input type="checkbox" checked={!!tr.duck} onChange={e=>patchTrack(tr,{duck:e.target.checked})}/> Duck under narration</label>}</fieldset>;})()}
     {inspect==='transition'&&clip&&<><fieldset disabled={track.locked}><TransitionFields clip={clip} patch={patch}/>
       <label>Cut at frame <input type="number" className="store-input" key={clip.id+':'+selected.at} defaultValue={selected.at} onBlur={e=>{if(e.target.value&&Number.isInteger(+e.target.value))moveCut(track,track.clips.indexOf(clip),+e.target.value);}}/></label></fieldset>
-      {linked.map(c=><button key={c.id} onClick={()=>select(c.id)}>Attached sound · {base(source(c))}</button>)}</>}
+      {linked.map(c=><button key={c.id} onClick={()=>select(c.id)}>Attached sound Â· {base(source(c))}</button>)}</>}
     {inspect==='clip'&&track.locked&&clip&&<p className="locked-selection">This track is locked. <button onClick={()=>patchTrack(track,{locked:false})}>Unlock track</button></p>}
     {inspect==='clip'&&clip&&<fieldset disabled={track.locked} className="flex flex-wrap items-center gap-2">
 
+      {!clip.gap&&['visual','overlay'].includes(track.kind)&&<Grading info={meta[source(clip)]} key={clip.id} clip={clip} patch={patch} frame={f} local={f-selected.at} timeline={t} setColor={color=>replaceTimeline({...t,color})} request={grading}/>}
+      {!clip.gap&&['visual','overlay'].includes(track.kind)&&<VideoEffects key={'fx'+clip.id} t={t} clip={clip} visual={track.kind==='visual'} patch={patch} local={f-selected.at} request={grading}/>}
+      {!clip.gap&&!timeline.layerTrack(track.kind)&&<Inserts value={clip.sound} patch={patch}/>}
+      {track.kind==='narration'&&repairCopy&&<Dialogue key={[clip.id,clip.filePath,clip.frames,clip.inFrame,selected.at,fps].join('|')}
+        clip={clip} t={t} fps={fps} at={selected.at} info={info} request={repairCopy} seek={seek} prepareRange={prepareRange}/>}
+      {timeline.audioTrack(track.kind)&&<RepairTake key={[clip.id,clip.filePath,clip.inFrame,clip.frames,fps].join('|')} clip={clip} source={meta[clip.filePath]} copy={repairCopy} info={info} fps={fps}/>}
       <TimingControls clip={clip} track={track} info={meta[source(clip)]} frame={f-selected.at} apply={precision}/>
       <ClipPrecision t={t} track={track} clip={clip} label={label} apply={precision}/>
       <label>Source in (frames) <input className="store-input w-24" type="number" value={clip.inFrame} min="0" onChange={e=>patch({inFrame:+e.target.value})}/></label>
@@ -495,19 +526,25 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
         modify(track,track.clips.map(c=>c===previous?timeline.resizeClip(c,c.frames+delta):c));
       }}/></label>}
       <TimelineClipControls t={t} track={track} clip={clip} local={f-selected.at} patch={patch} seek={seek} at={selected.at}/>
-      {track.kind!=='title'&&<button className={controls} onClick={()=>add(track,true)}>Replace source</button>}
+      {clip.multicam&&<button onClick={()=>setPanel('Sequence')}>Switch interview angle</button>}
+      {clip.compound&&<p>Compound · {clip.compound.name} · revision {clip.compound.revision}</p>}
+      {!clip.compound&&!clip.multicam&&track.kind!=='title'&&<button className={controls} onClick={()=>add(track,true)}>Replace source</button>}
 
     </fieldset>}
 
     </>}
     {panel==='Export'&&<DeliveryControls recipe={recipe} setRecipe={setRecipe} total={length}/>}
+    {interview&&<Interview projectId={project.id} media={project.media||[]} request={interview} apply={precision} fps={fps} frame={f} active={active}
+      visible={panel==='Sequence'} seek={setCursor} end={length} proxies={sources} setProxies={setSources} meta={meta} info={info}/>}
+    {panel==='Sequence'&&<BusMixer value={t.buses} onChange={buses=>replaceTimeline({...t,buses})}/>}
     {panel==='Sequence'&&<details open><summary>Sequence settings</summary><div className="flex flex-wrap items-center gap-3">
 
       {['width','height'].map(k=><label key={k}>{k} (px) <input type="number" className="store-input w-24" key={format[k]} defaultValue={format[k]} min="2" max="4096" step="2" onBlur={e=>{if(+e.target.value!==format[k])sequenceSettings({...format,[k]:+e.target.value});}}/></label>)}
 
-      <label>Aspect ratio <select value="" onChange={e=>sequenceSettings({...format,width:2*Math.round(format.height*Number(e.target.value)/2)})}><option value="">{format.width} × {format.height}</option>{[[16,9],[9,16],[4,3],[1,1]].map(([w,h])=><option key={w+'/'+h} value={w/h}>{w}:{h}</option>)}</select></label>
+      <label>Aspect ratio <select value="" onChange={e=>sequenceSettings({...format,width:2*Math.round(format.height*Number(e.target.value)/2)})}><option value="">{format.width} Ã— {format.height}</option>{[[16,9],[9,16],[4,3],[1,1]].map(([w,h])=><option key={w+'/'+h} value={w/h}>{w}:{h}</option>)}</select></label>
 
-      <label>Frame rate <select value={fps} onChange={e=>sequenceSettings({...format,fps:+e.target.value})}>{[24,25,30,50,60].map(n=><option key={n}>{n}</option>)}</select></label>
+      <label>Frame rate <select value={fps} onChange={e=>sequenceSettings({...format,fps:+e.target.value,dropFrame:format.dropFrame&&clock.canDrop(+e.target.value)})}>{clock.rates.map(n=><option key={n} value={n}>{clock.text(n)}</option>)}</select></label>
+      {clock.canDrop(fps)&&<label><input type="checkbox" checked={!!format.dropFrame} onChange={e=>replaceTimeline({...t,settings:{...format,dropFrame:e.target.checked}})}/> Drop-frame timecode</label>}
 
     </div></details>}
 

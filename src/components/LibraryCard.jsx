@@ -501,7 +501,7 @@ function LibraryCard({
   const singleRepairBusyKey = singleCapability ? `repair:${tool.id}:${singleCapability}` : `repair:${tool.id}`;
   const singleUninstallBusyKey = singleCapability ? `uninstall:${tool.id}:${singleCapability}` : `uninstall:${tool.id}`;
   const installSource = installSourceLabel(tool);
-  const lastSeen = formatTimestamp(tool.installedAt || tool.detectedAt);
+  const lastSeen = tool.integration || formatTimestamp(tool.installedAt || tool.detectedAt);
 
   return (
     <article className={`library-card h-full ${settingsOpen ? 'library-card-expanded' : ''}`.trim()}>
@@ -526,7 +526,7 @@ function LibraryCard({
                 <p className="card-meta-value" title={runningUsage}>{runningUsage}</p>
               </div>
               <div className="card-meta-box">
-                <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">{tool.installedAt ? 'Installed' : 'Detected'}</p>
+                <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">{tool.integration ? 'Editor integration' : tool.installedAt ? 'Installed' : 'Detected'}</p>
                 <p className="card-meta-value" title={lastSeen}>{lastSeen}</p>
               </div>
             </div>

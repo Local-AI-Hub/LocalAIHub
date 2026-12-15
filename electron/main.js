@@ -2633,11 +2633,34 @@ function registerIpcHandlers() {
   );
 
   const editorProjects = require('./services/editorProjectService');
-  for (const method of ['create','list','open','change','export','proxy','audition','analyze','glyphs','presets','clipInfo','photoThumbnail','compositeView','captureFilterMask','repairSelection','inpaintStatus','installCutout','preview']) {
+  for (const method of ['create','list','open','change','export','proxy','interview','grading','audition','analyze','glyphs','presets','clipInfo','photoThumbnail','compositeView','captureFilterMask','repairSelection','inpaintStatus','installCutout','preview']) {
     ipcMain.handle('editor-projects:'+method, (_event, payload) =>
       withPlainEnglishErrors(() => editorProjects[method](payload), 'Could not '+method+' the editor project.', { refreshMode:'none' }));
   }
+  ipcMain.handle('editor-projects:packageFolder',(_,mode)=>withPlainEnglishErrors(async()=>{
+    const result=await dialog.showOpenDialog(mainWindow,{title:mode==='open'?'Choose the folder containing manifest.json':'Choose where to collect this project',
+      properties:mode==='open'?['openDirectory']:['openDirectory','createDirectory']});
+    return {folderPath:result.filePaths[0]};
+  },'Could not choose a package folder.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:proofCmyk',(_,args)=>withPlainEnglishErrors(()=>editorProjects.proofCmyk(args),'Could not preview this printer profile.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:audacity',(event,args)=>withPlainEnglishErrors(async()=>{
+    const service=require('./services/audacity'),paths=getAppPaths();
+    if(args.action==='install'){
+      const app=await require('./services/installerService').installAudacity(args.installRoot,sendInstallProgress);
+      return {bin:app.bin};
+    }
+    let folder;
+    if(args.action==='link'){
+      const selection=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
+        title:'Choose a trusted folder containing Audacity.exe',properties:['openDirectory']});
+      if(!selection.canceled)folder=selection.filePaths[0];
+    }
+    if(args.action==='disconnect')await service.disconnect(paths);
+    if(args.action==='launch')await service.launch(paths);
+    const app=await service.discover(paths,folder);
+    if(args.action==='folder'&&(!app||await shell.openPath(app.bin)))throw Error('Could not open the Audacity folder.');
+    return {bin:app?.bin};
+  },'Could not access Audacity. Check the installation in Store.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:camera',(event,args)=>withPlainEnglishErrors(async()=>{
     const camera=require('./services/cameraPhoto'),paths=getAppPaths(),win=BrowserWindow.fromWebContents(event.sender);
     let folder;
@@ -2649,6 +2672,11 @@ function registerIpcHandlers() {
       const selection=await dialog.showOpenDialog(win,{title:'Choose a trusted darktable installation or bin folder',properties:['openDirectory']});
       if(!selection.canceled)folder=selection.filePaths[0];
     }
+    if(args.action==='disconnect')await camera.disconnect(paths);
+    if(args.action==='folder'){
+      const tools=await camera.discover(paths);
+      if(!tools||await shell.openPath(tools.bin))throw Error('Could not open the darktable folder. Check the installation.');
+    }
     if(args.action==='launch')await camera.launch(paths,args.filePath);
     if(['raw','xmp','profile'].includes(args.action)){
       const [name,extensions]={raw:['Camera RAW',camera.extensions],xmp:['darktable sidecar',['xmp']],profile:['CMYK printer profile',['icc','icm']]}[args.action];
@@ -2659,6 +2687,32 @@ function registerIpcHandlers() {
     return {bin:(await camera.discover(paths,folder))?.bin};
   },'Could not access darktable. Check the installation in Store.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:handoffStatus',(_,args)=>withPlainEnglishErrors(async()=>editorProjects.handoffStatus(args),'Could not read export progress.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:pickLut',(event)=>withPlainEnglishErrors(async()=>{
+    const selection=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
+      title:'Link a 3D LUT',properties:['openFile'],filters:[{name:'3D LUT',extensions:['cube']}]});
+    if(selection.canceled)return {};
+    const filePath=selection.filePaths[0];
+    const {lut}=require('./shared/videoGrade.cjs').grade({lut:{filePath}},1);
+    await require('./services/gradeTransform').readCube(lut);
+    return {filePath};
+  },'Could not load this LUT.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:saveVideo',(event,args)=>withPlainEnglishErrors(async()=>{
+    const {formats,exchangeNote,masterNote}=require('./services/videoHandoff');
+    if(!Object.hasOwn(formats,args.action))throw Error('Select a video handoff format.');
+    const win=BrowserWindow.fromWebContents(event.sender),format=formats[args.action];
+    const color=(await editorProjects.open(args.projectId)).recipe?.timeline?.color;
+    const videoNote=color?.output==='pq'?(format==='png'?'This PNG sequence will be flattened and tone-mapped to SDR.':
+      'This Rec.2020 PQ master flattens layers and effects. Use a sidecar for captions. No mastering display or content light metadata is written.'):masterNote;
+    const answer=await dialog.showMessageBox(win,{type:'info',message:'Export to a new subfolder?',
+      detail:format==='repair'?'Copy the selected audio to a floating-point WAV for external repair. Keep the original start and duration.':
+        format==='stems'?'Export the applied range as three aligned stereo WAVs plus a reference after bus faders and ducking, before the master limiter.':
+        format==='otio'?exchangeNote:videoNote+' Applied export settings control range, size, rate and caption sidecars. Allow extra disk space for large masters.',
+      buttons:['Choose folder','Cancel'],defaultId:0,cancelId:1});
+    if(answer.response!==0)return {canceled:true};
+    const chosen=await dialog.showOpenDialog(win,{title:'Choose a parent folder for the export',properties:['openDirectory','createDirectory']});
+    if(chosen.canceled||!chosen.filePaths.length)return {canceled:true};
+    return editorProjects.exportVideo(args,chosen.filePaths[0]);
+  },'Could not export this timeline.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:saveDocument',(event,args)=>withPlainEnglishErrors(async()=>{
     const {formats,layeredWarning,masterWarning}=require('./services/photoHandoff');
     if(!Object.hasOwn(formats,args.action))throw Error('Select a photo handoff format.');

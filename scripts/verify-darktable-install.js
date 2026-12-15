@@ -36,6 +36,25 @@ async function verify(dir){
   await camera.discover(paths,linked);
   assert.equal((await install(args)).bin,linked);
   assert.equal(runs,2);
+  const {catalog}=require('../electron/shared/darktableCatalog.cjs');
+  async function verifyCatalog(expected){
+    const bin=(await camera.discover(paths))?.bin;
+    const {library,store}=catalog([{id:'other'},{id:'darktable'}],[{id:'darktable'}],bin);
+    assert.equal(library.filter(t=>t.id==='darktable').length,expected?1:0);
+    assert.equal(store.filter(t=>t.id==='darktable').length,expected?0:1);
+    if(expected)assert.equal(library.find(t=>t.id==='darktable').installDir,expected);
+  }
+  await verifyCatalog(linked);
+  await camera.disconnect(paths);
+  await verifyCatalog(null);
+  assert(await camera.binaries(linked));
+  await install(args);
+  await verifyCatalog(linked);
+  assert.equal(runs,2);
+  await camera.discover(paths,app);
+  await verifyCatalog(bin);
+  await fs.remove(path.join(bin,'darktable-cli.exe'));
+  await verifyCatalog(null);
   console.log('Passed simulated silent install, checksum rejection, incomplete install, duplicate guard, custom folder, persistence, linking and cleanup.');
 }
 (async()=>{

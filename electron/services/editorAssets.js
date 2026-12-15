@@ -35,6 +35,8 @@ function inventory(doc){
   for(const [index,matte] of photoMattes(doc).entries())asset(matte.filePath).uses.push({kind:'alpha',id:matte.name||'mask',index});
   for(const track of doc.sequence?.tracks||[])for(const [index,c] of track.clips.entries()){
     if(track.kind==='title'||c.gap)continue;
+    if(c.multicam)asset(c.multicam.other.filePath);
+    for(const take of c.takes||[])asset(take.filePath);
     asset(c.filePath||doc.asset.filePath,c.assetId).uses.push({kind:'clip',id:c.id,trackId:track.id,trackKind:track.kind,index});
   }
   return [...byPath.values()];
@@ -94,7 +96,7 @@ async function change(doc,action,args){
     if(byPath.has(key(file))&&key(file)!==key(a.filePath))throw Error('The replacement is already a separate project asset.');
     changes.set(key(a.filePath),file);
   }
-  for(const item of [doc.asset,...doc.mediaBin,...photoMattes(doc),...(doc.layers||[]),...(doc.sequence?.tracks||[]).flatMap(t=>t.clips)]){
+  for(const item of [doc.asset,...doc.mediaBin,...photoMattes(doc),...(doc.layers||[]),...(doc.sequence?.tracks||[]).flatMap(t=>t.clips.flatMap(c=>[c,...(c.takes||[]),...(c.multicam?[c.multicam.other]:[])]))]){
     if(item.filePath&&changes.has(key(item.filePath)))item.filePath=changes.get(key(item.filePath));
   }
 }

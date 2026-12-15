@@ -6,6 +6,7 @@ function linked(t,id){return t.tracks.flatMap(tr=>tr.clips.filter(c=>c.syncId===
 function editable(tr){ensure(tr&&!tr.locked,'Choose an unlocked track.');}
 function offsetSource(c,delta){if(!c.gap){ensure(c.inFrame+delta>=0,'The edit would start before the source.');c.inFrame+=delta;}}
 function roll(left,right,d){
+  ensure(!left.fx?.ramp&&!right.fx?.ramp,'Reset the speed curve before rolling this boundary.');
   ensure(left.frames+d>0&&right.frames-d>0,'Keep at least one frame on both sides of the cut.');
   offsetSource(right,right.freeze?0:Math.round(d*(right.speed||1)));
   Object.assign(left,tl.resizeClip(left,left.frames+d));Object.assign(right,tl.resizeClip(right,right.frames-d));

@@ -27,9 +27,9 @@ async function attachCaptions(recipe,artifact,input){
 }
 // This conversion covers the full-frame image sequence produced by HyperFrames Compose.
 function compositionEdit(composition,root,fps){
-  if(!composition?.scenes?.length||composition.scenes.length>64||composition.durationSeconds>600)return null;
+  if(!composition?.scenes?.length||composition.scenes.length>64||composition.durationSeconds>7200)return null;
   const {settings,scenes,narration}=composition;
-  if(settings.sceneTemplate!=='full'||settings.fitMode!=='contain'||settings.sceneDesigns?.some(d=>d.shapes.length)||scenes.some(s=>s.kind!=='image')||![24,25,30,50,60].includes(fps))return null;
+  if(settings.sceneTemplate!=='full'||settings.fitMode!=='contain'||settings.sceneDesigns?.some(d=>d.shapes.length)||scenes.some(s=>s.kind!=='image')||!require('../shared/editorClock.cjs').rates.includes(fps))return null;
   const path=require('path');
   const asset=src=>{
     if(typeof src!=='string'||!/^assets\/[a-zA-Z0-9_-]+\.[a-zA-Z0-9]+$/.test(src))throw Error('Choose assets from this composition.');
@@ -49,8 +49,8 @@ function compositionEdit(composition,root,fps){
 async function burnedEdit(burn){
   const track=burn.editableCues?importTrack({segments:burn.editableCues},randomUUID):await readTrack({kind:'file',filePath:burn.generatedSubtitlePath});
   const probe=await require('./mediaCompositionService').probeVideoFile(burn.sourceVideoPath);
-  if(probe.durationSeconds>600)throw Error('Use a caption project of ten minutes or less.');
-  const fps=[24,25,30,50,60].includes(probe.fps)?probe.fps:30;
+  if(probe.durationSeconds>7200)throw Error('Use a caption project of two hours or less.');
+  const fps=require('../shared/editorClock.cjs').rates.includes(probe.fps)?probe.fps:30;
   const width=probe.rotated?probe.height:probe.width,height=probe.rotated?probe.width:probe.height;
   const style=burn.style||{};
   track.style={...track.style,font:style.fontFamily||'Arial',color:style.textColorValue||'#ffffff',size:Math.max(1,Math.min(18,100*(style.fontSize||28)/288)),

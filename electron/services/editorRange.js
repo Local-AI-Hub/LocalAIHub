@@ -13,12 +13,15 @@ const running=new Map();
 // origins and both sides of any transition crossing the requested range.
 function windowFor(t,start,end){
   const fps=t.settings?.fps||30,visual=timeline.positions(t.tracks[0]);
-  let origin=Math.max(0,start-2*fps);
+  let origin=Math.max(0,start-Math.round(2*fps));
   const timed=t.tracks.slice(1).map(tr=>timeline.positions(tr,t));
-  const seekable=c=>!c.speed&&!c.freeze&&!c.gainKeys?.length&&!c.transition&&!c.loop&&!c.keys?.length&&!c.fadeIn&&!c.fadeOut&&(!c.start||JSON.stringify(c.start)===JSON.stringify(c.end));
+  const seekable=c=>!c.fx&&!c.grade?.secondary?.keys&&!c.speed&&!c.freeze&&!c.gainKeys?.length&&!c.transition&&!c.loop&&!c.keys?.length&&!c.fadeIn&&!c.fadeOut&&(!c.start||JSON.stringify(c.start)===JSON.stringify(c.end));
   let last;
   do{
     last=origin;
+    // NTSC 48 kHz phase repeats every five frames. Preserve that phase
+    // through seeks, including the preroll used by the audio mixer.
+    if(!Number.isInteger(fps))origin-=origin%5;
     for(const entries of timed)for(const {at,c} of entries)if(!c.loop&&!seekable(c)&&at<origin&&at+c.frames>origin)origin=Math.max(0,at);
     const i=visual.findIndex(({at,c})=>at<=origin&&at+c.frames>origin);
     if(i>=0&&!seekable(visual[i].c))origin=visual[i].c.transition&&origin<visual[i].at+visual[i].c.transition.frames&&i?visual[i-1].at:visual[i].at;
@@ -59,7 +62,7 @@ async function audition(doc,projectId,tempRoot,{startFrame,endFrame,size=640}){
   const t=doc.sequence,fps=t.settings?.fps||30;
   if(!doc.timelineRecipe||![360,640,960].includes(size)||!Number.isInteger(startFrame)||!Number.isInteger(endFrame)||startFrame<0||endFrame>timeline.duration(t)||endFrame<=startFrame||endFrame-startFrame>30*fps)throw Error('Choose a nonempty range of up to 30 seconds inside the timeline.');
   const slice=windowFor(t,startFrame,endFrame);
-  const files=[...new Set([doc.asset.filePath,...slice.sequence.tracks.flatMap(tr=>tr.clips.map(c=>c.filePath).filter(Boolean))])];
+  const files=[...new Set([doc.asset.filePath,...slice.sequence.tracks.flatMap(tr=>tr.clips.flatMap(c=>[c.filePath,c.grade?.lut?.filePath]).filter(Boolean))])];
   const signatures=await Promise.all(files.map(async file=>{const s=await fs.stat(file).catch(()=>null);if(!s?.isFile())throw Error('Relink the missing range source: '+file);return [file,s.size,s.mtimeMs];}));
   const key=createHash('sha256').update(JSON.stringify(['studio-3',slice,signatures,size])).digest('hex');
   const root=path.join(tempRoot,'editor-auditions',projectId),dir=path.join(root,key);

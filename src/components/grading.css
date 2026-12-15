@@ -1,0 +1,15 @@
+.video-grade {width:100%;min-width:0;overflow-wrap:anywhere}
+.video-grade>summary {cursor:pointer;padding:.6rem 0;font-weight:600}
+.video-grade fieldset,.grade-wheel {display:grid;gap:.55rem;min-width:0}
+.video-grade fieldset {padding:.4rem 0}
+.video-grade canvas,.grade-mask img {width:100%;display:block}
+.video-grade select {max-width:100%;background:#18232e;padding:.35rem;border:1px solid #536675;border-radius:5px}
+.grade-wheels {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr));gap:.5rem}
+.grade-wheel {background:#101921;border:1px solid #34444f;padding:.6rem;border-radius:8px;text-transform:capitalize}
+.video-grade .grade-slider {display:grid;grid-template-columns:auto 1fr 3.3rem;align-items:center;gap:.4rem}
+.video-grade .grade-slider input {width:100%;min-width:0;accent-color:#71dcd7}
+.grade-slider output {text-align:right;font-variant-numeric:tabular-nums}
+.grade-disc {width:min(80%,132px);aspect-ratio:1;margin:auto;border-radius:50%;touch-action:none;cursor:crosshair;position:relative;background:radial-gradient(circle,#dadddf,transparent 70%),conic-gradient(from 90deg,#f33,#ff0,#0e3,#0ff,#44f,#f0f,#f33)}
+.grade-disc i {position:absolute;transform:translate(-50%,-50%);width:11px;height:11px;border:2px solid white;box-shadow:0 0 0 1px black;border-radius:50%}
+.grade-mask {position:relative;overflow:hidden;cursor:crosshair}
+.grade-mask i {position:absolute;border:2px solid #78fede;box-shadow:0 0 0 100vmax #0006;border-radius:50%;pointer-events:none}

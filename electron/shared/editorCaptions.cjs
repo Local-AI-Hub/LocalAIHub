@@ -25,14 +25,14 @@ function validate(track) {
   const style = {...defaults,...track.style};
   if (!/^[\p{L}\p{N} ._-]{1,80}$/u.test(style.font) || !Number.isFinite(style.size) || style.size<1 || style.size>18 ||
       !/^#[a-f\d]{6}$/i.test(style.color) || !['top','middle','bottom'].includes(style.position)) throw Error('Choose a valid caption style.');
-  if (!Array.isArray(track.cues) || track.cues.length>1000) throw Error('Use up to 1,000 caption cues.');
+  if (!Array.isArray(track.cues) || track.cues.length>10000) throw Error('Use up to 10,000 caption cues.');
   function timed(c) {
-    return Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&c.end<=600;
+    return Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&c.end<=7200;
   }
   return {id:checkId(track.id),style,cues:track.cues.map(c=>{
-    if (!timed(c)||typeof c.text!=='string'||!c.text.trim()||c.text.length>4000) throw Error('Each cue needs text and a valid time range within ten minutes.');
+    if (!timed(c)||typeof c.text!=='string'||!c.text.trim()||c.text.length>4000) throw Error('Each cue needs text and a valid time range within two hours.');
     const words=c.words||[];
-    if (!Array.isArray(words)||words.length>1000||words.some(w=>(!Number.isFinite(w.start)||!Number.isFinite(w.end)||w.start<0||w.end<w.start||w.end>600)||typeof w.word!=='string'||!w.word.trim()||w.word.length>4000)) throw Error('Check the caption word timings.');
+    if (!Array.isArray(words)||words.length>1000||words.some(w=>(!Number.isFinite(w.start)||!Number.isFinite(w.end)||w.start<0||w.end<w.start||w.end>7200)||typeof w.word!=='string'||!w.word.trim()||w.word.length>4000)) throw Error('Check the caption word timings.');
     return {id:checkId(c.id),start:c.start,end:c.end,text:c.text,words:words.map(({word,start,end})=>({word,start,end}))};
   }).sort((a,b)=>a.start-b.start)};
 }

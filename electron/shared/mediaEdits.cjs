@@ -33,8 +33,7 @@ function validateRecipe(type, value = {}) {
         Object.assign(delivery,{width,height});
       }
       if(fps!=null){
-        if(![24,25,30,50,60].includes(fps))throw Error('Choose a supported export frame rate.');
-        delivery.fps=fps;
+        delivery.fps=require('./editorClock.cjs').parse(fps);
       }
     }
     const frame = f => ({ zoom: number(f?.zoom, 1, 4, 'zoom'), x: unit(f?.x, 'horizontal position'), y: unit(f?.y, 'vertical position') });

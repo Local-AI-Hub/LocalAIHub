@@ -1,15 +1,35 @@
 import React,{useEffect,useRef,useState} from 'react';
 
+// Bound simultaneous media elements even when a long sequence is zoomed out.
+const filmQueue=new Set();
+let activeFilms=0;
+function pumpFilms(){
+  while(activeFilms<3&&filmQueue.size){
+    const job=filmQueue.values().next().value;
+    filmQueue.delete(job);activeFilms++;job();
+  }
+}
 // Decode trimmed video frames one at a time, only for clips visible in the timeline.
 export function Filmstrip({url,image,clip,fps}){
   const box=useRef(null),[frames,setFrames]=useState([]);
   useEffect(()=>{
     setFrames([]);
     if(!url||image)return;
-    let closed=false,video;
+    let closed=false,video,timeout;
     const observer=new IntersectionObserver(entries=>{
-      if(!entries.some(e=>e.isIntersecting))return;
+      if(closed||!entries.some(e=>e.isIntersecting))return;
       observer.disconnect();
+      filmQueue.add(begin);
+      pumpFilms();
+    });
+    function release(){
+      if(!video)return;
+      clearTimeout(timeout);
+      video.onloadeddata=video.onseeked=video.onerror=null;
+      video.removeAttribute('src');video.load();video=null;
+      activeFilms--;pumpFilms();
+    }
+    function begin(){
       video=document.createElement('video');
       video.muted=true;video.preload='metadata';
       const canvas=document.createElement('canvas');canvas.width=96;canvas.height=54;
@@ -21,7 +41,7 @@ export function Filmstrip({url,image,clip,fps}){
           if(samples.length===3){setFrames(samples);release();}else next();
         }catch{release();}
       }
-      function release(){if(video){video.onloadeddata=null;video.onseeked=null;video.removeAttribute('src');video.load();}}
+      timeout=setTimeout(release,15000);video.onerror=release;
       function next(){
         if(closed)return;
         const t=Math.max(0,Math.min(video.duration-.001,(clip.inFrame+(clip.frames-1)*samples.length/2)/fps));
@@ -32,9 +52,9 @@ export function Filmstrip({url,image,clip,fps}){
       video.onseeked=nextSample;
       function nextSample(){if(!closed)sample();}
       video.src=url;
-    });
+    }
     observer.observe(box.current);
-    return ()=>{closed=true;observer.disconnect();if(video){video.onloadeddata=null;video.onseeked=null;video.removeAttribute('src');video.load();}};
+    return ()=>{closed=true;observer.disconnect();filmQueue.delete(begin);release();};
   },[url,image,clip.inFrame,clip.frames,fps]);
   return <span className="filmstrip" ref={box} aria-hidden="true">{image&&url
     ?<span style={{backgroundImage:'url('+JSON.stringify(url)+')'}}/>
@@ -76,7 +96,7 @@ export function Ruler({total,fps,zoom,frame,seek}){
     const obs=new ResizeObserver(([e])=>setWidth(e.contentRect.width));
     obs.observe(ref.current);return ()=>obs.disconnect();
   },[]);
-  const minStep=total*96/Math.max(96,width),step=[1,2,5,10,fps,...[2,5,10,15,30,60,120,300,600].map(s=>s*fps)].find(n=>n>=minStep)||600*fps;
+  const minStep=total*96/Math.max(96,width),step=[1,2,5,10,Math.round(fps),...[2,5,10,15,30,60,120,300,600].map(s=>Math.round(s*fps))].find(n=>n>=minStep)||Math.round(600*fps);
   function scrub(e){const b=e.currentTarget.getBoundingClientRect();seek((e.clientX-b.left)*total/b.width);}
   return <div className="sequence-ruler" ref={ref} role="slider" tabIndex="0" aria-label="Playhead" aria-valuemin="0" aria-valuemax={total-1} aria-valuenow={frame}
     aria-valuetext={elapsedTime(frame,fps)} onKeyDown={e=>{const n={ArrowLeft:frame-1,ArrowRight:frame+1,Home:0,End:total-1}[e.key];if(n!=null){e.preventDefault();seek(n);}}}

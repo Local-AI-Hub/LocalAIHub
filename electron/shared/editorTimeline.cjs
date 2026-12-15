@@ -1,5 +1,7 @@
 const {MEDIA_COMPOSITION_XFADE_TRANSITIONS,MEDIA_COMPOSITION_UNSTABLE_XFADE_TRANSITIONS}=require('./sceneTransitions.cjs');
 const transitions=MEDIA_COMPOSITION_XFADE_TRANSITIONS.filter(v=>!MEDIA_COMPOSITION_UNSTABLE_XFADE_TRANSITIONS.includes(v));
+const sound=require('./editorSound.cjs');
+const clock=require('./editorClock.cjs');
 const fps = 30;
 const tracks = ['visual','narration','music'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -10,15 +12,17 @@ function duration(t){
   const visual=t.tracks[0].clips.reduce((n,c)=>n+c.frames,0);
   if(!t.autoLength)return visual;
   return Math.max(visual,0,...t.tracks.slice(1).flatMap(tr=>positions(tr,t).map(({at,c})=>at+c.frames)),
-    ...(t.captions?.cues||[]).map(c=>Math.ceil(c.end*(t.settings?.fps||30))));
+    ...(t.captions?.cues||[]).map(c=>Math.ceil(c.end*(t.settings?.fps||30)-1e-8)));
 }
 function integer(v,min,max) {
-  if (!Number.isInteger(v)||v<min||v>max) throw Error('Choose a timeline position or length within ten minutes.');
+  if (!Number.isInteger(v)||v<min||v>max) throw Error('Choose a timeline position or length within two hours.');
   return v;
 }
 function settings(value){
-  if(![24,25,30,50,60].includes(value.fps)||![value.width,value.height].every(n=>Number.isInteger(n)&&n>=2&&n<=4096&&n%2===0))throw Error('Use even sequence dimensions up to 4096 pixels and a supported frame rate.');
-  return {width:value.width,height:value.height,fps:value.fps,...(value.fit==='cover'?{fit:'cover'}:{})};
+  const rate=clock.parse(value.fps);
+  if(value.dropFrame&&!clock.canDrop(rate))throw Error('Drop-frame requires 30000/1001 or 60000/1001.');
+  if(![value.width,value.height].every(n=>Number.isInteger(n)&&n>=2&&n<=4096&&n%2===0))throw Error('Use even sequence dimensions up to 4096 pixels and a supported frame rate.');
+  return {width:value.width,height:value.height,fps:rate,...(!Number.isInteger(rate)?{timebase:clock.text(rate)}:{}),...(value.dropFrame?{dropFrame:true}:{}),...(value.fit==='cover'?{fit:'cover'}:{})};
 }
 const layerTrack=kind=>kind==='overlay'||kind==='title';
 const audioTrack=kind=>['narration','music','effects'].includes(kind);
@@ -85,6 +89,8 @@ function resizeClip(c,frames){
   if(!Number.isInteger(frames)||frames<1)return next;
   for(const field of ['fadeIn','fadeOut'])if(c[field])next[field]=Math.min(c[field],frames);
   if(c.gainKeys?.some(k=>k.frame>=frames))next.gainKeys=gainSlice(c.gainKeys,0,frames);
+  if(c.fx&&frames<c.frames)next.fx=require('./videoFx.cjs').slice(c.fx,0,frames);
+  if(c.grade?.secondary?.keys&&frames<c.frames)next.grade=require('./regionTrack.cjs').slice(c.grade,0,frames);
   if(c.transition)next.transition={...c.transition,frames:Math.min(c.transition.frames,frames)};
   if(c.keys?.some(k=>k.frame>=frames)){
     const last=frames-1;
@@ -98,17 +104,27 @@ function validate(t) {
     if (!uuid.test(value)||ids.has(value)) throw Error('Use unique IDs for the sequence, tracks and clips.');
     ids.add(value);return value;
   }
-  if (!Array.isArray(t?.tracks)||t.tracks.length<3||t.tracks.length>32) throw Error('Include visual, narration and music tracks.');
+  if (!Array.isArray(t?.tracks)||t.tracks.length<3||t.tracks.length>64) throw Error('Include visual, narration and music tracks with up to 64 tracks total.');
   const format=t.settings?settings(t.settings):undefined;
-  const limit=600*(format?.fps||fps);
+  const limit=clock.limit(format?.fps||fps);
+  if(t.tracks.reduce((sum,tr)=>sum+(tr.clips?.length||0),0)>4096||JSON.stringify(t).length>8000000)
+    throw Error('Keep the timeline within 4,096 clips and 8 million characters of edit data.');
   const markers=(t.markers||[]).map(m=>{
     if(typeof m.name!=='string'||!m.name.trim()||m.name.length>100)throw Error('Enter a marker name of up to 100 characters.');
     return {id:id(m.id),name:m.name.trim(),frame:integer(m.frame,0,limit-1)};
   });
   if(markers.length>512)throw Error('Use up to 512 markers.');
-  const result={...(markers.length?{markers}:{}),...(t.autoLength===true?{autoLength:true}:{}),...(format?{settings:format}:{}),...(t.captions?{captions:require('./editorCaptions.cjs').validate(t.captions)}:{}),id:id(t.id),tracks:t.tracks.map((track,index)=>{
-    if((index<3?track.kind!==tracks[index]:!['overlay','title','effects','music','narration'].includes(track.kind))||!Array.isArray(track.clips)||track.clips.length>256) throw Error('Choose a supported track with up to 256 clips.');
+  const result={...(t.dialogueEdits?{dialogueEdits:require('./dialogue.cjs').history(t.dialogueEdits)}:{}),...(t.color?{color:require('./videoGrade.cjs').color(t.color)}:{}),...(markers.length?{markers}:{}),...(t.buses!=null?{buses:sound.busMix(t.buses)}:{}),...(t.autoLength===true?{autoLength:true}:{}),...(format?{settings:format}:{}),...(t.captions?{captions:require('./editorCaptions.cjs').validate(t.captions)}:{}),id:id(t.id),tracks:t.tracks.map((track,index)=>{
+    if((index<3?track.kind!==tracks[index]:!['overlay','title','effects','music','narration'].includes(track.kind))||!Array.isArray(track.clips)||track.clips.length>1024) throw Error('Choose a supported track with up to 1,024 clips.');
     const mix={};
+    if(track.bus!=null){
+      if(layerTrack(track.kind)||!sound.buses.includes(track.bus))throw Error('Route audio directly to dialogue, music or effects.');
+      mix.bus=track.bus;
+    }
+    if(track.sound!=null){
+      if(layerTrack(track.kind))throw Error('Choose a track with audio.');
+      mix.sound=sound.sound(track.sound);
+    }
     if(!layerTrack(track.kind)){
       if(track.volume!=null)mix.volume=number(track.volume,0,4,'track volume');
       for(const key of ['mute','solo'])if(track[key])mix[key]=true;
@@ -122,10 +138,42 @@ function validate(t) {
       if(c.filePath && !((visual||layer)?/^(png|jpg|jpeg|gif|webp|avif|bmp|tiff?|mp4|m4v|mkv|webm|avi|mov|wmv|mpe?g)$/:/^(wav|mp3|m4a|aac|ogg|opus|flac|aiff?|wma|mp4|mov|webm|mkv)$/).test(ext)) throw Error('Choose a supported media file for this track.');
       if(!visual&&!title&&!c.filePath) throw Error('Choose an audio source.');
       const clip={id:id(c.id),filePath:c.filePath||null,inFrame:integer(c.inFrame,0,2592000),frames:integer(c.frames,1,limit)};
+      if(c.compound!=null){
+        const {projectId,revision,name}=c.compound;
+        if(!visual||c.gap||c.multicam||!c.filePath||c.freeze||c.speed||c.fx?.ramp||typeof name!=='string'||name.length>200)
+          throw Error('Use a regular-speed picture placement for a compound.');
+        if(!uuid.test(projectId))throw Error('Choose a valid child project.');
+        clip.compound={projectId,revision:integer(revision,1,Number.MAX_SAFE_INTEGER),name};
+      }
+      if(c.multicam!=null){
+        const {angle,other,delta}=c.multicam;
+        const camera=file=>typeof file==='string'&&/^(?:[A-Za-z]:[\\/]|\/(?!\/))[^\x00-\x1f]+\.(?:mp4|mov|mkv|webm|avi|m4v|wmv|mpg|mpeg)$/i.test(file);
+        if(!visual||c.gap||c.speed||c.freeze||c.fx?.ramp||!['A','B'].includes(angle)||!camera(c.filePath)||
+          !camera(other?.filePath)||other.filePath.toLowerCase()===c.filePath.toLowerCase())
+          throw Error('Use two different regular-speed video sources for interview angles.');
+        if(clip.inFrame+integer(delta,-limit,limit)<0)throw Error('This edit starts before the other camera.');
+        clip.multicam={angle,other:{filePath:other.filePath},delta};
+      }
+      if(c.takes!=null){
+        if(!audioTrack(track.kind)||!Array.isArray(c.takes)||c.takes.length>16)throw Error('Keep up to 16 alternate takes per audio clip.');
+        clip.takes=c.takes.map(({filePath})=>{
+          if(typeof filePath!=='string'||!(/^(?:[A-Za-z]:[\\/]|\/(?!\/))[^\x00-\x1f]+\.(?:wav|mp3|m4a|aac|ogg|opus|flac|aiff?|wma|mp4|mov|webm|mkv)$/i.test(filePath)))throw Error('Select a local alternate audio file.');
+          return {filePath};
+        });
+      }
+      if(c.sound!=null){
+        if(layer||c.gap)throw Error('Choose a clip with audio.');
+        clip.sound=sound.sound(c.sound);
+      }
       if(c.speed!=null||c.freeze){
         if(!visual||c.gap)throw Error('Choose a picture clip for speed or freeze.');
         if(c.speed!=null)clip.speed=number(c.speed,.25,4,'playback speed');
         if(c.freeze)clip.freeze=true;
+      }
+      if(c.fx)clip.fx=require('./videoFx.cjs').validate(c.fx,clip,track.kind);
+      if(c.grade){
+        if(c.gap||(!visual&&track.kind!=='overlay'))throw Error('Choose a picture clip to grade.');
+        clip.grade=require('./videoGrade.cjs').grade(c.grade,clip.frames);
       }
       if(c.correction){
         if(!visual&&track.kind!=='overlay')throw Error('Choose a picture for color correction.');
@@ -178,7 +226,7 @@ function validate(t) {
     })};
   })};
   for(const tr of result.tracks.slice(1))for(const {c,at} of positions(tr,result))if(c.syncId)c.at=integer(at,0,limit-1);
-  if((!result.autoLength&&!duration(result))||duration(result)>limit)throw Error('Keep the visual sequence between one frame and ten minutes.');
+  if((!result.autoLength&&!duration(result))||duration(result)>limit)throw Error('Keep the visual sequence between one frame and two hours.');
   return result;
 }
 function atTime(t,position) {

@@ -1,0 +1,112 @@
+const assert=require('node:assert/strict'),fs=require('fs-extra'),path=require('path'),os=require('os');
+const {ffmpegPath}=require('ffmpeg-ffprobe-static'),{fileURLToPath}=require('url');
+const ff=(...args)=>require('child_process').execFileSync(ffmpegPath,['-v','error',...args],{windowsHide:true,maxBuffer:32e6});
+const {createEditorProjectService}=require('../electron/services/editorProjectService');
+const {validateArguments}=require('../electron/agent/contracts.cjs');
+async function test(root){
+  const paths=()=>({projectsRoot:root,tempRoot:root});
+  let svc=createEditorProjectService(paths);
+  const file=n=>path.join(root,n);
+  const a=file('wide.mov'),b=file('close.mov'),rec=file('recorder.wav'),silent=file('silence.wav');
+  const audio=file('all.raw'),bytes=Buffer.alloc(48000*8*2);
+  let seed=43;
+  const rand=()=>((seed=seed*16807%2147483647)/2147483647);
+  for(let i=0,level=0;i<bytes.length/2;i++){
+    if(i%2400===0)level=500+rand()*9000;
+    bytes.writeInt16LE(Math.round(level*Math.sin(i*.06)),i*2);
+  }
+  await fs.writeFile(audio,bytes);
+  const input=['-f','s16le','-ar','48000','-ac','1'];
+  ff(...input,'-ss','0.3','-i',audio,'-t','6',rec);
+  ff('-f','lavfi','-i','anullsrc=r=48000:cl=mono','-t','6',silent);
+  for(const [out,start,level,code] of [[a,0,24,'01:00:00:00'],[b,.8,122,'01:00:00:24']]){
+    ff('-f','lavfi','-i','nullsrc=s=64x36:r=30,format=yuv444p,geq=lum='+level+'+mod(N\\,90):cb=128:cr=128',
+      ...input,'-ss',String(start),'-i',audio,'-t','6','-c:v','prores_ks','-pix_fmt','yuv422p10le','-c:a','pcm_s16le','-timecode',code,out);
+  }
+  let p=await svc.create({type:'sceneEditor'});
+  const call=async(action,fields={},inspect=false)=>{
+    const args={action,projectId:p.id,revision:p.revision,...fields};
+    validateArguments(inspect?'hub_editor_interview':'hub_editor_update',args);
+    const out=await (inspect?svc.interview(args):svc.change(args));
+    if(out.recipe)p=out;
+    return out;
+  };
+  await call('importMedia',{files:[a,b,rec,silent]});
+  const id=file=>p.media.find(m=>m.filePath===file).id;
+  const ids={cameraA:id(a),cameraB:id(b),recorder:id(rec)};
+  const sync=await call('align',{...ids,method:'waveform'},true);
+  console.log(sync);
+  assert.deepEqual([sync.a.offset,sync.b.offset],[-9,15]);assert(sync.a.reliable&&sync.b.reliable);
+  const blank=await call('align',{...ids,method:'waveform',recorder:id(silent)},true);
+  assert.equal(blank.a.offset,null);assert(!blank.b.reliable);
+  const tc=await call('align',{...ids,method:'timecode',codeRecorder:'01:00:00:09'},true);
+  assert.deepEqual([tc.a.offset,tc.b.offset],[-9,15]);
+  const batch=(...operations)=>call('batch',{operations});
+  const insert={kind:'appendInterview',...ids,offsetA:-9,offsetB:15};
+  await assert.rejects(batch({...insert,offsetB:240}),/overlap/);
+  await batch(insert);
+  const tracks=()=>p.recipe.timeline.tracks;
+  assert.equal(tracks()[0].clips[0].frames,156);
+  const switchTo=(frame,angle)=>({kind:'switchAngle',frame,angle});
+  await batch(switchTo(40,'B'),switchTo(97,'A'));
+  assert.deepEqual(tracks()[0].clips.map(c=>c.inFrame),[24,40,121]);
+  assert.equal(tracks()[1].clips.length,1);
+  await call('undo');assert.equal(tracks()[0].clips.length,1);await call('redo');
+  const proxy=await call('buildProxy',{assetId:ids.cameraB},true);
+  assert(await fs.pathExists(fileURLToPath(proxy.url)));
+  await call('save',{name:'Interview test'});
+  svc=createEditorProjectService(paths);p=await svc.open(p.id);
+  assert.equal(tracks()[0].clips[1].multicam.angle,'B');
+  await call('removeProxy',{assetId:ids.cameraB},true);
+  assert(!await fs.pathExists(fileURLToPath(proxy.url)));
+  const replacement=file('moved.mov');
+  await fs.rename(b,replacement);
+  await assert.rejects(call('exportProRes'),/Relink/);
+  const short=file('short.mov');
+  ff('-i',replacement,'-t','0.25','-c','copy',short);
+  await assert.rejects(call('relinkAsset',{assetId:ids.cameraB,filePath:short}),/too short/);
+  await call('relinkAsset',{assetId:ids.cameraB,filePath:replacement});
+  assert.equal(tracks()[0].clips[0].multicam.other.filePath,replacement);
+  await batch(switchTo(140,'B'));
+  assert.equal(tracks()[0].clips[3].filePath,replacement);
+  await call('edit',{recipe:{...p.recipe,timeline:{...p.recipe.timeline,settings:{fps:30,width:64,height:36}}}});
+  const out=await call('exportProRes');
+  const pixels=ff('-i',out.filePath,'-pix_fmt','yuv422p','-f','rawvideo','-');
+  assert.equal(pixels.length,156*64*36*2);
+  for(let i=0;i<156;i++){
+    const expected=(i<40||i>=97&&i<140)?24+(i+24)%90:122+i%90;
+    assert(Math.abs(pixels[i*64*36*2]-expected)<=2,'wrong angle or source frame '+i+' '+pixels[i*64*36*2]+' vs '+expected);
+  }
+  const stems=await call('exportStems');
+  const pcm=ff('-i',stems.files.dialogue,'-f','f32le','-');
+  const ref=ff('-ss','0.5','-i',rec,'-t','5.2','-af','aresample=48000,aformat=channel_layouts=stereo','-f','f32le','-');
+  assert.equal(pcm.length,ref.length);
+  for(let i=0;i<pcm.length;i+=4)assert(Math.abs(pcm.readFloatLE(i)-ref.readFloatLE(i))<.00004,'recorder mismatch at '+i/8);
+  const child=p;
+  p=await svc.create({type:'sceneEditor'});
+  const parentId=p.id;
+  const compound=action=>call(action,{childId:child.id});
+  await compound('appendCompound');
+  await compound('appendCompound');
+  const original=tracks()[0].clips[0].filePath;
+  assert.equal(tracks()[0].clips[1].filePath,original);
+  const parent=p;
+  p=child;
+  await assert.rejects(call('appendCompound',{childId:parentId}),/own project/);
+  await batch(switchTo(0,'B'));
+  p=parent;
+  await compound('refreshCompound');
+  const next=tracks()[0].clips[0].filePath;
+  assert.notEqual(next,original);
+  assert.equal(tracks()[0].clips[1].filePath,next);
+  assert.equal(tracks()[0].clips[1].frames,156);
+  const first=ff('-i',next,'-frames:v','1','-pix_fmt','yuv422p','-f','rawvideo','-');
+  assert(Math.abs(first[0]-122)<=2);
+  await call('undo');
+  assert.equal(tracks()[0].clips[0].filePath,original);
+  assert(await fs.pathExists(original));
+  console.log('Compound reuse, child edit, refresh, cycle rejection and undo passed');
+  console.log('Interview sync, silence, timecode, history, proxy removal, relink, 156 frames and 249600 continuous recorder samples passed');
+}
+(async()=>{const root=await fs.mkdtemp(path.join(os.tmpdir(),'hub-interview-'));
+try{await test(root);}finally{await fs.remove(root);}})().catch(e=>{console.error(e.stack?.slice(0,700),e.stderr?.toString().slice(-600));process.exitCode=1;});

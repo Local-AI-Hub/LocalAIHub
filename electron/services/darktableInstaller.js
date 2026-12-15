@@ -19,7 +19,7 @@ async function install({paths,root,download,logger,progress,run=runCommand,diges
     const {appDir}=resolveManagedToolPaths('darktable','.venv',{managedRoot:root});
     const staging=path.join(root,'downloads','darktable');
     for(const dir of [appDir,staging])await assertNoReparsePointTraversal(root,dir,'Choose a normal folder without links for darktable.');
-    const existing=await camera.discover(paths);
+    const existing=await camera.discover(paths,null,{reconnect:true});
     if(existing)return existing;
     if(await camera.binaries(appDir))return camera.discover(paths,appDir);
     await fs.ensureDir(staging);

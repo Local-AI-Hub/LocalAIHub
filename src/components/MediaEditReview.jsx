@@ -17,7 +17,7 @@ import PhotoLayout,{cropFromCorners} from './PhotoLayout';
 import {DeliveryControls,FinishControls,FinishedSource} from './EditorDelivery';
 import SceneTimeline from './SceneTimeline';
 
-export default function MediaEditReview({ review, recipe, setRecipe, onGesture, project, onImportPhoto, cutout, repair, previewSelection, openChild, makeLinked, maskForSelection, analyze, precision, prepareRange, prepareProxy, prepareFrame }) {
+export default function MediaEditReview({ review, recipe, setRecipe, onGesture, project, onImportPhoto, cutout, repair, previewSelection, openChild, makeLinked, maskForSelection, analyze, precision, grading, interview, repairCopy, prepareRange, prepareProxy, prepareFrame }) {
   const { editorType } = review.reviewContext;
   const photo = editorType === 'photoEditor';
   const video = review.artifact.kind === 'video';
@@ -237,7 +237,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
   const draft=gesture&&drawing?{shape:tool.toLowerCase(),points:tool==='Brush'?gesture:[gesture[0],gesture.at(-1)],color,width}:null;
   const strokes=photo&&draft?[...recipe.strokes,draft]:recipe.strokes;
   const layoutProps={recipe,setRecipe,w,h,ratio,setRatio,snap,setSnap,align,report:setError};
-  if(!photo && recipe.timeline)return <SceneTimeline precision={precision} prepareRange={prepareRange} recipe={recipe} setRecipe={setRecipe} project={project} prepareProxy={prepareProxy} prepareFrame={prepareFrame}/>;
+  if(!photo && recipe.timeline)return <SceneTimeline interview={interview} repairCopy={repairCopy} grading={grading} precision={precision} prepareRange={prepareRange} recipe={recipe} setRecipe={setRecipe} project={project} prepareProxy={prepareProxy} prepareFrame={prepareFrame}/>;
   function dropImages(event,layersOnly=false){
     const asset=project?.media?.find(a=>a.id===event.dataTransfer.getData(assetDrag));
     if(!photo||(!asset&&!event.dataTransfer.files.length))return;

@@ -19,7 +19,11 @@ async function binaries(dir){
   }
   return null;
 }
-async function discover(paths,selected){
+async function disconnect(paths){
+  const tools=await discover(paths);
+  await fs.outputJson(config(paths),{bin:tools?.bin,disconnected:true});
+}
+async function discover(paths,selected,{reconnect=false}={}){
   if(selected){
     const tools=await binaries(selected);
     if(!tools)throw Error(missing);
@@ -27,9 +31,10 @@ async function discover(paths,selected){
     return tools;
   }
   const saved=await fs.readJson(config(paths)).catch(()=>null);
+  if(saved?.disconnected&&!reconnect)return null;
   for(const folder of [saved?.bin,paths.toolsRoot&&path.join(paths.toolsRoot,"darktable","app"),process.env.LOCALAPPDATA&&path.join(process.env.LOCALAPPDATA,"Programs","darktable"),...[process.env.ProgramW6432,process.env.ProgramFiles].filter(Boolean).map(d=>path.join(d,'darktable'))]){
     const found=await binaries(folder);
-    if(found)return found;
+    if(found)return saved?.disconnected?discover(paths,found.bin):found;
   }
   return null;
 }
@@ -127,4 +132,4 @@ async function develop(paths,plan,args,signal,progress,deps={}){
     return version;
   }catch(e){await fs.remove(dir);throw e;}
 }
-module.exports={binaries,extensions,discover,launch,plan,develop,missing};
+module.exports={disconnect,binaries,extensions,discover,launch,plan,develop,missing};
