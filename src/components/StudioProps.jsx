@@ -1,0 +1,101 @@
+import {CharacterCreator,RigControls,RigReport} from './CharacterCreator';
+import React,{useEffect,useState} from 'react';
+
+async function call(project,options){
+  const result=await window.localAIHub.editorProjects.performance({action:'generation',projectId:project.id,revision:project.revision,options});
+  if(!result?.ok)throw Error(result?.message||'Could not access Studio generation.');
+  return result.data;
+}
+export function StudioProps({project,run,setError,object}){
+  const [job,show]=useState({}),[info,report]=useState(null),[waiting,wait]=useState(false);
+  const [filePath,select]=useState(''),[settings,set]=useState({mode:'lowVram',resolution:96,ratio:1,weld:.0001,normalize:true,largest:false,smooth:true,material:'vertex',color:'#b1bfcc',roughness:.65,metalness:0});
+  const change=(k,v)=>set(old=>({...old,[k]:v}));
+  const active=['running','publishing','canceling'].includes(job.status);
+  const model=/\.gl(tf|b)$/i.test(filePath);
+  useEffect(()=>{
+    if(job.status&&!active)return;
+    let live=true;
+    const timer=setTimeout(()=>call(project,{action:'status'}).then(j=>{if(live)show(j);}).catch(e=>setError(e.message)),active?900:5);
+    return ()=>{live=false;clearTimeout(timer);};
+  },[job,project.id]);
+  useEffect(()=>{
+    if(job.action==='prepare' && job.status==='completed'){
+      report(current=>current && {...current,modelReady:true});
+    }
+  },[job.action,job.status]);
+  function input(file){
+    select(file);
+    change('material',/\.gl(tf|b)$/i.test(file)?'preserve':'vertex');
+  }
+  async function pick(model){
+    try{
+      const r=await window.localAIHub.editorProjects.performance({action:'generationInput',model});
+      if(!r?.ok)throw Error(r?.message);
+      if(r.data.filePath)input(r.data.filePath);
+    }catch(e){setError(e.message);}
+  }
+  async function request(action,args={}){
+    setError('');wait(true);
+    try{
+      const data=await call(project,{action,...args});
+      if(action==='discover'){
+        report(data);
+        const first=data.environments.find(e=>e.id===settings.environment)||data.environments.find(e=>e.cuda)||data.environments[0];
+        if(first){change('environment',first.id);if(!first.cuda)change('mode','cpu');}
+      }else if(action==='import')await run('open',{},data.objects.at(-1).id);
+      else show(data);
+      return data;
+    }catch(e){setError(e.message);}
+    finally{wait(false);}
+  }
+  const slider=(label,k,min=0)=><label>{label} {settings[k]}<input type="range" value={settings[k]} min={min} max="1" step=".05" onChange={e=>change(k,+e.target.value)}/></label>;
+  return <details className="studio-props">
+    <summary>Characters, image to 3D and mesh cleanup</summary>
+    <fieldset disabled={waiting||active}>
+      <button onClick={()=>request('discover')}>{waiting?'Checking…':'Check local setup'}</button>
+      {info&&<>
+        <p>Blender {info.blenderReady?'ready':'missing'} · TripoSR weights {info.modelReady?'verified':'missing'}</p>
+        {!info.modelReady&&<button onClick={()=>request('prepare')}>Download checkpoint (1.68 GB)</button>}
+        {!info.environments.length?<p>Install or repair TripoSR in the Store. Mesh cleanup only needs Blender.</p>:
+          <label>Python environment<select value={settings.environment||''} onChange={e=>change('environment',e.target.value)}>
+            {info.environments.map(e=><option key={e.id} value={e.id}>{e.id} · {e.gpu||'CPU'}</option>)}
+          </select></label>}
+      </>}
+      <CharacterCreator invoke={args=>call(project,args)} {...{info,request,setError}}/>
+      <button onClick={()=>pick(false)}>Choose subject image</button>
+      <button onClick={()=>pick(true)}>Choose static GLB / glTF</button>
+      {object?.source&&<button onClick={()=>input(object.source)}>Use selected source</button>}
+      {filePath&&<>
+        <p title={filePath}>{filePath.split(/[\\/]/).at(-1)}</p>
+        {!model&&<>
+          <p>Use one centered object with a transparent background. Photo cutouts work best.</p>
+          <select aria-label="Generation mode" value={settings.mode} onChange={e=>change('mode',e.target.value)}>
+            <option value="lowVram">Low VRAM · CUDA</option><option value="cpu">CPU</option>
+          </select>
+          <label>Surface resolution<select value={settings.resolution} onChange={e=>change('resolution',+e.target.value)}>
+            {[64,96,128,192,256].map(n=><option key={n}>{n}</option>)}
+          </select></label>
+        </>}
+        <RigControls key={filePath} {...{filePath,model,settings,request,job}}/>
+        {slider('Keep faces','ratio',.05)}
+        <label>Weld distance<input type="number" min="0" max=".05" step=".0001" value={settings.weld} onChange={e=>change('weld',+e.target.value)}/></label>
+        {Object.entries({largest:'Keep only largest part',smooth:'Smooth shading',normalize:'Center, ground and fit to 1 m'}).map(([k,label])=><label key={k}><input type="checkbox" checked={settings[k]} onChange={e=>change(k,e.target.checked)}/>{label}</label>)}
+        <select aria-label="Prop material" value={settings.material} onChange={e=>change('material',e.target.value)}>
+          <option value="preserve">Original material</option><option value="vertex">Vertex colors</option><option value="solid">Solid finish</option>
+        </select>
+        {settings.material==='solid'&&<input type="color" aria-label="Prop color" value={settings.color} onChange={e=>change('color',e.target.value)}/>}
+        {settings.material!=='preserve'&&<>{slider('Metalness','metalness')}{slider('Roughness','roughness')}</>}
+        <button disabled={!model&&(!info?.environments.length||!settings.environment)} onClick={()=>request(model?'cleanup':'generate',{filePath,...settings})}>{model?'Clean a copy':'Generate prop'}</button>
+      </>}
+    </fieldset>
+    {job.message&&<p role="status">{job.message}{job.status==='running'&&job.downloadedBytes?' · '+Math.floor(job.downloadedBytes/1000000)+' MB':''}</p>}
+    {job.status==='running'&&<button onClick={()=>request('cancel',{jobId:job.id})}>Cancel</button>}
+    {job.benchmark&&<p>{job.benchmark.device} · {job.benchmark.seconds}s inference · {job.benchmark.peakWorkingSetMB} MB peak process memory · {job.benchmark.peakReservedMB} MB CUDA reserved</p>}
+    {job.unriggedPath&&<button disabled={active||waiting} onClick={()=>input(job.unriggedPath)}>Use unrigged copy for guided fitting</button>}
+    {job.rig&&<RigReport rig={job.rig}/>}
+    {job.status==='completed'&&job.filePath&&<>
+      {job.mesh&&<p>{job.mesh.before} → {job.mesh.faces} faces</p>}
+      <button disabled={waiting} onClick={()=>request('import',{jobId:job.id,acceptWarnings:!!job.rig&&!job.rig.passed})}>{job.rig?(job.rig.passed?'Add character to scene':'Accept warnings and add character'):'Add prop to this scene'}</button>
+    </>}
+  </details>;
+}

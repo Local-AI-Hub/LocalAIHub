@@ -364,7 +364,7 @@ export default function App() {
   const currentResources = liveResources || appState.resources;
   const pipelineRunStatus = ['running', 'paused'].includes(activePipelineRun?.status) ? (activePipelineRun.status === 'paused' ? 'Paused' : 'Running') : '';
   const modelManagerCount = Number(appState.downloadedModelCount || 0);
-  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity),
+  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity,editorBins.blender),
     [tools,appState.manifests,editorBins]);
   const libraryItems = useMemo(
     () => [
@@ -1599,11 +1599,11 @@ export default function App() {
     return succeeded;
   }
 
-  const editorChanging=['darktable','audacity'].some(id=>busyMap['install:'+id]||busyMap['uninstall:'+id]);
+  const editorChanging=darktableCatalog.editorIds.some(id=>busyMap['install:'+id]||busyMap['uninstall:'+id]);
   useEffect(()=>{
     if(editorChanging)return;
     let live=true;
-    const refresh=()=>['darktable','audacity'].forEach(id=>{
+    const refresh=()=>darktableCatalog.editorIds.forEach(id=>{
       editorApi(id)({action:'status'}).then(r=>{
         if(live&&r.ok)setEditorBins(old=>({...old,[id]:r.data.bin||''}));
       }).catch(()=>{});
@@ -1614,16 +1614,18 @@ export default function App() {
   },[activeTab,editorChanging]);
 
   function editorApi(id){
-    return window.localAIHub.editorProjects[id==='darktable'?'camera':'audacity'];
+    return window.localAIHub.editorProjects[id==='darktable'?'camera':id];
   }
   async function editorToolAction(id,action){
-    const name=id==='darktable'?'darktable':'Audacity';
+    const name=darktableCatalog.editorName(id);
     if(action==='disconnect'&&!window.confirm('Remove '+name+' from Library and disconnect the editor? The application and your files will stay on disk.'))return;
     const key=(action==='disconnect'?'uninstall':action)+':'+id;
     markBusy(key,true);
     try{
       const result=await editorApi(id)({action});
       if(!result.ok)throw Error(result.message||'Could not access '+name+'.');
+      if(result.data.canceled)return;
+      if(action==='check')return result.data;
       setEditorBins(old=>({...old,[id]:result.data.bin||''}));
       if(action==='disconnect'){
         setSettingsToolId(null);
@@ -1638,7 +1640,8 @@ export default function App() {
     const subject = manifest?.name || 'This tool';
     const capabilityId = String(capability || 'webui').trim().toLowerCase();
     const installRoot = effectiveStoreInstallRoot;
-    if (!installRoot && !(darktableCatalog.isEditorTool(toolId)&&capabilityId==='link')) {
+    const detectingBlender=toolId==='blender'&&capabilityId==='detect';
+    if (!installRoot && !detectingBlender && !(darktableCatalog.isEditorTool(toolId)&&capabilityId==='link')) {
       pushToast('Choose an install folder before starting this install.', 'error');
       return;
     }
@@ -1649,12 +1652,13 @@ export default function App() {
     markBusy(busyKey, capabilityId);
     try {
       if(darktableCatalog.isEditorTool(toolId)){
-        const action=capabilityId==='link'?'link':'install';
+        const action=detectingBlender?'detect':capabilityId==='link'?'link':'install';
         const result=await editorApi(toolId)({action,installRoot});
         if(!result.ok)throw Error(result.message||'Could not connect this editor.');
+        if(result.data.canceled)return;
         setEditorBins(old=>({...old,[toolId]:result.data.bin||''}));
         clearProgress(toolId);
-        if(result.data.bin)pushToast((toolId==='darktable'?'darktable':'Audacity')+' is ready in Library.','success');
+        if(result.data.bin)pushToast(darktableCatalog.editorName(toolId)+' is ready in Library.','success');
         return;
       }
       const preflightResult = await window.localAIHub.getToolInstallPreflight({
@@ -2313,6 +2317,7 @@ export default function App() {
                         launchProgress={launchProgressMap[tool.id]}
                         migrationBusy={busyMap['settings:migrate-legacy']}
                         migrationEligible={migratableToolIds.has(tool.id)}
+                        onEditorAction={editorToolAction}
                         onLaunch={darktableCatalog.isEditorTool(tool.id)?()=>editorToolAction(tool.id,'launch'):launchLibraryTool}
                         onOpenKoboldSetup={() =>
                           openKoboldSetup({
@@ -2412,7 +2417,7 @@ export default function App() {
                     aria-label="Next install location"
                     className="store-input mt-4"
                     onChange={(event) => setStoreInstallRootDraft(event.target.value)}
-                    placeholder={savedPreferredInstallRoot || 'D:\\LocalAIHub'}
+                    placeholder={savedPreferredInstallRoot || 'Choose an installation folder'}
                     type="text"
                     value={storeInstallRootDraft}
                   />
@@ -2458,8 +2463,12 @@ export default function App() {
                         progress={progressMap[manifest.id]}
                         compatibility={evaluateCompatibility(manifest,appState.hardware)}
                         onInstall={onStoreInstall}
-                        extraActions={<button className="ghost-button compact-card-button" type="button"
-                          disabled={!!busyMap['install:'+manifest.id]} onClick={()=>onStoreInstall(manifest.id,'link')}>Link existing install</button>}/>
+                        extraActions={<>
+                          {manifest.id==='blender' && <button className="ghost-button compact-card-button" type="button"
+                            disabled={!!busyMap['install:blender']} onClick={()=>onStoreInstall('blender','detect')}>Find Blender</button>}
+                          <button className="ghost-button compact-card-button" type="button"
+                            disabled={!!busyMap['install:'+manifest.id]} onClick={()=>onStoreInstall(manifest.id,'link')}>Link existing install</button>
+                        </>}/>
                     ):(
                       <StoreCard
                         key={manifest.id}

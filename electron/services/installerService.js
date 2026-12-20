@@ -893,7 +893,7 @@ async function resolveCudaToolkitDetails() {
     }
   }
 
-  const commonCudaRoot = path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA GPU Computing Toolkit', 'CUDA');
+  const commonCudaRoot = path.join(process.env.ProgramFiles || process.env.ProgramW6432 || path.join(path.parse(process.env.SystemRoot || process.execPath).root, 'Program Files'), 'NVIDIA GPU Computing Toolkit', 'CUDA');
   if (await fs.pathExists(commonCudaRoot)) {
     const versionEntries = await fs.readdir(commonCudaRoot).catch(() => []);
     const versionRoots = versionEntries
@@ -1810,7 +1810,13 @@ async function installPythonDependencies(toolState, manifest, onProgress, logger
         : toolState.appDir;
     } else {
       installTarget = assertSafePipInstallTarget(resolveInstructionText(instruction.value, templateContext));
-      args = [...args, installTarget];
+      if(manifest.id==='triposr' && /^torch[=>]/.test(installTarget)){
+        const build=selectManagedCudaPyTorchBuild(await detectHardwareSnapshot().catch(()=>null));
+        const channel=build?.indexUrl||'https://download.pytorch.org/whl/cpu';
+        const version=build?buildManagedCudaPyTorchPackageSpec(build,'torch'):'torch==2.6.0+cpu';
+        args.push(version,'--index-url',channel);
+        message='Installing TripoSR PyTorch for '+(build?.label||'CPU')+'.';
+      }else args.push(installTarget);
     }
 
     if (instruction.requiresCudaToolkit) {
@@ -2500,7 +2506,7 @@ async function verifyFaceFusionManagedRuntimeReadiness(toolState, manifest, logg
 function buildTripoSrDependencyVerificationScript() {
   return [
     'import importlib, json, sys',
-    'checks = [["gradio", "Gradio"], ["rembg", "Rembg"], ["onnxruntime", "ONNX Runtime"], ["torch", "PyTorch"], ["torchmcubes", "torchmcubes"], ["transformers", "Transformers"], ["PIL", "Pillow"], ["xatlas", "xatlas"], ["moderngl", "ModernGL"], ["fastapi", "FastAPI"], ["starlette", "Starlette"], ["uvicorn", "Uvicorn"], ["pydantic", "Pydantic"]]',
+    'checks = [["gradio", "Gradio"], ["rembg", "Rembg"], ["onnxruntime", "ONNX Runtime"], ["torch", "PyTorch"], ["torchmcubes", "torchmcubes"], ["skimage.measure", "surface extraction"], ["trimesh", "mesh export"], ["transformers", "Transformers"], ["PIL", "Pillow"], ["xatlas", "xatlas"], ["moderngl", "ModernGL"], ["fastapi", "FastAPI"], ["starlette", "Starlette"], ["uvicorn", "Uvicorn"], ["pydantic", "Pydantic"]]',
     'expected_versions = {"fastapi": "0.104.1", "starlette": "0.27.0", "uvicorn": "0.24.0.post1", "pydantic": "2.5.3"}',
     'missing = []',
     'mismatched = []',
@@ -2526,18 +2532,18 @@ function buildTripoSrDependencyFailureMessage(probe = null) {
   const missing = Array.isArray(probe?.missing) ? probe.missing.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
   const mismatched = Array.isArray(probe?.mismatched) ? probe.mismatched.map((entry) => String(entry || '').trim()).filter(Boolean) : [];
   if (missing.some((entry) => entry.toLowerCase() === 'onnxruntime')) {
-    return 'TripoSR / Trellis finished installing, but ONNX Runtime is still missing from its Python environment. Run Repair again while online, or reinstall TripoSR / Trellis.';
+    return 'TripoSR finished installing, but ONNX Runtime is still missing from its Python environment. Run Repair again while online, or reinstall TripoSR.';
   }
 
   if (mismatched.length) {
-    return 'TripoSR / Trellis finished installing, but its Gradio web server dependency versions are not compatible: ' + mismatched.join(', ') + '. Run Repair again while online, or reinstall TripoSR / Trellis.';
+    return 'TripoSR finished installing, but its Gradio web server dependency versions are not compatible: ' + mismatched.join(', ') + '. Run Repair again while online, or reinstall TripoSR.';
   }
 
   if (missing.length) {
-    return 'TripoSR / Trellis finished installing, but its Python environment is still missing: ' + missing.join(', ') + '. Run Repair again while online, or reinstall TripoSR / Trellis.';
+    return 'TripoSR finished installing, but its Python environment is still missing: ' + missing.join(', ') + '. Run Repair again while online, or reinstall TripoSR.';
   }
 
-  return 'TripoSR / Trellis finished installing, but Local AI Hub could not verify its Python dependencies. Run Repair again while online, or reinstall TripoSR / Trellis.';
+  return 'TripoSR finished installing, but Local AI Hub could not verify its Python dependencies. Run Repair again while online, or reinstall TripoSR.';
 }
 
 async function verifyTripoSrManagedRuntimeReadiness(toolState, manifest, logger) {
@@ -2547,17 +2553,22 @@ async function verifyTripoSrManagedRuntimeReadiness(toolState, manifest, logger)
 
   const pythonPath = path.join(toolState.venvDir, 'Scripts', 'python.exe');
   if (!(await fs.pathExists(pythonPath))) {
-    throw new Error('TripoSR / Trellis finished installing, but its Python environment is missing.');
+    throw new Error('TripoSR finished installing, but its Python environment is missing.');
   }
 
+  // The managed web app imports torchmcubes even when running on CPU.
+  // Provide the same two-tensor interface without requiring Git, NVCC or MSVC.
+  const surfacePath=path.join(toolState.appDir,'torchmcubes.py');
+  const helper=app.isPackaged?path.join(process.resourcesPath,'helpers','tripo_surface.py'):path.join(__dirname,'..','helpers','tripo_surface.py');
+  if(!await fs.pathExists(surfacePath))await fs.copyFile(helper,surfacePath,fs.constants.COPYFILE_EXCL);
   const result = await runCommand(pythonPath, ['-c', buildTripoSrDependencyVerificationScript()], {
     allowFailure: true,
     cwd: toolState.appDir,
     env: buildManagedProcessEnv(toolState, {}, { requireVirtualEnv: true }),
   });
   const probe = parseRvcDependencyProbe(result.stdout);
-  if (Number(result.code || 0) === 0 && probe?.ready !== false) {
-    await logger.info('TripoSR / Trellis Python dependencies verified.', {
+  if (Number(result.code || 0) === 0 && probe?.ready === true) {
+    await logger.info('TripoSR Python dependencies verified.', {
       versions: probe?.versions || {},
     });
     return;
@@ -6197,6 +6208,10 @@ async function installDarktable(installRoot,progress) {
 }
 
 module.exports = {
+  async installBlender(installRoot,progress){
+    return require('./blenderService').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
+      download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'blender',toolName:'Blender'})});
+  },
   async installAudacity(installRoot,progress){
     return require('./audacity').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
       download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'audacity',toolName:'Audacity'})});

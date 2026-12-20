@@ -776,7 +776,22 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     if(p.revision!==args.revision)throw Error('Reload the current revision to preview the selection.');
     return require('./photoRepairService').selectionPreview(p.working,recipeOf(p.working),paths().tempRoot);
   }
-  const api={ interview,glyphs:require("./photoGlyphs").glyphs,proofCmyk:args=>photoTask({...args,action:'proofCmyk'},true), exportVideo,exportDocument,handoffStatus,compositeView,captureFilterMask,exportOra,installCutout:()=>require('./photoCutoutService').install(paths()),analyze,presets:args=>serialize(()=>require('./editorFinishing').presets(paths().projectsRoot,args)),grading,audition,photoThumbnail,sampleColor,proxy,clipInfo:args=>require('./editorClipInfo').clipInfo(args,paths), create:args=>serialize(()=>create(args)), open:async id=>view(await read(id)),
+  async function sharedPhoto(args){
+    const doc=await linked(args.projectId);
+    if(doc.type!=='photoEditor'||(args.revision!=null&&doc.revision!==args.revision))throw Error('Choose the current photo project.');
+    const root=paths().projectsRoot,dir=path.join(root,'shared-layers');
+    const filePath=path.join(dir,doc.id+'.png');
+    await assertNoReparsePointTraversal(root,filePath);
+    await fs.ensureDir(dir);
+    const tmp=await fs.mkdtemp(path.join(dir,'.photo-'));
+    try{
+      const recipe={...doc.recipe,delivery:undefined};
+      const {destinationPath}=await renderMediaEdit('photoEditor',doc.asset,recipe,tmp);
+      await fs.rename(destinationPath,filePath);
+      return {filePath,name:doc.name,revision:doc.revision};
+    }finally{await fs.remove(tmp);}
+  }
+  const api={ sharedPhoto:args=>serialize(()=>sharedPhoto(args)), interview,glyphs:require("./photoGlyphs").glyphs,proofCmyk:args=>photoTask({...args,action:'proofCmyk'},true), exportVideo,exportDocument,handoffStatus,compositeView,captureFilterMask,exportOra,installCutout:()=>require('./photoCutoutService').install(paths()),analyze,presets:args=>serialize(()=>require('./editorFinishing').presets(paths().projectsRoot,args)),grading,audition,photoThumbnail,sampleColor,proxy,clipInfo:args=>require('./editorClipInfo').clipInfo(args,paths), create:args=>serialize(()=>create(args)), open:async id=>view(await read(id)),
     inpaintStatus,repairSelection,change:args=>args.action==='dialogue'||(args.action==='footage'&&args.footage?.mode!=='insert')?change(args):Object.hasOwn(videoHandoff.formats,args.action)?exportVideo(args):['developRaw','useCameraVersion','proofCmyk'].includes(args.action)?photoTask(args):Object.hasOwn(handoff.formats,args.action)?exportDocument(args):args.action==='exportOra'?exportOra(args):args.action==='repair'?repair(args):serialize(()=>args.action==='makeLinked'?makeLinked(args):change(args)), list, preview:args=>render(args,true), export:args=>render(args,false) };
   return Object.fromEntries(Object.entries(api).map(([key,fn])=>[key,(...args)=>composite.withProjects(linked,()=>fn(...args))]));
 }

@@ -48,4 +48,33 @@ async function changeToolState(tool, action) {
     return { toolId: tool.id, status: result.status, ready, action, message: ready ? 'Tool is ready.' : 'Launch returned; readiness is not confirmed. Inspect tool status and diagnostics before using it.' };
   });
 }
-module.exports = { discover, diagnostics, changeToolState };
+async function maintainTool({toolId, action, capability, confirmUninstall}, job, changed) {
+  return require('./pipelineExecutionService').withIdlePipelineForToolAction(async () => {
+    const tools = await require('./toolStateService').buildMergedToolStateList({resolveStatuses:true, includeSnapshots:false});
+    const tool = tools.find(t=>t.id===toolId);
+    if (tool && tool.status !== 'stopped') throw Error('Stop the tool before maintenance.');
+    if (tool && tool.source !== 'managed') throw Error('Only Hub-managed tools support agent maintenance.');
+    const installer = require('./installerService');
+    const options = {capability, onProgress(p) {
+      if (Number.isFinite(p.percent)) job.percent = p.percent;
+      if (typeof p.stage === 'string') job.stage = p.stage.slice(0,100);
+    }};
+    let result;
+    if (require('../shared/darktableCatalog.cjs').isEditorTool(toolId)) {
+      if (action !== 'install' || capability) throw Error('Editor integrations support installation only. Manage linked editors in Library.');
+      result = await require('./agentEditorTools').installEditor(toolId, options.onProgress);
+    } else if (action === 'install') {
+      if (tool && !capability) throw Error('This tool is already installed. Use repair instead.');
+      result = await installer.installTool(toolId, options);
+    } else if (!tool) throw Error('Choose an installed tool.');
+    else if (action === 'repair') result = await installer.repairToolInstallation(tool, options);
+    else if (action === 'uninstall' && confirmUninstall === toolId)
+      result = await installer.uninstallTool(tool, options);
+    else throw Error('Choose a valid maintenance action and confirm any removal.');
+    const response = {toolId, action, message: result?.installActionMessage || result?.lastRepairMessage || result?.uninstallMessage || 'Operation completed.'};
+    try { await changed?.(toolId, action); }
+    catch { response.refreshRequired = true; }
+    return response;
+  });
+}
+module.exports = { discover, diagnostics, changeToolState, maintainTool };

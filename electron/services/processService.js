@@ -2711,10 +2711,7 @@ async function confirmLaunchAfterExit(toolState, runtimeState = null) {
   if (toolUsesLocalUrl(toolState)) {
     const confirmationTimeoutMs = runtimeState?.launchConfirmed
       ? SUCCESS_CONFIRM_TIMEOUT_MS
-      : Math.min(
-          Math.max(SUCCESS_CONFIRM_TIMEOUT_MS, getStartupTimeoutMs(toolState, SUCCESS_CONFIRM_TIMEOUT_MS)),
-          60000,
-        );
+      : Math.max(SUCCESS_CONFIRM_TIMEOUT_MS, getStartupTimeoutMs(toolState, SUCCESS_CONFIRM_TIMEOUT_MS));
 
     return {
       running: await waitForToolReady(

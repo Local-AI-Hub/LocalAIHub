@@ -448,7 +448,33 @@ function buildDiscoveryDefaults(tool) {
   };
 }
 
-function normalizeToolDefinition(tool) {
+// Apply only to the legacy signed TripoSR recipe, after catalog verification.
+function resolveTripoProfile(tool) {
+  const recipe = tool.installInstructions;
+  const compiler = 'git+https://github.com/tatsy/torchmcubes.git';
+  if (tool.id !== 'triposr' ||
+      tool.downloadUrl !== 'https://github.com/VAST-AI-Research/TripoSR/archive/refs/heads/main.zip' ||
+      !recipe?.pipInstalls?.some(step => step.value === compiler)) return tool;
+
+  return {
+    ...tool,
+    name: 'TripoSR',
+    description: 'Generate 3D props from a single image. Includes a Gradio interface and supports CPU or low-VRAM generation in 3D Studio.',
+    discovery: { ...tool.discovery, folderNames: ['TripoSR', 'triposr'] },
+    installInstructions: {
+      ...recipe,
+      packagingBootstrapPackages: ['pip', 'setuptools', 'wheel'],
+      compatibility: { ...recipe.compatibility, minimumVramMb: 0, minimumRamMb: 12288 },
+      pipInstalls: recipe.pipInstalls.flatMap(step => step.value === compiler ? [
+        { kind: 'package', value: 'numpy==1.26.4', message: 'Aligning TripoSR numerical libraries.' },
+        { kind: 'package', value: 'scikit-image==0.22.0', message: 'Installing TripoSR surface extraction.' },
+      ] : [{ ...step, message: step.message?.replace('TripoSR / Trellis', 'TripoSR') }]),
+    },
+  };
+}
+
+function normalizeToolDefinition(rawTool) {
+  const tool = resolveTripoProfile(rawTool);
   const toolId = sanitizeManifestId(tool.id);
   const installInstructions = tool.installInstructions || {};
   const defaultExternalCandidates = DEFAULT_EXTERNAL_CANDIDATES[toolId] || {};

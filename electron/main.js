@@ -449,10 +449,19 @@ async function shutdownOwnedResources() {
   appUpdateService.dispose();
 }
 
+const blenderJobs = require('./services/blenderRender').create({
+  paths:getAppPaths,
+  worker:path.join(app.isPackaged ? process.resourcesPath : __dirname,'helpers','blender_scene.py'),
+  ffmpeg:()=>require('./services/mediaCompositionService').resolveFfmpegPath(),
+});
+
+require('./services/studioActions').setJobs(blenderJobs);
+
 async function requestAppQuit() {
   if (!shutdownPromise) {
     shutdownPromise = (async () => {
       isQuitting = true;
+      await blenderJobs.shutdown();
       await agentAccess.stopAgentAccess();
       await shutdownOwnedResources();
       shutdownComplete = true;
@@ -2643,6 +2652,71 @@ function registerIpcHandlers() {
     return {folderPath:result.filePaths[0]};
   },'Could not choose a package folder.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:proofCmyk',(_,args)=>withPlainEnglishErrors(()=>editorProjects.proofCmyk(args),'Could not preview this printer profile.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:blender',(event,args)=>withPlainEnglishErrors(async()=>{
+    const service=require('./services/blenderService'),paths=getAppPaths();
+    if(blenderJobs.busy() && ['disconnect','link','detect','install','inspect','render'].includes(args.action))
+      throw Error('Finish or cancel the current Blender job first.');
+    if(args.action==='job')return blenderJobs.status();
+    if(args.action==='cancel'){
+      blenderJobs.cancel(args.id);
+      return blenderJobs.status();
+    }
+    if(args.action==='reveal'){
+      const {folder}=blenderJobs.status();
+      if(!folder||await shell.openPath(folder))throw Error('Could not open the render folder.');
+      return blenderJobs.status();
+    }
+    if(args.action==='inspect'||args.action==='render'){
+      if(isQuitting)throw Error('The application is closing.');
+      const blender=await service.discover(paths);
+      if(!blender)throw Error('Link Blender before opening a scene.');
+      const parent=BrowserWindow.fromWebContents(event.sender);
+      if(args.action==='inspect'){
+        const pick=await dialog.showOpenDialog(parent,{title:'Inspect a trusted Blender file',
+          properties:['openFile'],filters:[{name:'Blender scene',extensions:['blend']}]});
+        if(pick.canceled)return blenderJobs.status();
+        return blenderJobs.start(blender,{source:pick.filePaths[0]});
+      }
+      let destination;
+      if(args.chooseFolder){
+        const pick=await dialog.showOpenDialog(parent,{title:'Choose a destination for a new render folder',properties:['openDirectory','createDirectory']});
+        if(pick.canceled)return blenderJobs.status();
+        destination=pick.filePaths[0];
+      }
+      const {selectionId,scene,camera,start,end,draft,format}=args;
+      return blenderJobs.start(blender,{selectionId,scene,camera,start,end,draft,format,destination});
+    }
+    if(args.action==='detect'){
+      const found=await service.discover(paths,process.env,true);
+      if(!found)throw Error('No Blender installation found. Link the folder containing blender.exe or install Blender.');
+      await service.link(paths,found.bin);
+      return {bin:found.bin};
+    }
+    if(args.action==='disconnect'){
+      await service.disconnect(paths);
+      return {bin:null};
+    }
+    if(args.action==='install'){
+      const installed=await require('./services/installerService').installBlender(args.installRoot,sendInstallProgress);
+      return {bin:installed.bin};
+    }
+    if(args.action==='link'){
+      const selection=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
+        title:'Choose a trusted folder containing blender.exe',properties:['openDirectory']});
+      if(selection.canceled)return {canceled:true};
+      const linked=await service.link(paths,selection.filePaths[0]);
+      return {bin:linked.bin};
+    }
+    const app=await service.discover(paths);
+    if(args.action==='status')return {bin:app?.bin};
+    if(!app)throw Error('Blender is unavailable. Link the installation again in Store.');
+    if(args.action==='check')return {bin:app.bin,info:await service.check(app)};
+    if(args.action==='launch')await service.launch(app);
+    else if(args.action==='folder'){
+      if(await shell.openPath(app.bin))throw Error('Could not open the Blender folder.');
+    }else throw Error('Choose a supported Blender action.');
+    return {bin:app.bin};
+  },'Could not access Blender. Check the installation in Store.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:audacity',(event,args)=>withPlainEnglishErrors(async()=>{
     const service=require('./services/audacity'),paths=getAppPaths();
     if(args.action==='install'){
@@ -2686,6 +2760,51 @@ function registerIpcHandlers() {
     }
     return {bin:(await camera.discover(paths,folder))?.bin};
   },'Could not access darktable. Check the installation in Store.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:studioPortable',async(_,args)=>withPlainEnglishErrors(async()=>{
+    const open=args.mode==='open';
+    const result=await dialog.showOpenDialog(mainWindow,{title:open?'Choose a portable Studio scene':'Collect scene and local assets',properties:open?['openDirectory']:['openDirectory','createDirectory']});
+    if(!result.filePaths[0])return {};
+    return require('./services/studioMedia').portable(result.filePaths[0],args,require('./services/studioService').studio);
+  },'Could not transfer this scene. Check its files and permissions.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:performance',async(event,args)=>withPlainEnglishErrors(async()=>{
+    if(args.action==='secondary')return require('./services/secondaryMotion').action({...args.options,projectId:args.projectId,revision:args.revision});
+    if(args.action==='hand')return require('./services/handAnimation').action({...args.options,projectId:args.projectId,revision:args.revision});
+    if(args.action==='generation')return require('./services/studioGeneration').action({...args.options,projectId:args.projectId,revision:args.revision});
+    if(args.action==='generationInput'){
+      const model=args.model===true;
+      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:model?'Choose a static prop':'Choose a subject image',properties:['openFile'],filters:[{name:model?'Static mesh':'Image',extensions:model?['glb','gltf']:['png','jpg','jpeg','webp']}]});
+      return pick.canceled?{canceled:true}:{filePath:pick.filePaths[0]};
+    }
+    if(args.action==='captureSetup')return require('./services/captureRuntime').setup(args.options);
+    if(args.action==='facial')return require('./services/facialAnimation').action({...args.options,projectId:args.projectId,revision:args.revision});
+    if(args.action==='voiceFile'){
+      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Choose dialogue for lip sync',properties:['openFile'],filters:[{name:'Audio or video',extensions:['wav','mp3','flac','m4a','ogg','aac','mp4','mov','webm','mkv']}]});
+      if(pick.canceled)return {canceled:true};
+      return {filePath:pick.filePaths[0],url:require('url').pathToFileURL(pick.filePaths[0]).href};
+    }
+    if(args.action==='configureCapture'){
+      const python=args.component==='python';
+      if(!['python','face','body','hand'].includes(args.component))throw Error('Select a capture component.');
+      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
+        title:python?'Choose a trusted python.exe with MediaPipe installed':'Choose the '+args.component+' landmarker task',
+        properties:['openFile'],filters:[{name:python?'Python interpreter':'MediaPipe model',extensions:[python?'exe':'task']}]});
+      if(pick.canceled||!pick.filePaths[0])return {canceled:true};
+      return require('./services/motionCapture').configure(args.component,pick.filePaths[0]);
+    }
+    if(args.action==='link'){
+      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Choose a performance reference',properties:['openFile'],filters:[{name:'Local video',extensions:['mp4','mov','mkv','webm','avi','m4v']}]});
+      if(pick.canceled)return {canceled:true};
+      args={...args,filePath:pick.filePaths[0]};
+    }
+    return require('./services/performanceService').action(args);
+  },'Could not open the reference or evaluate the performance.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:studioAction',(_,args)=>withPlainEnglishErrors(async()=>require('./services/studioActions').action(args),'Could not complete the studio action.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:studioMedia',(_,file)=>withPlainEnglishErrors(async()=>require('./services/studioMedia').media(file),'Could not load this local model or image.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:studio',(_,args)=>withPlainEnglishErrors(async()=>require('./services/studioService').studio(args),'Could not access the 3D project.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:studioFile',async (event,kind)=>withPlainEnglishErrors(async()=>{
+    const selection=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{properties:['openFile'],filters:[kind==='image'?{name:'Layer or texture',extensions:['png','jpg','jpeg','webp']}:{name:'3D models',extensions:['glb','gltf']}]});
+    return selection.filePaths[0]||'';
+  },'Could not select a local 3D file.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:handoffStatus',(_,args)=>withPlainEnglishErrors(async()=>editorProjects.handoffStatus(args),'Could not read export progress.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:pickLut',(event)=>withPlainEnglishErrors(async()=>{
     const selection=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
@@ -3189,7 +3308,12 @@ async function startApplication() {
       .catch(() => null);
   }, TOOL_UPDATE_CHECK_INTERVAL_MS);
   broadcastWindowActivity(true);
-  await agentAccess.startAgentAccess(notifyModelChange).catch(error => {
+  await agentAccess.startAgentAccess(notifyModelChange, async (toolId, action) => {
+    invalidateDiscoveryCache();
+    invalidateModelInventoryCache(toolId);
+    await invalidateStatisticsIndexSections(['storage'], 'agent-tool-' + action, { toolId });
+    await refreshOpenAppState({ forceDiscovery: true });
+  }).catch(error => {
     console.error('Agent access could not start:', humanizeError(error));
   });
   appStartupComplete = true;

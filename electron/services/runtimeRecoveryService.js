@@ -486,7 +486,7 @@ function diagnoseLaunchFailure(toolState, stderrText, hardware) {
       recognized: true,
       id: 'triposr-missing-onnxruntime',
       action: 'repair-python-environment',
-      summary: `${toolState.name} is missing ONNX Runtime (onnxruntime), which TripoSR uses for background removal before the Gradio UI can start. Run Repair to rebuild TripoSR / Trellis with the required ONNX Runtime package.`,
+      summary: `${toolState.name} is missing ONNX Runtime (onnxruntime), which TripoSR uses for background removal before the Gradio UI can start. Run Repair to rebuild TripoSR with the required ONNX Runtime package.`,
       repairingMessage: `Local AI Hub is rebuilding ${toolState.name}'s Python environment with ONNX Runtime.`,
     };
   }

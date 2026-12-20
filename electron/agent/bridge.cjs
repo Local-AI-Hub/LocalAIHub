@@ -5,6 +5,10 @@ const path = require('path');
 const MAX_BYTES = 2 * 1024 * 1024;
 
 function requestTimeout(method,params) {
+  if(method==='hub_studio_action'&&['diagnose','optimize','handoff','previewContact','shareContact'].includes(params?.action))return 300000;
+  if(method==='hub_secondary_motion'||method==='hub_studio_generation'||method==='hub_hand_animation')return 300000;
+  if(method==='hub_capture_setup'||method==='hub_facial_animation')return 360000;
+  if(method==='hub_performance_view'||method==='hub_performance_edit')return 300000;
   if(method==='hub_editor_interview')return 15*60*1000;
   if(method==='hub_editor_grading')return 180000;
   if(method==='hub_editor_update' && ['repair','developRaw','proofCmyk','exportProRes','exportProResAlpha','exportPngSequence','appendCompound','refreshCompound','exportRepairCopy','shotBoard','production','packageProject','footage','dialogue','reviewAudioTake','importAudioTake','exportStems','exportOtio','exportOra','exportPsd','exportPsb','exportTiff','exportExr'].includes(params?.action))return 15*60*1000;

@@ -1,6 +1,6 @@
 {
   "name": "local-ai-hub",
-  "version": "0.68.0",
+  "version": "0.69.0",
   "description": "Windows desktop manager for local AI tools",
   "author": "Local AI Hub",
   "private": true,
@@ -18,6 +18,10 @@
     "sign:manifest": "node scripts/sign-tools-manifest.js",
     "verify:manifest": "node scripts/sign-tools-manifest.js --verify",
     "verify:launch-modes": "node scripts/verify-launch-modes.js",
+    "verify:primary-alpha": "node scripts/verify-primary-alpha.js",
+    "verify:character": "node scripts/verify-character.js",
+    "verify:studio-production": "node scripts/verify-studio-production.js",
+    "verify:studio-3d": "node scripts/verify-studio-3d.js",
     "verify:editor-cutout": "node scripts/verify-editor-cutout.js",
     "verify:editor-composite": "node scripts/verify-editor-composite.js",
     "verify:editor-repair": "node scripts/verify-editor-repair.js",
@@ -57,7 +61,8 @@
     "@babel/traverse": "7.29.0",
     "sax": "1.5.0",
     "postcss": "8.5.8",
-    "postcss-value-parser": "4.2.0"
+    "postcss-value-parser": "4.2.0",
+    "three": "0.170.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.3",
@@ -71,6 +76,7 @@
     "wait-on": "^8.0.1"
   },
   "build": {
+    "beforePack": "./scripts/check-bundled-manifest.cjs",
     "appId": "com.localaihub.desktop",
     "productName": "Local AI Hub",
     "asar": true,

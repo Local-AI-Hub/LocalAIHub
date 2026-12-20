@@ -49,6 +49,19 @@ function createOperations(deps) {
   }
   async function execute(name, args) {
     switch (name) {
+      case 'hub_studio_generation': return require('../services/studioGeneration').action(args);
+      case 'hub_secondary_motion': return require('../services/secondaryMotion').action(args);
+      case 'hub_hand_animation': return require('../services/handAnimation').action(args);
+      case 'hub_capture_setup': return require('../services/captureRuntime').setup(args);
+      case 'hub_facial_animation': return require('../services/facialAnimation').action(args);
+      case 'hub_performance_edit':
+      case 'hub_performance_view': return require('../services/performanceService').action(args);
+      case 'hub_blender': return deps.blender(args);
+      case 'hub_studio_action':
+        if(args.action==='openPortable')return require('../services/studioMedia').portable(args.folderPath,{mode:'open'},deps.studio);
+        return require('../services/studioActions').action(args);
+      case 'hub_studio_read': return deps.studio({action:args.projectId?'open':'list',projectId:args.projectId});
+      case 'hub_studio_edit': return deps.studio(args);
       case 'hub_import_hyperframes_project': return deps.importHyperFramesProject(args);
       case 'hub_discovery': return deps.discover(args.section);
       case 'hub_deliver_media': {
@@ -95,14 +108,14 @@ function createOperations(deps) {
       case 'hub_model_preflight': return deps.modelManager.preflight(args);
       case 'hub_model_cancel_download': {
         const job = jobs.get(args.jobId);
-        if (job?.action !== 'install') throw fault('JOB_NOT_FOUND', 'Choose an agent model install job.');
+        if (job?.action !== 'install' || job.kind !== 'model') throw fault('JOB_NOT_FOUND', 'Choose an agent model install job.');
         return deps.modelManager.cancel(job);
       }
       case 'hub_editor_export':
       case 'hub_tool_action':
       case 'hub_model_install':
       case 'hub_model_uninstall': {
-        const key = JSON.stringify([name, args.toolId, args.action, args.selectionId, args.choiceIndex, Boolean(args.lowDiskConfirmed), args.removalId, args.projectId, args.revision]);
+        const key = JSON.stringify([name, args.toolId, args.action, args.selectionId, args.choiceIndex, Boolean(args.lowDiskConfirmed), args.removalId, args.projectId, args.revision, args.capability, args.confirmUninstall]);
         const previous = jobRequests.get(args.requestId);
         if (previous) {
           if (previous.key !== key) throw fault('REQUEST_CONFLICT', 'That request ID was used for another tool action or model operation.');
@@ -123,6 +136,16 @@ function createOperations(deps) {
           tool = await deps.modelManager.target(args.toolId);
           action = 'uninstall';
           perform = () => deps.modelManager.uninstall(tool, args.removalId);
+        } else if (require('../shared/darktableCatalog.cjs').isEditorTool(args.toolId) &&
+                   (args.action !== 'install' || args.capability)) {
+          throw fault('UNSUPPORTED_ACTION', 'Editor integrations support install only. Manage linked editors in Library.');
+        } else if (['install','repair','uninstall'].includes(args.action)) {
+          action = args.action;
+          tool = (await deps.catalog()).find(t => t.id === args.toolId);
+          if (!tool) throw fault('TOOL_NOT_FOUND','Choose a tool from the Store.');
+          if (action === 'uninstall' && args.confirmUninstall !== tool.id)
+            throw fault('CONFIRM_REMOVAL','Confirm removal with the exact tool ID after obtaining approval.');
+          perform = job => deps.maintainTool(args, job);
         } else {
           tool = (await deps.listTools()).find(t => t.id === args.toolId);
           if (!tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');
@@ -130,6 +153,7 @@ function createOperations(deps) {
           perform = () => deps.changeToolState(tool, action);
         }
         const job = { jobId: 'job-' + crypto.randomUUID(), toolId: tool.id, action, status: 'running', startedAt: new Date().toISOString() };
+        if(name==='hub_model_install')job.kind='model';
         jobs.set(job.jobId, job);
         jobRequests.set(args.requestId, { key, jobId: job.jobId });
         Promise.resolve().then(() => perform(job)).then(result => {
@@ -141,7 +165,22 @@ function createOperations(deps) {
         return { ...job };
       }
       case 'hub_status': return { version: deps.version, hardware: deps.modelManager ? await deps.modelManager.hardwareSnapshot() : (await deps.readConfig()).hardware, run: deps.execution.getActiveRunSnapshot(), operations: TOOLS.map(t => t.name) };
-      case 'hub_tools': return (await deps.listTools()).map(t => ({ id: t.id, name: t.name, status: t.status, installed: true, availableModels: t.availableModels, capabilities: deps.toolCapabilities?.(t.id) }));
+      case 'hub_tools': {
+        const rows=(await deps.listTools()).map(t=>({id:t.id,name:t.name,status:t.status,installed:true,availableModels:t.availableModels,capabilities:deps.toolCapabilities?.(t.id)}));
+        if(args.catalog) {
+          const installed = new Set(rows.map(t=>t.id));
+          for(const {id,name} of await deps.catalog())if(!installed.has(id))rows.push({id,name,installed:false,status:'available'});
+        }
+        const editors = deps.editorInventory ? await deps.editorInventory() : [await deps.blenderTool?.()].filter(Boolean);
+        const inventory = new Map(rows.map(row => [row.id,row]));
+        for (const editor of editors) inventory.set(editor.id,editor);
+        for (const row of inventory.values()) {
+          if (require('../shared/darktableCatalog.cjs').isEditorTool(row.id)) {
+            row.lifecycleActions = row.installed ? [] : ['install'];
+          }
+        }
+        return [...inventory.values()].sort((a,b)=>a.name.localeCompare(b.name));
+      }
       case 'hub_models': {
         const tool = (await deps.listTools()).find(t => t.id === args.toolId);
         if (!tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');

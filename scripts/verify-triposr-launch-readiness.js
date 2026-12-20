@@ -38,13 +38,24 @@ Module._load = function patchedModuleLoad(request, parent, isMain) {
 const { buildManagedLaunchProfile } = require('../electron/services/toolRegistry');
 const { diagnoseLaunchFailure } = require('../electron/services/runtimeRecoveryService');
 
-const manifestTools = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../electron/config/tools-manifest.json'), 'utf8'));
-const triposrManifest = manifestTools.find((tool) => tool.id === 'triposr');
-assert(triposrManifest, 'Expected TripoSR / Trellis to remain in the tool manifest.');
+async function verify() {
+const registry = require('../electron/services/toolRegistry');
+await registry.initializeToolRegistry();
+const triposrManifest = registry.getToolManifest('triposr');
+assert(triposrManifest, 'Expected TripoSR to remain in the tool manifest.');
+const manifestService = require('../electron/services/manifestService');
+assert.strictEqual(manifestService.getManifestStatus().source, 'bundle');
+assert.strictEqual(triposrManifest.startupTimeoutMs, 240000);
+const current = [triposrManifest];
+for (const candidate of [[], [{id:'triposr'}], [{id:'triposr',startupTimeoutMs:30000}]]) {
+  assert.deepStrictEqual(manifestService.getCatalogRegressions(current,candidate), ['triposr']);
+}
+assert.deepStrictEqual(manifestService.getCatalogRegressions(current,current), []);
+assert.deepStrictEqual(manifestService.getCatalogRegressions(current,[{id:'triposr',startupTimeoutMs:300000}]), []);
 
 assert.strictEqual(triposrManifest.launchCommand, 'python gradio_app.py --port {port}', 'TripoSR launch should use the installed gradio_app.py --port argument.');
 assert(!/--server-(name|port)\b/.test(triposrManifest.launchCommand), 'TripoSR gradio_app.py does not accept --server-name or --server-port.');
-assert.strictEqual(triposrManifest.healthCheckPath, '/', 'TripoSR readiness should use the Gradio root endpoint.');
+assert.strictEqual(new URL(triposrManifest.healthUrl).pathname, '/', 'TripoSR readiness should use the Gradio root endpoint.');
 
 const pipInstalls = triposrManifest.installInstructions?.pipInstalls || [];
 assert(pipInstalls.some((entry) => entry.kind === 'requirements' && entry.value === 'requirements.txt' && entry.excludePatterns?.includes('^git\\+https://github\\.com/tatsy/torchmcubes\\.git\\b')), 'TripoSR install should keep torchmcubes out of the bulk requirements pass.');
@@ -52,15 +63,16 @@ for (const pinnedPackage of ['fastapi==0.104.1', 'starlette==0.27.0', 'uvicorn==
   assert(pipInstalls.some((entry) => entry.kind === 'package' && entry.value === pinnedPackage), `TripoSR install/repair should pin ${pinnedPackage} for the Gradio web stack.`);
 }
 assert(pipInstalls.some((entry) => entry.kind === 'package' && /^onnxruntime>=1\.16,<2$/.test(entry.value)), 'TripoSR install/repair should explicitly install ONNX Runtime for rembg.');
-assert(pipInstalls.some((entry) => entry.kind === 'package' && entry.value === 'git+https://github.com/tatsy/torchmcubes.git' && entry.pipArgs?.includes('--no-build-isolation')), 'TripoSR install/repair should build torchmcubes after PyTorch is installed.');
+assert(pipInstalls.some(entry=>entry.value.startsWith('scikit-image==')), 'Install CPU surface extraction without native compilation.');
 
+const installDir = path.join(TEST_STORAGE_ROOT, 'tools', 'triposr');
 const managedToolState = {
   id: 'triposr',
-  name: 'TripoSR / Trellis',
+  name: 'TripoSR',
   source: 'managed',
-  installDir: 'D:\\LocalAIHub\\tools\\triposr',
-  appDir: 'D:\\LocalAIHub\\tools\\triposr\\app',
-  venvDir: 'D:\\LocalAIHub\\tools\\triposr\\.venv',
+  installDir,
+  appDir: path.join(installDir, 'app'),
+  venvDir: path.join(installDir, '.venv'),
 };
 const launchProfile = buildManagedLaunchProfile(managedToolState, triposrManifest);
 assert.strictEqual(launchProfile.kind, 'python-script', 'TripoSR should launch as a managed Python script.');
@@ -69,7 +81,7 @@ assert.deepStrictEqual(launchProfile.args, ['--port', '7860'], 'TripoSR launch a
 assert(/triposr[\\/]app$/i.test(launchProfile.workingDir), 'TripoSR should launch with the app folder as its working directory.');
 
 const missingOnnx = diagnoseLaunchFailure(
-  { id: 'triposr', name: 'TripoSR / Trellis' },
+  { id: 'triposr', name: 'TripoSR' },
   "ModuleNotFoundError: No module named 'onnxruntime'",
   {},
 );
@@ -78,7 +90,7 @@ assert.strictEqual(missingOnnx.action, 'repair-python-environment', 'TripoSR mis
 assert(/ONNX Runtime|background removal/i.test(missingOnnx.summary), 'TripoSR ONNX Runtime diagnosis should explain the dependency in plain English.');
 
 const gradioStackMismatch = diagnoseLaunchFailure(
-  { id: 'triposr', name: 'TripoSR / Trellis' },
+  { id: 'triposr', name: 'TripoSR' },
   "AttributeError: 'FieldInfo' object has no attribute 'in_'",
   {},
 );
@@ -87,7 +99,7 @@ assert.strictEqual(gradioStackMismatch.action, 'repair-python-environment', 'Tri
 assert(/FastAPI|Starlette|Pydantic|Uvicorn/i.test(gradioStackMismatch.summary), 'TripoSR web stack diagnosis should name the pinned dependency set.');
 
 const staleArgs = diagnoseLaunchFailure(
-  { id: 'triposr', name: 'TripoSR / Trellis' },
+  { id: 'triposr', name: 'TripoSR' },
   'gradio_app.py: error: unrecognized arguments: --server-name 127.0.0.1 --server-port 7860',
   {},
 );
@@ -102,4 +114,7 @@ assert(installerSource.includes('expected_versions = {"fastapi": "0.104.1", "sta
 assert(installerSource.includes('ONNX Runtime is still missing'), 'TripoSR repair should fail honestly when ONNX Runtime remains missing.');
 assert(installerSource.includes('Gradio web server dependency versions are not compatible'), 'TripoSR repair should fail honestly when the web stack remains incompatible.');
 
-console.log('TripoSR / Trellis launch/readiness verification passed.');
+assert(!pipInstalls.some(step => step.value.includes('torchmcubes.git')));
+console.log('TripoSR launch/readiness verification passed.');
+}
+verify().catch(error => { console.error(error); process.exitCode = 1; });

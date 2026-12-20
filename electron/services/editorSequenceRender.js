@@ -146,6 +146,9 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
       else if(clip.freeze)timing='trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration='+videoFrames/fps+','+timing;
       else if(clip.speed)timing+=',fps=fps='+rate+'/'+clip.speed+':round=up,settb='+tb+',setpts=N';
       if(managed&&!clip.gap&&!clip.background)timing+=','+await gradeChain(clip.grade,working,dir,clip.fx,part?.monitor||preview||proxy)+require('./editorFx').warp(clip.fx);
+      // Flatten straight alpha before zoompan drops it and before scaling mixes edge colors.
+      if(!precise&&still&&!clip.gap&&!clip.background&&!/\.jpe?g$/i.test(file))
+        timing+=',format=gbrap,premultiply=inplace=1:planes=7,format=gbrp';
       let chain='['+i+':v]'+timing+',scale='+w+':'+h+':force_original_aspect_ratio='+fit+
         ',setsar=1,tpad=stop_mode=clone:stop_duration='+videoFrames/fps+',trim=end_frame='+videoFrames+
         (precise?',settb='+tb+',setpts=N'+high.transform(clip,true):','+motion+',format=yuv420p');
@@ -194,7 +197,7 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
     return;
   }
   stream=await addLayers(t,stream,{filters,input,generated,w,h,fps,dir,image,high:precise&&high,working,managed,monitor:preview||proxy});
-  if(effects&&!transparent&&master!=='422'){
+  if(precise&&!transparent){
     filters.push('['+stream+"]geq=lum='64+(lum(X,Y)-64)*alpha(X,Y)/1023':cb='512+(cb(X,Y)-512)*alpha(X,Y)/1023':cr='512+(cr(X,Y)-512)*alpha(X,Y)/1023':a=1023:interpolation=nearest[opaqueFx]");
     stream='opaqueFx';
   }

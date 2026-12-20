@@ -34,7 +34,7 @@ Module._load = function(request, parent, isMain) {
 const execution = require('../electron/services/pipelineExecutionService');
 const store = require('../electron/services/pipelineStoreService');
 const { listPipelineOutputs } = require('../electron/services/pipelineOutputStoreService');
-const operations = createOperations({ editorProjects:require('../electron/services/editorProjectService'), humanizeError:e=>e.message, version: 'test', schema, execution, store, readConfig: config.readConfig, listTools: async () => [{ id: 'test', name: 'Test', status: 'stopped' }], listModels: async () => [], listOutputs: listPipelineOutputs, runsRoot: () => path.join(runtimeRoot, 'pipeline-runs') });
+const operations = createOperations({ studio:require('../electron/services/studioService').studio, editorProjects:require('../electron/services/editorProjectService'), humanizeError:e=>e.message, version: 'test', schema, execution, store, readConfig: config.readConfig, listTools: async () => [{ id: 'test', name: 'Test', status: 'stopped' }], listModels: async () => [], listOutputs: listPipelineOutputs, runsRoot: () => path.join(runtimeRoot, 'pipeline-runs') });
 execution.setPipelineEventSink(({ run }) => operations.remember(run));
 const descriptorPath = path.join(root, 'agent-connection.json');
 const bridge = createBridge({ dispatch: operations.dispatch, descriptorPath, sanitizeError: e => e.message });
@@ -129,6 +129,16 @@ async function verifyEditorProjects(client) {
   assert.deepEqual(migrated.recipe.crop,doc.recipe.crop);
   const cameraFile=path.join(path.dirname(source),'native-rate.mkv');
   await execFile(require('ffmpeg-ffprobe-static').ffmpegPath,['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=60000/1001','-frames:v','40','-c:v','ffv1',cameraFile],{windowsHide:true});
+  assert.equal((await call('hub_studio_generation',{action:'status'})).status,'idle');
+  assert.equal((await call('hub_capture_setup',{action:'status'})).job.state,'idle');
+  assert((await call('hub_facial_animation',{action:'expressions'})).presets.some(p=>p.name==='Smile'));
+  const takeScene=await call('hub_studio_edit',{action:'create',name:'Reference delivery'});
+  const linkedTake=await call('hub_performance_edit',{action:'link',projectId:takeScene.id,revision:1,filePath:cameraFile});
+  const sheetResult=await client.request('tools/call',{name:'hub_performance_view',arguments:{action:'sheet',projectId:takeScene.id,revision:linkedTake.revision,frame:0,count:3,step:2}});
+  assert.equal(sheetResult.result.isError,false,JSON.stringify(sheetResult.result.content[0]));
+  assert.equal(sheetResult.result.content[1].mimeType,'image/jpeg');
+  assert.deepEqual(sheetResult.result.structuredContent.result.frames.map(f=>f.frame),[0,2,4]);
+  assert(!sheetResult.result.structuredContent.result.preview);
   const native=await call('hub_editor_create',{type:'sceneEditor',filePath:cameraFile,timelineWorkspace:true});
   assert.equal(native.recipe.timeline.settings.fps,60000/1001);
   assert.equal(native.recipe.timeline.tracks[0].clips[0].frames,40);

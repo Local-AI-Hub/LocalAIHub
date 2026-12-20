@@ -30,14 +30,12 @@ let lastManifestStatus = {
   warning: null,
 };
 
-function getMissingManifestIds(expectedManifest = [], candidateManifest = []) {
-  const candidateIds = new Set(
-    Array.isArray(candidateManifest) ? candidateManifest.map((tool) => tool.id) : [],
-  );
-
-  return (Array.isArray(expectedManifest) ? expectedManifest : [])
-    .map((tool) => tool.id)
-    .filter((toolId) => !candidateIds.has(toolId));
+function getCatalogRegressions(current, candidate) {
+  const tools = new Map(candidate.map(tool => [tool.id, tool]));
+  return current.filter(tool => {
+    const next = tools.get(tool.id);
+    return !next || (next.startupTimeoutMs ?? 0) < (tool.startupTimeoutMs ?? 0);
+  }).map(tool => tool.id);
 }
 
 function getBundledManifestPath() {
@@ -63,6 +61,10 @@ function validateManifestTool(rawTool) {
   }
 
   sanitizeManifestId(rawTool.id);
+  if (rawTool.startupTimeoutMs != null &&
+      (!Number.isSafeInteger(rawTool.startupTimeoutMs) || rawTool.startupTimeoutMs <= 0)) {
+    throw new Error('A Store tool has an invalid startup timeout.');
+  }
 
   if (!String(rawTool.name || '').trim()) {
     throw new Error('Local AI Hub received a manifest tool without a name.');
@@ -321,9 +323,9 @@ async function loadToolManifest(options = {}) {
   refreshPromise = (async () => {
     try {
       const remoteManifest = await fetchRemoteManifest();
-      const missingBundledToolIds = getMissingManifestIds(seededManifest, remoteManifest.manifest);
+      const regressedToolIds = getCatalogRegressions(seededManifest, remoteManifest.manifest);
 
-      if (seededManifest.length && missingBundledToolIds.length) {
+      if (seededManifest.length && regressedToolIds.length) {
         lastManifestStatus = {
           ...lastManifestStatus,
           verified: true,
@@ -332,7 +334,7 @@ async function loadToolManifest(options = {}) {
         await logger.warn('Remote tool manifest is older than the bundled catalog. Keeping bundled catalog.', {
           bundledEntryCount: seededManifest.length,
           bundledToolIds: seededManifest.map((tool) => tool.id),
-          missingBundledToolIds,
+          regressedToolIds,
           remoteEntryCount: remoteManifest.manifest.length,
           remoteHash: remoteManifest.hash,
           remoteToolIds: remoteManifest.manifest.map((tool) => tool.id),
@@ -396,6 +398,7 @@ function getRemoteManifestUrl() {
 }
 
 module.exports = {
+  getCatalogRegressions,
   getLoadedToolManifest,
   getManifestStatus,
   getRemoteManifestUrl,

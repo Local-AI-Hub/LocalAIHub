@@ -7,7 +7,8 @@ import MediaEditReview from './MediaEditReview';
 import mediaEdits from '../../electron/shared/mediaEdits.cjs';
 import './editorWorkspace.css';
 
-const labels={photoEditor:'Photo',sceneEditor:'Video'};
+const Studio=React.lazy(()=>import('./Studio'));
+const labels={photoEditor:'Photo',sceneEditor:'Video',studio:'3D Studio'};
 async function call(method,payload){
   const result=await window.localAIHub.editorProjects[method](payload);
   if(!result?.ok)throw Error(result?.message||'Could not complete the editor operation.');
@@ -122,6 +123,11 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
       if(which==='reload'){await reload();return;}
       const args=await ready(),doc=current.current;
       if(!['undo','redo','restore'].includes(which))mediaEdits.validateRecipe(doc.type,local.current);
+      if(which==='sharePhoto'){
+        const result=await call('studioAction',{...args,action:'sharePhoto',entryId:filePath||undefined});
+        setExported('Updated linked PNG'+(filePath?' in the video media bin':'')+' · '+result.filePath);
+        return;
+      }
       if(which==='apply'){
         const latest=await call('open',projectId);
         if(latest.revision!==doc.revision)throw Error('This project changed. Reload it to review the latest edits.');
@@ -207,6 +213,13 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           {project&&<>
             {type==='sceneEditor'&&Object.entries({exportProRes:'ProRes 422 HQ',exportProResAlpha:'ProRes 4444 with alpha',exportPngSequence:'PNG sequence + WAV',exportStems:'Sound stems + pre-limiter mix',exportOtio:'Editable timeline (.otio)'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}</button>)}
             {type==='photoEditor'&&Object.entries({exportPsd:'Layered PSD',exportPsb:'Large document PSB',exportTiff:'16-bit TIFF',exportExr:'Float EXR'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}…</button>)}
+            {navigation&&type==='photoEditor'&&<>
+              <button disabled={locked} onClick={()=>action('sharePhoto')}>Update shared PNG for 3D and Video</button>
+              <select disabled={locked} aria-label="Share photo to Video" value="" onChange={e=>action('sharePhoto',e.target.value)}>
+                <option disabled value="">Send linked PNG to Video</option>
+                {navigation.rows.filter(p=>p.type==='sceneEditor').map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </>}
             {type==='photoEditor'&&<button disabled={locked} onClick={()=>action('saveOra')}>Export layered source canvas (.ora)…</button>}
             <label>Project name<input className="store-input" value={name} maxLength={200} onChange={e=>setName(e.target.value)}/></label>
             <div className="flex gap-2"><button disabled={locked||!name.trim()} onClick={()=>action('save')}>Save</button>
@@ -256,6 +269,7 @@ export default function EditorWorkspace({initialProject,onSelected,onBack,leaveR
   function returnToParent(){const parent=parents.at(-1);setParents(p=>p.slice(0,-1));navigate('photoEditor',parent);}
   function selectCreated(project){select(project.type,project.id);refresh();}
   function create(){select(type,'');}
+  if(type==='studio')return <React.Suspense fallback={<p>Loading 3D Studio...</p>}><Studio initialId={id} select={select} onBack={onBack} leaveRef={leaveRef} labels={labels} onSelected={onSelected}/></React.Suspense>;
   return <div className="editor-host">{message&&<p className="editor-notice" role="alert">{message}</p>}
     <ProjectSession key={generation} projectId={id} onSaved={refresh} onCopy={selectCreated}
       navigation={{type,rows,select,refresh,create,enter,returnToParent,parent:parents.at(-1),leaveRef,back:onBack}}/></div>;

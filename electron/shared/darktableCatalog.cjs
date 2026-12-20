@@ -10,18 +10,27 @@ const audacityEntry={id:'audacity',name:'Audacity',icon:'Au',category:'Audio',
   installContract:{lifecycleMode:'portable'},
   setupNotes:['Installs the verified Windows x64 portable archive.','Open an audio clip in the Video editor to repair a copy.'],
   description:'Waveform editing, spectral noise repair and audio restoration'};
-const entries=[darktableEntry,audacityEntry];
+const blenderEntry={id:'blender',name:'Blender',icon:'Bl',category:'3D',
+  compatibility:{recommendedRamMb:8192},
+  installCapabilities:[{id:'default',installLabel:'Install'}],
+  installContract:{lifecycleMode:'portable'},
+  setupNotes:['Install portable Blender 5.2 LTS for Windows x64, or link the folder containing blender.exe.',
+    'Steam manages updates for Steam copies. Removing Blender from Library keeps your installation and projects.'],
+  description:'3D modeling, animation and rendering. Check background support for Cycles and glTF in Library.'};
+const entries=[darktableEntry,audacityEntry,blenderEntry];
+const editorIds=entries.map(entry=>entry.id);
+const editorName=id=>entries.find(entry=>entry.id===id)?.name;
 const isEditorTool=id=>entries.some(entry=>entry.id===id);
 const byName=(a,b)=>String(a.name||a.id).localeCompare(String(b.name||b.id),'en',{sensitivity:'base',numeric:true});
-function catalog(tools,manifests,bin,audacityBin){
+function catalog(tools,manifests,bin,audacityBin,blenderBin){
   const library=tools.filter(t=>!isEditorTool(t.id));
   const store=manifests.filter(t=>!isEditorTool(t.id));
   for(const entry of entries){
-    const photo=entry.id==='darktable',installDir=photo?bin:audacityBin;
-    if(installDir)library.push({...entry,status:'installed',integration:photo?'Camera & print':'Waveform restoration',
+    const photo=entry.id==='darktable',installDir=photo?bin:entry.id==='blender'?blenderBin:audacityBin;
+    if(installDir)library.push({...entry,status:'installed',integration:photo?'Camera & print':entry.id==='blender'?'3D production':'Waveform restoration',
       installDir,lifecycleMode:photo?'official-installer':'external'});
     else store.push(entry);
   }
   return {library:library.sort(byName),store:store.sort(byName)};
 }
-module.exports={catalog,byName,isEditorTool};
+module.exports={catalog,byName,isEditorTool,editorIds,editorName};

@@ -6,7 +6,7 @@ const { createOperations } = require('../agent/operations.cjs');
 let bridge;
 let operations;
 let transition = Promise.resolve();
-let notifyModelChange;
+let notifyModelChange, notifyStoreChange;
 function listModelTools() {
   return require('./toolStateService').buildMergedToolStateList({ resolveStatuses: true, includeSnapshots: false });
 }
@@ -36,6 +36,9 @@ function getOperations() {
       withIdlePipeline: operation => require('./pipelineExecutionService').withIdlePipelineForToolAction(operation),
     }),
     importHyperFramesProject: args => require('./hyperFramesProjectService').importHyperFramesProject(args),
+    studio: require('./studioService').studio,
+    blender: require('./studioActions').blender,
+    editorInventory: require('./agentEditorTools').editorInventory,
     editorProjects: require('./editorProjectService'),
     async previewEditor(run, review, args) {
       if (review.reviewContext.projectId) {
@@ -49,6 +52,13 @@ function getOperations() {
     toolCapabilities: id => require('../shared/pipelineCapabilities.cjs').getToolPipelineCapabilities(id),
     discover: section => require('./agentCapabilityService').discover(section),
     diagnostics: (...args) => require('./agentCapabilityService').diagnostics(...args),
+    async catalog() {
+      const registry = require('./toolRegistry');
+      await registry.initializeToolRegistry();
+      const {catalog} = require('../shared/darktableCatalog.cjs');
+      return catalog([], registry.getToolCatalog()).store;
+    },
+    maintainTool: (args, job) => require('./agentCapabilityService').maintainTool(args, job, notifyStoreChange),
     changeToolState: (tool, action) => require('./agentCapabilityService').changeToolState(tool, action),
     readConfig: config.readConfig,
     schema: require('../shared/pipelineSchema.cjs'),
@@ -101,7 +111,7 @@ function setAgentAccess(enabled) {
   transition = task.catch(() => {});
   return task;
 }
-async function startAgentAccess(onModelChange) { notifyModelChange = onModelChange; return setAgentAccess(Boolean((await config.readConfig()).agentAccessEnabled)); }
+async function startAgentAccess(onModelChange, onStoreChange) { notifyStoreChange = onStoreChange; notifyModelChange = onModelChange; return setAgentAccess(Boolean((await config.readConfig()).agentAccessEnabled)); }
 async function stopAgentAccess() { await transition; if (bridge) await bridge.stop(); if (mediaDelivery) await mediaDelivery.stop(); }
 function rememberAgentRun(run) { getOperations().remember(run); }
 module.exports = { getAgentAccess, setAgentAccess, startAgentAccess, stopAgentAccess, rememberAgentRun };

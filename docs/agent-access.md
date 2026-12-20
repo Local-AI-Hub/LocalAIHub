@@ -2,6 +2,10 @@
 
 Local AI Hub 0.59.0 provides a local MCP server and CLI backed by the same pipeline services as the app. Agent access is disabled by default. Keep the app open while using it.
 
+## 3D authoring
+
+The [3D Studio guide](studio-3d.md) covers scene projects, coordinates, revision checks and example MCP operations. The [reference animation guide](motion-authoring.md) describes a separate local Blender workflow for people and image-capable assistants. Its practice data is synthetic.
+
 ## Claude Desktop
 
 1. Install the updated Local AI Hub build.
@@ -21,7 +25,7 @@ Use `node` as the command and the **MCP server** path shown in Local AI Hub Sett
   "mcpServers": {
     "local-ai-hub": {
       "command": "node",
-      "args": ["C:\\path\\to\\LocalAIHub\\electron\\agent\\server.cjs"]
+      "args": ["<absolute-path-to-repository>/electron/agent/server.cjs"]
     }
   }
 }
@@ -32,9 +36,9 @@ Use the installed path shown in Settings instead of this development path for a 
 ## CLI
 
 ```powershell
-node C:\path\to\LocalAIHub\electron\agent\cli.cjs --list
-node C:\path\to\LocalAIHub\electron\agent\cli.cjs hub_status
-node C:\path\to\LocalAIHub\electron\agent\cli.cjs hub_run_pipeline arguments.json
+node ./electron/agent/cli.cjs --list
+node ./electron/agent/cli.cjs hub_status
+node ./electron/agent/cli.cjs hub_run_pipeline arguments.json
 ```
 
 `arguments.json` contains an ordinary JSON object, for example:

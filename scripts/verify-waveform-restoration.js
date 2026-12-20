@@ -12,8 +12,8 @@ async function test(root){
   for(const key of ['LOCALAPPDATA','ProgramFiles','ProgramW6432'])process.env[key]=root;
   const file=n=>path.join(root,n),paths={configRoot:file('config'),projectsRoot:root,tempRoot:root,toolsRoot:file('tools')};
   const tools=[{id:'zoom',name:'Zoom'},{id:'c',name:'ComfyUI'},{id:'a',name:'Aider'}];
-  for(const list of [catalog([],tools).store,catalog(tools,[],'photo','audio').library])
-    assert.deepEqual(list.map(x=>x.name),['Aider','Audacity','ComfyUI','darktable','Zoom']);
+  for(const list of [catalog([],tools).store,catalog(tools,[],'photo','audio','3d').library])
+    assert.deepEqual(list.map(x=>x.name),['Aider','Audacity','Blender','ComfyUI','darktable','Zoom']);
   const svc=createEditorProjectService(()=>paths);
   const source=file('original stereo.wav'),fx=file('processed.wav');
   ff('-f','lavfi','-i','aevalsrc=0.000123+eq(n\\,44100)*0.65|0.1234567:s=44100:d=3','-c:a','pcm_f32le',source);

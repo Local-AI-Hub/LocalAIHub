@@ -41,7 +41,7 @@ function serve({ input = process.stdin, output = process.stdout, call = callBrid
         else content.push({ type: 'resource_link', uri: data.downloadUrl, name: data.name, mimeType: data.mimeType, size: data.sizeBytes, description: 'Temporary original media download on the Hub PC; not a cloud attachment.' });
         if(name==='hub_editor_audition')content.push({type:'resource_link',uri:metadata.url,name:'Range preview.mp4',mimeType:'video/mp4'});
         reply({ content, structuredContent: { result: metadata }, isError: false });
-      } else if ((name === 'hub_inspect_media' || name === 'hub_review_preview' || name === 'hub_editor_preview') && data?.preview?.mimeType === 'image/jpeg' && typeof data.preview.data === 'string') {
+      } else if ((name === 'hub_performance_view' || name === 'hub_inspect_media' || name === 'hub_review_preview' || name === 'hub_editor_preview') && data?.preview?.mimeType === 'image/jpeg' && typeof data.preview.data === 'string') {
         const { preview, ...metadata } = data;
         reply({ content: [{ type: 'text', text: JSON.stringify(metadata) }, { type: 'image', mimeType: preview.mimeType, data: preview.data }], structuredContent: { result: metadata }, isError: false });
       } else {

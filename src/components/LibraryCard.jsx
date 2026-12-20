@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react';
 import { formatTimestamp, progressWidth, statusClass } from '../lib/formatters';
 import HoverRevealText from './HoverRevealText';
+import BlenderRender from './BlenderRender';
 
 function isPipelineOnlyTool(tool) {
   return String(tool?.interfaceMode || '').trim().toLowerCase() === 'pipeline-only';
@@ -455,6 +456,7 @@ function LibraryCard({
   settingsOpen,
   onToggleSettings,
   onLaunch,
+  onEditorAction,
   onOpenKoboldSetup,
   onMigrateManagedData,
   onOpenInterface,
@@ -466,6 +468,7 @@ function LibraryCard({
   onUninstall,
   onUpdate,
 }) {
+  const [blenderCheck,setBlenderCheck] = useState(null);
   const runningUsage = tool.status === 'running' ? runningUsageLabel : tool.status === 'starting' ? 'Starting up' : 'Idle';
   const canRepair = actionSemantics(tool).repairKind !== 'repair-unavailable';
   const canSnapshot = lifecycleMode(tool) === 'managed';
@@ -641,6 +644,21 @@ function LibraryCard({
                   {migrationBusy ? 'Migrating...' : 'Migrate managed files'}
                 </button>
               ) : null}
+              {tool.id==='blender' && <>
+                <BlenderRender />
+                <button type="button" className="ghost-button w-full justify-center"
+                  disabled={busyMap['check:blender'] || busyMap['link:blender']}
+                  onClick={async()=>setBlenderCheck(await onEditorAction(tool.id,'check'))}>
+                  {busyMap['check:blender']?'Checking Blender…':'Check background support'}
+                </button>
+                {blenderCheck?.bin===tool.installDir && <p role="status" className="text-xs leading-5 text-slate-300">
+                  Blender {blenderCheck.info.version} · Background mode ready<br/>
+                  Cycles {blenderCheck.info.cycles?'available':'unavailable'} · glTF import {blenderCheck.info.gltf?'available':'unavailable'}
+                </p>}
+                <button type="button" className="ghost-button w-full justify-center"
+                  disabled={busyMap['check:blender'] || busyMap['link:blender']}
+                  onClick={()=>onEditorAction(tool.id,'link')}>Change Blender installation</button>
+              </>}
               <button className="ghost-button w-full justify-center" onClick={() => onOpenFolder(tool.id)} type="button">
                 Open folder
               </button>

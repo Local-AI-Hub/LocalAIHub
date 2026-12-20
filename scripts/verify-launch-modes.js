@@ -434,7 +434,7 @@ async function main() {
   assert.deepStrictEqual(modeIds(koboldModes), ['desktop', 'webui'], 'KoboldCpp should expose server/WebUI and native executable modes.');
   assert.strictEqual(__testing.selectLaunchMode({ ...koboldState, ...koboldModes }, 'desktop').toolState.interfaceMode, 'desktop-app', 'KoboldCpp desktop mode should apply desktop interface behavior.');
   assert.throws(
-    () => __testing.selectLaunchMode({ ...koboldState, ...koboldModes }, 'C:\\Windows\\notepad.exe'),
+    () => __testing.selectLaunchMode({ ...koboldState, ...koboldModes }, path.join(TEST_STORAGE_ROOT, 'unrecognized.exe')),
     /does not expose that launch mode/,
     'Renderer requests should be limited to manifest launch mode ids, not arbitrary commands or paths.',
   );
@@ -466,7 +466,8 @@ async function main() {
   const installerSource = fs.readFileSync(path.join(process.cwd(), 'electron', 'services', 'installerService.js'), 'utf8');
   const appSource = fs.readFileSync(path.join(process.cwd(), 'src', 'App.jsx'), 'utf8');
   assert(appSource.includes('allInstallCapabilitiesInstalled'), 'Store visibility should account for partial WebUI/Desktop capability installs.');
-  assert(appSource.includes("capability === 'default'"), 'Single-identity tools such as Ollama should count as installed when they already exist in Library.');
+  const toolUiSource = fs.readFileSync(path.join(process.cwd(), 'src', 'lib', 'tool-ui.js'), 'utf8');
+  assert(appSource.includes('capabilityIsInstalled(tool, capability.id)') && toolUiSource.includes("capability === 'default'"), 'Single-identity tools such as Ollama should count as installed when they already exist in Library.');
   assert(appSource.includes('capability: capabilityId'), 'Store install requests should pass only a capability id, not executable paths.');
   assert(!appSource.includes('Capability-specific uninstall is paused'), 'Dual-capability uninstall should no longer be paused in the renderer.');
   assert(installerSource.includes('uninstallDualWebuiCapability'), 'Dual-capability WebUI uninstall should use a guarded capability-specific service path.');
@@ -475,7 +476,7 @@ async function main() {
   assert(appSource.includes('uninstallTool({ toolId: tool.id, capability: capabilityId })'), 'Library uninstall requests should pass capability ids instead of raw paths.');
 
   const storeCardSource = fs.readFileSync(path.join(process.cwd(), 'src', 'components', 'StoreCard.jsx'), 'utf8');
-  assert(storeCardSource.includes('capabilityInstalled'), 'Store cards should render installed/available state per install capability.');
+  assert(storeCardSource.includes('capabilityIsInstalled('), 'Store cards should render installed/available state per install capability.');
   assert(storeCardSource.includes("onInstall(manifest.id, capability.id)"), 'Store cards should request companion installs by capability id only.');
   assert(storeCardSource.includes('Install Desktop App'), 'Desktop official installer Store buttons should say Install Desktop App.');
   assert(!storeCardSource.includes('Official Install'), 'Store cards should not show the old Official Install button wording.');

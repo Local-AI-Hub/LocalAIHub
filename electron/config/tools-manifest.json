@@ -1975,6 +1975,7 @@
   },
   {
     "id": "triposr",
+    "startupTimeoutMs": 240000,
     "name": "TripoSR / Trellis",
     "description": "A local image-to-3D generation workflow from an emerging category that benefits from a capable GPU for converting images into 3D models.",
     "icon": "3D",
