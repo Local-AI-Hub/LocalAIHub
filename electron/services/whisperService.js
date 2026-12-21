@@ -122,6 +122,7 @@ async function transcribeWithWhisper(tool, payload = {}) {
         cwd: tool?.appDir || tool?.installDir || path.dirname(audioPath),
         env: {
           HF_HOME: cacheDir,
+          ...(payload.offline ? { HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1' } : {}),
           TRANSFORMERS_CACHE: cacheDir,
         },
         errorMessage: 'Local AI Hub could not transcribe that audio file with Whisper.',

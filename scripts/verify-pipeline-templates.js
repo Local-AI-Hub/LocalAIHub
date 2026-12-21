@@ -62,13 +62,13 @@ for (const retainedId of [
 ]) {
   assert(ids.includes(retainedId), `${retainedId} should remain available.`);
 }
-const allowedCategories = ['Text', 'Image', 'Audio', 'Video'];
+const allowedCategories = ['Text', 'Image', 'Audio', 'Video', '3D Studio'];
 const categoryCounts = BUILT_IN_PIPELINE_TEMPLATES.reduce((counts, template) => {
-  assert(allowedCategories.includes(template.category), `${template.id} must use one of the four output categories.`);
+  assert(allowedCategories.includes(template.category), `${template.id} must use a supported template category.`);
   counts.set(template.category, (counts.get(template.category) || 0) + 1);
   return counts;
 }, new Map());
-assert.deepStrictEqual([...categoryCounts.keys()].sort(), [...allowedCategories].sort(), 'Templates must use exactly Text, Image, Audio, and Video categories.');
+assert.deepStrictEqual([...categoryCounts.keys()].sort(), [...allowedCategories].sort(), 'Templates must use all five categories.');
 for (const category of allowedCategories) assert(categoryCounts.get(category) > 0, `Template category ${category} should not be empty.`);
 
 for (const template of BUILT_IN_PIPELINE_TEMPLATES) {
@@ -342,7 +342,7 @@ const configurableVoiceover = getPipelineTemplateReadiness('voiceover-to-slidesh
 assert.strictEqual(configurableVoiceover.status, TEMPLATE_STATUS.CONFIGURABLE, 'Voiceover slideshow should be configurable even when dependencies exist because model/input selections are still required.');
 assert(configurableVoiceover.missingModels.length, 'Voiceover slideshow should remind the user to choose a planner/image model before running.');
 const panelSource = fs.readFileSync(path.resolve(__dirname, '../src/components/PipelineBuilderPanel.jsx'), 'utf8');
-assert(panelSource.includes("const PIPELINE_TEMPLATE_CATEGORIES = Object.freeze(['Text', 'Image', 'Audio', 'Video']);"), 'Template UI should define exactly four output category headings.');
+assert(panelSource.includes("const PIPELINE_TEMPLATE_CATEGORIES = Object.freeze(['Text', 'Image', 'Audio', 'Video', '3D Studio']);"), 'Template UI should define all five category headings.');
 assert(panelSource.includes('const [templateSearch, setTemplateSearch] = useState'), 'Template UI should keep local search state.');
 assert(panelSource.includes('templateCards.filter((template)'), 'Template search should filter the visible template cards.');
 assert(panelSource.includes('.filter((group) => group.templates.length > 0)'), 'Template UI should hide category headings with no visible templates.');

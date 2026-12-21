@@ -62,7 +62,8 @@ export default function CharacterPanel({o,info,project,run,setError,bones,setBon
         <button onClick={()=>key({})}>Key body</button>
         <button onClick={()=>key({rotations:{},offset:[0,0,0]})}>Rest key</button>
         <button disabled={!keys.some(k=>k.frame===frame)} onClick={()=>commit({keys:keys.filter(k=>k.frame!==frame)})}>Delete key</button>
-        {keys.map(k=><button key={k.frame} aria-pressed={frame===k.frame} onClick={()=>setFrame(k.frame)}>{k.frame}</button>)}
+        {keys.length>100&&<small>Nearby keys · {keys.length} total</small>}
+        {keys.filter((k,i)=>i<50||keys[i-50].frame<=frame).slice(-100).map(k=><button key={k.frame} aria-pressed={frame===k.frame} onClick={()=>setFrame(k.frame)}>{k.frame}</button>)}
       </div>
       <details><summary>Saved poses · {poses.length}</summary>
         <input placeholder="Pose name" maxLength={80} value={name} onChange={e=>setName(e.target.value)}/>

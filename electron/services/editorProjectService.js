@@ -518,6 +518,19 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
         edit(p.working,result.recipe);cutoutMethod=result.used;
         break;
       }
+      case 'appendStudioRender': {
+        const track=p.working.sequence?.tracks.find(t=>t.kind==='visual'&&!t.locked);
+        if(previous.type!=='sceneEditor'||!track||!Number.isFinite(args.seconds)||args.seconds<=0)throw Error('Choose a Video timeline with an unlocked visual track.');
+        await assets.change(p.working,'importMedia',{files:[args.filePath]});
+        const media=await assets.inspect(p.working);
+        const asset=media.find(a=>a.filePath===args.filePath);
+        if(!asset||!['image','video'].includes(asset.kind))throw Error('Choose a completed still or video.');
+        const recipe=structuredClone(recipeOf(p.working));
+        const frames=Math.max(1,Math.round(args.seconds*recipe.timeline.settings.fps));
+        affectedIds=[...operations.apply(recipe,{kind:'placeAsset',assetId:asset.id,trackId:track.id,frames},randomUUID,media)];
+        edit(p.working,recipe);
+        break;
+      }
       case 'importMedia': case 'relinkAsset': case 'relinkFolder':
         await assets.change(p.working,args.action,args);
         checkedRecipe(previous.type,recipeOf(p.working));

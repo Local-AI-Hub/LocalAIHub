@@ -1,4 +1,6 @@
 import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import StudioNodeFields from './StudioNodeFields';
+import studioNodes from '../../electron/shared/studioNodes.cjs';
 import pipelineShared from '../../electron/shared/pipelineSchema.cjs';
 import pipelineTemplatesShared from '../../electron/shared/pipelineTemplates.cjs';
 import toolAssetSelectionShared from '../../electron/shared/toolAssetSelection.cjs';
@@ -157,7 +159,7 @@ function getPipelineSubviewForTarget(target) {
 const PLANNING_SCHEMA_OPTIONS = typeof getPlanningSchemaOptions === 'function' ? getPlanningSchemaOptions() : [];
 const COLLECTION_MAP_TEXT_TO_IMAGE_DEFAULT_INSTRUCTION = 'Generate one image for each text item while preserving the source order.';
 const EMPTY_GRAPH_WORKFLOW_PRESETS = Object.freeze([]);
-const PIPELINE_TEMPLATE_CATEGORIES = Object.freeze(['Text', 'Image', 'Audio', 'Video']);
+const PIPELINE_TEMPLATE_CATEGORIES = Object.freeze(['Text', 'Image', 'Audio', 'Video', '3D Studio']);
 const MEDIA_COMPOSITION_TRANSITION_CATEGORY_OPTIONS = Array.isArray(MEDIA_COMPOSITION_TRANSITION_CATEGORIES) ? MEDIA_COMPOSITION_TRANSITION_CATEGORIES : [];
 const MEDIA_COMPOSITION_TRANSITION_MODE_OPTIONS = Object.freeze([
   ['off', 'Off'],
@@ -6309,6 +6311,13 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+      {runState?.pendingValidation?.reviewContext?.studioProjectId && <div className="panel p-3 flex flex-wrap items-center gap-3">
+        <button className="primary-button" onClick={()=>onOpenEditor({type:'studio',id:runState.pendingValidation.reviewContext.studioProjectId})}>Open working copy in Studio</button>
+        <span>Return to Pipelines after editing, then approve the saved scene.</span>
+        <button className="ghost-button" disabled={validationBusy} onClick={()=>handleValidationDecision('pass')}>Approve and resume</button>
+        <button className="ghost-button" disabled={validationBusy} onClick={()=>handleValidationDecision('fail')}>Cancel run</button>
+      </div>}
+      {runState?.pendingValidation?.reviewContext?.studioWarnings && <div className="panel p-3 text-amber-200">Review this character before approving. {runState.pendingValidation.reviewContext.studioWarnings.join(' ')}</div>}
       {runState?.pendingValidation?.reviewContext?.editorType && <ProjectSession key={runState.pendingValidation.requestId}
         projectId={runState.pendingValidation.reviewContext.projectId} reviewing busy={validationBusy} onApply={recipe => handleValidationDecision('pass', recipe)}
         onCancel={() => handleValidationDecision('fail')} />}
@@ -8141,6 +8150,8 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                   </div>
                 ) : null}
 
+                {studioNodes.definitions[selectedNode.type] && <StudioNodeFields key={selectedNode.id} node={selectedNode}
+                  update={patch=>updateNode(selectedNode.id,n=>({...n,config:{...n.config,...patch}}))}/>}
                 {['sceneEditor','photoEditor'].includes(selectedNode.type) && <label className="flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={selectedNode.config.review !== false} onChange={e => {
                     const review = e.target.checked;

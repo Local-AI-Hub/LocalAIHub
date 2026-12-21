@@ -13,7 +13,7 @@ def stage(message):
 
 def require(condition, message):
     if not condition:
-        stage(message)
+        print('HUB_ERROR '+message,flush=True)
         raise ValueError(message)
 
 
@@ -125,7 +125,7 @@ def topology(obj):
 
 
 def prepare():
-    stage('Checking static T-pose geometry')
+    stage('Checking static humanoid geometry')
     bpy.ops.import_scene.gltf(filepath=job['source'])
     meshes = [o for o in bpy.context.scene.objects if o.type=='MESH']
     require(meshes and sum(len(o.data.vertices) for o in meshes)<=200000 and
@@ -188,21 +188,42 @@ def prepare():
     arm = max(abs(v.x) for v in points)
     arms = [v for v in points if abs(v.x)>.65*arm]
     legs = [v for v in points if .35<v.z<.6]
-    require(arms and legs and .55<arm<1.65,'Use an upright T-pose with both arms extended')
+    require(arms and legs and .39<arm<1.65,'Use an upright A or T pose with both arms extended')
     def depth(group):
         return (max(v.y for v in group)+min(v.y for v in group))/2
     marks = dict(shoulder=sum(v.z for v in arms)/len(arms),hip=.94,knee=.5,ankle=.11,
                  leg=max(abs(v.x) for v in legs)*.55,armDepth=depth(arms),legDepth=depth(legs),
                  shoulderX=.17*arm,elbow=.51*arm,wrist=.84*arm)
+    # Estimate downward slope from the outer arm, excluding torso and fingertips.
+    samples=[v for v in points if .43*arm<abs(v.x)<.9*arm and v.z>.78]
+    def height_at(x):
+        near=[v.z for v in samples if abs(abs(v.x)-x*arm)<.09*arm]
+        return (max(near)+min(near))/2 if near else marks['shoulder']
+    slope=(height_at(.48)-height_at(.81)) / (.33*arm)
+    angled=p.get('pose')=='A' or (p.get('pose','auto')=='auto' and slope>.28)
+    report['pose']='A' if angled else 'T'
+    if angled:
+        shoulder=max(1.34,min(1.8,height_at(.48)+max(.3,slope)*.31*arm))
+        marks.update(shoulder=shoulder,elbowZ=height_at(.51),wristZ=height_at(.84))
     marks.update(p['marks'])
     report['marks'] = marks
+    # Coordinates are measured on the normalized two-meter rest mesh.
+    elbow=marks.get('elbowZ',marks['shoulder'])
+    wrist=marks.get('wristZ',marks['shoulder'])
+    require(.6<=wrist<=elbow+.08 and .85<=elbow<=marks['shoulder']+.08 and wrist<=marks['shoulder']+.08,
+            'Keep wrists and elbows along the extended arms, level or sloping down from the shoulders.')
+    for side in (-1,1):
+        for key,height in [('elbow',elbow),('wrist',wrist)]:
+            center=Vector((side*marks[key],marks['armDepth'],height))
+            require(min((v-center).length for v in points)<.19,
+                    'Place each elbow and wrist near the arm surface. Check height, depth and orientation.')
     # Sparse frontal projection for placing landmarks without loading the GLB in the renderer.
     if job['action']=='analyze':
         report['front'] = [[round(v.x,3),round(v.z,3)] for v in points[::max(1,math.ceil(len(points)/1800))]]
     if job['action']=='analyze': return obj
     require(0<marks['ankle']<marks['knee']<marks['hip']<marks['shoulder']<1.96 and
             0<marks['shoulderX']<marks['elbow']<marks['wrist']<arm and 0<marks['leg']<arm,
-            'Check landmark order and T-pose orientation')
+            'Check landmark order and rest orientation')
     stage('Binding the fitted skeleton with automatic weights')
     bpy.ops.object.armature_add(enter_editmode=True)
     rig = bpy.context.object
@@ -218,11 +239,11 @@ def prepare():
     bone('spine',(0,0,spine),(0,0,neck),'hips')
     bone('head',(0,0,neck),(0,0,2),'spine')
     for side,s in [('left',1),('right',-1)]:
-        a = lambda x:(s*marks[x],marks['armDepth'],marks['shoulder'])
+        a = lambda x:(s*marks[x],marks['armDepth'],marks.get(x+'Z',marks['shoulder']))
         b = lambda z:(s*marks['leg'],marks['legDepth'],marks[z])
         bone(side+'Arm',a('shoulderX'),a('elbow'),'spine')
         bone(side+'Forearm',a('elbow'),a('wrist'),side+'Arm')
-        bone(side+'Hand',a('wrist'),(s*arm,marks['armDepth'],marks['shoulder']),side+'Forearm')
+        bone(side+'Hand',a('wrist'),(s*arm,marks['armDepth'],marks.get('wristZ',marks['shoulder'])),side+'Forearm')
         bone(side+'Thigh',b('hip'),b('knee'),'hips')
         bone(side+'Shin',b('knee'),b('ankle'),side+'Thigh')
         bone(side+'Foot',b('ankle'),(s*marks['leg'],marks['legDepth']-.14,.06),side+'Shin')

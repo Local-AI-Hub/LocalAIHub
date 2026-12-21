@@ -54,3 +54,16 @@
 .performance-sheet::backdrop{background:#071018cc}
 .performance-sheet img{display:block;max-width:88vw;max-height:68vh;margin:6px auto}
 @media(max-width:1080px){.studio-pair:has(.performance-video){flex-direction:column;min-height:340px}}
+.anim-desk{min-width:0;max-height:42vh;overflow:auto;padding:8px;border:0;border-top:1px solid #395064;background:#101922;color:#c0d4e4;font-size:12px;margin:0}
+.ad-bar{display:flex;align-items:center;flex-wrap:wrap;gap:5px;margin-bottom:6px}
+.ad-bar input[type=number],.studio-tools label input[type=number]{width:62px}
+.ad-bar input[type=range]{width:85px}
+.ad-row{display:grid;grid-template-columns:min(32%,185px) 1fr;align-items:center;gap:12px;padding-right:10px}
+.ad-row>button{overflow:hidden;text-align:left;text-overflow:ellipsis;white-space:nowrap}
+.ad-rows{max-height:155px;overflow:auto}
+.ad-strip{position:relative;height:27px;background:repeating-linear-gradient(90deg,#364a5a 0 1px,#192733 1px 10%);cursor:crosshair}
+.ad-strip span,.ad-strip i{position:absolute;pointer-events:none;top:4px}
+.ad-strip i{height:100%;top:0;border-left:2px solid #ffd16a}
+.studio-layout .ad-strip button{position:absolute;top:8px;padding:0;width:11px;height:11px;background:#94b6d1;border-radius:2px;transform:translateX(-50%) rotate(45deg);cursor:grab;touch-action:none}
+.studio-layout .ad-strip button[aria-pressed=true]{background:#ffd16a;border-color:#fff}
+.anim-desk svg{width:100%;height:112px;background:#162632;fill:#cedfeb;cursor:crosshair}

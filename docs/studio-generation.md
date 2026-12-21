@@ -8,7 +8,7 @@ Standalone TripoSR startup allows up to four minutes for readiness. Studio gener
 
 For a portable handoff, call `hub_studio_action` with `action: "openPortable"` and the local `folderPath`. This creates a separate editable project. Keep the folder and its referenced assets together.
 
-For character templates, guided T-pose rigging and image reconstruction, see [Character creation and rigging](character-creation.md).
+See [Character creation and rigging](character-creation.md) for templates and [Reconstruction and skeletons](reconstruction.md) for image sets, turntables, repair, A-poses and custom rigs.
 
 Open **Characters, image to 3D and mesh cleanup** in Studio. Link Blender and choose **Check local setup**. Generation uses a compatible TripoSR or Forge environment. The Store entry installs TripoSR. Studio can reuse Forge without installing packages into it. The first explicit model download needs a connection and about 1.68 GB for the checkpoint. A matching cached [TripoSR checkpoint](https://huggingface.co/stabilityai/TripoSR) is reused after SHA-256 verification.
 

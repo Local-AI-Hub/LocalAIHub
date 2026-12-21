@@ -71,8 +71,25 @@ async function test(root) {
   const data = await fs.readJson(manifest);
   await fs.writeFile(manifest,'{');
   await assert.rejects(reopen(),/could not read manifest/);
-  await fs.writeJson(manifest,{...data,objects:[{source:require('node:crypto').randomUUID()+'.gltf'}]});
-  await assert.rejects(reopen(),/asset is missing/);
+  const {humanizeError} = require('../electron/services/configService');
+  const {redactSensitiveText,redactDiagnosticValue} = require('../electron/services/redactionService');
+  const id = require('node:crypto').randomUUID();
+  for (const ext of ['gltf','png','jpg','jpeg','webp']) {
+    const filename = id + '.' + ext;
+    await fs.writeJson(manifest,{...data,objects:[{source:filename}]});
+    await assert.rejects(reopen(), error => {
+      assert.equal(humanizeError(error), 'A portable scene asset is missing. Restore ' + filename + ' and its resources from the handoff.');
+      return true;
+    });
+    assert.equal(humanizeError('Studio could not read '+filename+'. Check access.'), 'Studio could not read '+filename+'. Check access.');
+    assert.equal(redactSensitiveText(filename,{additionalSecrets:[filename]}),'[redacted]');
+    assert.equal(redactSensitiveText('token='+filename),'token=[redacted]');
+    assert.equal(redactSensitiveText('Bearer '+filename),'[redacted]');
+    assert.equal(redactDiagnosticValue({password:filename}).password,'[redacted]');
+  }
+  for (const secret of [id+'.secret', 'prefix'+id+'.png', id+'.webp.extra', 'a1'.repeat(20)+'.gltf']) {
+    assert.equal(redactSensitiveText(secret),'[redacted]');
+  }
   await fs.remove(manifest);
   await assert.rejects(reopen(),/folder containing manifest/);
 

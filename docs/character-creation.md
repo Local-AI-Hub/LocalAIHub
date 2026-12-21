@@ -1,5 +1,7 @@
 # Character creation and rigging
 
+See [Reusable Studio characters](character-packages.md) for modular figures, rigged imports, clothing, face bindings and portable looks.
+
 Open **Characters, image to 3D and mesh cleanup** in Studio. All workflows create new files. Import the completed character before starting another job, or keep the GLB in Outputs. The standard Studio Blender handoff can create a separate editable scene.
 
 ## Create a character with MPFB
@@ -12,7 +14,7 @@ Open **Characters, image to 3D and mesh cleanup** in Studio. All workflows creat
 
 ## Fit a static model
 
-Choose an upright, symmetrical T-pose in GLB or glTF. Prefer one closed mesh with arms extended sideways, separated feet and no accessories bridging limbs. Use at most 200,000 vertices. Existing skins, morph targets and animation are excluded.
+Choose an upright, symmetrical A-pose or T-pose in GLB or glTF. Prefer one closed mesh with arms extended sideways, separated feet and no accessories bridging limbs. Use at most 200,000 vertices. Existing skins, morph targets and animation are excluded.
 
 Choose **Guided humanoid rig** and **Analyze and suggest joints**. The Hub centers the mesh, grounds the feet and scales the working copy to two meters. Automatic orientation compares horizontal spans. It cannot determine which way the character faces. Use a manual turn around Z if necessary and analyze again. The front projection shows sampled vertices with editable mirrored joint markers. Depth is measured along Y. Review the elbows, wrists, leg spacing and knee height before fitting.
 

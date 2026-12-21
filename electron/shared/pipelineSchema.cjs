@@ -107,13 +107,16 @@ const VALIDATION_INPUT_PORT_KINDS = Object.freeze([
   PORT_KIND_PLAN,
   PORT_KIND_COMPOSITION,
 ]);
+const studioNodes=require('./studioNodes.cjs');
 const SUPPORTED_PORT_KINDS = Object.freeze([
+  ...studioNodes.kinds,
   ...COLLECTION_ITEM_PORT_KINDS,
   PORT_KIND_PLANNING_PACKET,
   PORT_KIND_PLAN,
   PORT_KIND_COMPOSITION,
 ]);
 const PIPELINE_PORT_KIND_LABELS = Object.freeze({
+  mesh:'Mesh',character:'Character',motion:'Motion',scene3d:'Studio scene',renderset:'Render set',
   [PORT_KIND_TEXT]: 'Text',
   [PORT_KIND_IMAGE]: 'Image',
   [PORT_KIND_AUDIO]: 'Audio',
@@ -369,6 +372,7 @@ const PIPELINE_NODE_TYPES = Object.freeze({
       },
     },
   }),
+  ...studioNodes.definitions,
   fileInput: Object.freeze({
     type: 'fileInput',
     label: 'File Input',
@@ -2721,6 +2725,7 @@ function getPipelineNodePorts(nodeOrType, direction) {
   const node = isPipelineNodeLike(nodeOrType) ? nodeOrType : null;
   const nodeType = node ? node.type : nodeOrType;
   const definition = getNodeTypeDefinition(nodeType);
+  if (node && studioNodes.definitions[node.type] && direction === 'output') return studioNodes.outputs(node);
   if (node?.type === 'llmPrompt' && direction === 'output' && node.config?.executionMode === 'localTool' && node.config?.operationId === 'audioGenerate' && node.config?.toolId === 'chatterbox-tts') {
     return [...definition.outputPorts, { id: 'captions', kind: PORT_KIND_TEXT, label: 'Timed narration captions' }];
   }
@@ -6730,6 +6735,10 @@ function analyzePipeline(definition = {}, context = {}) {
         const words = node.config?.wordsPerCaption ?? 0;
         if (!Number.isInteger(words) || words < 0 || words > 100)
           issues.push(buildNodeIssue(node, 'error', 'Choose between 0 and 100 words per caption.'));
+      }
+      if (studioNodes.definitions[node.type]) {
+        const problem=studioNodes.validate(node);
+        if(problem) issues.push(buildNodeIssue(node,'error',problem));
       }
       if (['photoEditor', 'sceneEditor'].includes(node.type)) {
         try { require('./mediaEdits.cjs').validateRecipe(node.type, node.config?.recipe); }

@@ -14,7 +14,7 @@ const seconds=(r,f,fps)=>r.inSeconds+(f-r.start)/fps;
 const last=(r,fps)=>Math.min(99999,r.start+Math.ceil((r.duration-r.inSeconds)*fps-1e-7)-1);
 function validateCues(cues,start,end){
   check(Array.isArray(cues)&&cues.length>0&&cues.length<=600&&cues.every((c,i)=>c&&Number.isInteger(c.frame)&&
-    c.frame>=(i?cues[i-1].frame+1:start)&&c.frame<=end&&['rest','AA','EE','OH','OO','SS','FV','MBP'].includes(c.shape)&&
+    c.frame>=(i?cues[i-1].frame+1:start)&&c.frame<=end&&['rest','AA','EE','OH','OO','SS','FV','MBP','TH','L','TD','KG','CH','R'].includes(c.shape)&&
     Number.isFinite(c.level)&&c.level>=0&&c.level<=1),'Order mouth cues inside the range with a known shape and strength from 0 to 1.');
 }
 function validate(directions){

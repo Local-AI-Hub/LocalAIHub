@@ -1,3 +1,5 @@
+import {CharacterLibrary} from './CharacterLibrary';
+import {Reconstruction} from './Reconstruction';
 import {CharacterCreator,RigControls,RigReport} from './CharacterCreator';
 import React,{useEffect,useState} from 'react';
 
@@ -63,8 +65,10 @@ export function StudioProps({project,run,setError,object}){
       </>}
       <CharacterCreator invoke={args=>call(project,args)} {...{info,request,setError}}/>
       <button onClick={()=>pick(false)}>Choose subject image</button>
-      <button onClick={()=>pick(true)}>Choose static GLB / glTF</button>
+      <button onClick={()=>pick(true)}>Choose GLB / glTF</button>
       {object?.source&&<button onClick={()=>input(object.source)}>Use selected source</button>}
+      <CharacterLibrary invoke={args=>call(project,args)} filePath={model?filePath:''} {...{job,object,request,setError}}/>
+      <Reconstruction {...{filePath,model,settings,change,request,setError,info,job}}/>
       {filePath&&<>
         <p title={filePath}>{filePath.split(/[\\/]/).at(-1)}</p>
         {!model&&<>
@@ -76,7 +80,7 @@ export function StudioProps({project,run,setError,object}){
             {[64,96,128,192,256].map(n=><option key={n}>{n}</option>)}
           </select></label>
         </>}
-        <RigControls key={filePath} {...{filePath,model,settings,request,job}}/>
+        {(model||!settings.reconstruction?.engine||settings.reconstruction.engine==='triposr')&&<RigControls key={filePath} {...{filePath,model,settings,request,job}}/>}
         {slider('Keep faces','ratio',.05)}
         <label>Weld distance<input type="number" min="0" max=".05" step=".0001" value={settings.weld} onChange={e=>change('weld',+e.target.value)}/></label>
         {Object.entries({largest:'Keep only largest part',smooth:'Smooth shading',normalize:'Center, ground and fit to 1 m'}).map(([k,label])=><label key={k}><input type="checkbox" checked={settings[k]} onChange={e=>change(k,e.target.checked)}/>{label}</label>)}
@@ -85,11 +89,14 @@ export function StudioProps({project,run,setError,object}){
         </select>
         {settings.material==='solid'&&<input type="color" aria-label="Prop color" value={settings.color} onChange={e=>change('color',e.target.value)}/>}
         {settings.material!=='preserve'&&<>{slider('Metalness','metalness')}{slider('Roughness','roughness')}</>}
-        <button disabled={!model&&(!info?.environments.length||!settings.environment)} onClick={()=>request(model?'cleanup':'generate',{filePath,...settings})}>{model?'Clean a copy':'Generate prop'}</button>
+        <button disabled={!model&&(settings.reconstruction?.engine==='hull'||!info?.environments.length||!settings.environment)} onClick={()=>request(model?'cleanup':'generate',{filePath,...settings})}>{model?'Clean a copy':'Generate prop'}</button>
       </>}
     </fieldset>
     {job.message&&<p role="status">{job.message}{job.status==='running'&&job.downloadedBytes?' · '+Math.floor(job.downloadedBytes/1000000)+' MB':''}</p>}
     {job.status==='running'&&<button onClick={()=>request('cancel',{jobId:job.id})}>Cancel</button>}
+    {job.preparation&&<p>{job.preparation.engine} · {job.preparation.views} views · {job.preparation.methods.join(', ')}</p>}
+    {job.cutoutPath&&<button disabled={active||waiting} onClick={()=>input(job.cutoutPath)}>Use isolated image</button>}
+    {job.mesh&&<p>{job.mesh.holesFilled} holes filled · {job.mesh.nonManifold} non-manifold edges · {job.mesh.uvLayers} UV layers</p>}
     {job.benchmark&&<p>{job.benchmark.device} · {job.benchmark.seconds}s inference · {job.benchmark.peakWorkingSetMB} MB peak process memory · {job.benchmark.peakReservedMB} MB CUDA reserved</p>}
     {job.unriggedPath&&<button disabled={active||waiting} onClick={()=>input(job.unriggedPath)}>Use unrigged copy for guided fitting</button>}
     {job.rig&&<RigReport rig={job.rig}/>}

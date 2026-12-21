@@ -371,6 +371,18 @@ function hyperFramesMedia(template) {
   link(edges, render, 'video', output, 'video');
   return finalize(template, [visuals, compose, render, output], edges, 'Connect generated image/video collections instead of the example collection. Optionally connect a scene plan, narration audio, and transcript or subtitle artifacts to Compose.');
 }
+function studioTemplate(id,name,description,types,ports,outputType,configs={}){
+  return Object.freeze({
+    id,name,description,category:'3D Studio',tags:['3D','Studio','local'],outputType,
+    complexity:types.length>4?'intermediate':'easy',requirements:['Blender and local inputs'],placeholdersRequired:true,
+    nextSteps:['Select local inputs and check the 3D node settings.'],
+    createPipeline(template){
+      const nodes=types.map((type,i)=>node(type,i,configs[i]||{})),edges=[];
+      ports.forEach(([a,out,b,input=out])=>link(edges,nodes[a],out,nodes[b],input));
+      return finalize(template,nodes,edges);
+    }
+  });
+}
 const BUILT_IN_PIPELINE_TEMPLATES = Object.freeze([
   Object.freeze({ id: 'hyperframes-media-scenes', name: 'HyperFrames media scenes', description: 'Turn ordered media into an animated HyperFrames video with optional scene plans, narration, and subtitles.', category: 'Video', tags: Object.freeze(['hyperframes', 'collection', 'narration', 'subtitles']), outputType: 'Video', complexity: 'intermediate', requirements: Object.freeze(['HyperFrames installed and ready', 'Images or video clips selected']), runtimeGroups: Object.freeze([Object.freeze({ id: 'hyperframes-runtime', label: 'HyperFrames', anyOf: Object.freeze([Object.freeze({ kind: 'toolOperation', operationId: PIPELINE_OPERATION_IDS.HYPERFRAMES_RENDER, toolIds: Object.freeze(['hyperframes']) })]) })]), placeholdersRequired: true, nextSteps: Object.freeze(['Add images to Scene images or connect a generated visual collection.', 'Optionally connect a scene plan, narration, and captions to HyperFrames Compose.']), createPipeline: hyperFramesMedia }),
   Object.freeze({ id: 'text-response', name: 'Text response', description: 'Ask a local or cloud language model for a text answer and save the response.', category: 'Text', tags: Object.freeze(['text', 'llm']), outputType: 'Text', complexity: 'easy', requirements: Object.freeze(['Connected text provider or Ollama', 'Model selected before running']), runtimeGroups: Object.freeze([Object.freeze({ id: 'text-runtime', label: 'Connected text provider or Ollama', anyOf: Object.freeze([Object.freeze({ kind: 'providerOperation', operationId: PIPELINE_OPERATION_IDS.LLM_PROMPT }), Object.freeze({ kind: 'toolOperation', operationId: PIPELINE_OPERATION_IDS.LLM_PROMPT, toolIds: Object.freeze(['ollama']) })]) })]), modelSelectionRequired: true, placeholdersRequired: true, nextSteps: Object.freeze(['Enter the real prompt.', 'Choose a provider or Ollama model before running.']), createPipeline: textResponse }),
@@ -390,6 +402,20 @@ const BUILT_IN_PIPELINE_TEMPLATES = Object.freeze([
   Object.freeze({ id: 'face-swap-with-facefusion', name: 'Face swap with FaceFusion', description: 'Swap a source face onto a target image using the existing local FaceFusion image transform path.', category: 'Image', tags: Object.freeze(['image', 'face-swap', 'facefusion', 'transform']), outputType: 'Image', complexity: 'intermediate', requirements: Object.freeze(['FaceFusion installed', 'Source face image selected before running', 'Target image selected before running']), runtimeGroups: Object.freeze([faceFusionRuntime]), placeholdersRequired: true, nextSteps: Object.freeze(['Choose the source face image.', 'Choose the target image.', 'Run the pipeline to create the face-swapped image.']), createPipeline: faceFusionFaceSwap }),
   Object.freeze({ id: 'graph-workflow-from-preset', name: 'Graph workflow from preset', description: 'Run a saved text-to-image graph workflow preset from a text prompt and save its image output.', category: 'Image', tags: Object.freeze(['graph', 'preset']), outputType: 'Image', complexity: 'advanced', requirements: Object.freeze(['Compatible saved Graph Workflow preset', 'Preset tool installed']), requiredPresets: Object.freeze(['graphWorkflow:text-to-image']), runtimeGroups: Object.freeze([Object.freeze({ id: 'graph-workflow-tool', label: 'ComfyUI or InvokeAI', anyOf: Object.freeze([Object.freeze({ kind: 'toolInstalled', toolIds: GRAPH_WORKFLOW_TOOL_IDS })]) })]), placeholdersRequired: true, nextSteps: Object.freeze(['Create or choose a compatible graph workflow preset.', 'Enter the workflow prompt before running.']), createPipeline: graphPreset }),
   Object.freeze({ id: 'styled-prompt-collection-to-images', name: 'Styled prompt collection to image collection', description: 'Map a prompt collection to images with an optional Prompt Style preset left unset for the user to choose.', category: 'Image', tags: Object.freeze(['collection', 'prompt-style']), outputType: 'Image collection', complexity: 'intermediate', requirements: Object.freeze(['Image generation runtime', 'Optional Prompt Style preset']), optionalPresets: Object.freeze(['promptStyle']), runtimeGroups: Object.freeze([localOrCloudImageRuntime]), placeholdersRequired: true, nextSteps: Object.freeze(['Add prompt items to Collection Input.', 'Optionally select a Prompt Style preset on the Map Collection node.']), createPipeline: (template, contextMaps) => promptCollectionImages(template, contextMaps) }),
+  studioTemplate('image-to-3d','Image to 3D mesh','Reconstruct locally with TripoSR or silhouette tools, then simplify and save.',
+    ['imageInput','imageTo3D','meshCleanup','meshOutput'],[[0,'image',1],[1,'mesh',2],[2,'mesh',3]],'Mesh'),
+  studioTemplate('model-turntable','Mesh turntable','Render a rotating GLB or glTF preview.',
+    ['meshInput','studioPreview','videoOutput'],[[0,'mesh',1],[1,'video',2]],'Video',{1:{mode:'turntable',end:71}}),
+  studioTemplate('studio-shot','Review and render a scene','Review a working copy, render and inspect the frames, then deliver a movie.',
+    ['studioScene','studioReview','studioRender','renderReview','renderDelivery','videoOutput'],
+    [[0,'scene',1],[1,'scene',2],[2,'render',3],[3,'render',4],[4,'video',5]],'Video',{2:{mode:'mp4'},4:{format:'video'}}),
+  studioTemplate('studio-speech','Animate a speaking character','Package a skinned actor, apply audio-driven mouth motion and render.',
+    ['meshInput','characterPreparation','studioAssembly','audioInput','facialMotion','applyMotion','studioRender','videoOutput'],
+    [[0,'mesh',1],[1,'character',2,'actor'],[2,'scene',4],[3,'audio',4],[2,'scene',5],[4,'motion',5],[5,'scene',6],[6,'video',7]],'Video',
+    {2:{actions:[{task:'camera',target:'actor',height:1.5,span:1}]},6:{mode:'mp4'}}),
+  studioTemplate('studio-fall','Falling object','Bake a falling box and render the result locally.',
+    ['studioAssembly','studioPhysics','studioRender','videoOutput'],[[0,'scene',1],[1,'scene',2],[2,'video',3]],'Video',
+    {0:{operations:[{op:'add',id:'prop',type:'box',patch:{position:[0,0,2]}},{op:'add',id:'floor',type:'plane'}],actions:[{task:'camera',target:'prop',height:-.5,span:4}]},2:{mode:'mp4',end:48}}),
 ]);
 
 function templateToolIds(template) {

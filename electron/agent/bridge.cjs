@@ -5,9 +5,10 @@ const path = require('path');
 const MAX_BYTES = 2 * 1024 * 1024;
 
 function requestTimeout(method,params) {
-  if(method==='hub_studio_action'&&['diagnose','optimize','handoff','previewContact','shareContact'].includes(params?.action))return 300000;
+  if(method==='hub_studio_action'&&['production','mapMotion','transferMotion','mapBlender','applyBlender','diagnose','optimize','handoff','previewContact','shareContact'].includes(params?.action))return 300000;
   if(method==='hub_secondary_motion'||method==='hub_studio_generation'||method==='hub_hand_animation')return 300000;
   if(method==='hub_capture_setup'||method==='hub_facial_animation')return 360000;
+  if(method==='hub_performance_view'&&params?.action==='body')return 1200000;
   if(method==='hub_performance_view'||method==='hub_performance_edit')return 300000;
   if(method==='hub_editor_interview')return 15*60*1000;
   if(method==='hub_editor_grading')return 180000;
@@ -60,7 +61,12 @@ function createBridge({ dispatch, descriptorPath, sanitizeError = () => 'The age
           }
           socket.setTimeout(requestTimeout(request.method,request.params));
           const data = await dispatch(request.method, request.params || {});
-          const result = JSON.stringify({ ok: true, data });
+          let result = JSON.stringify({ ok: true, data });
+          if(Buffer.byteLength(result)>MAX_BYTES && data?.version===1 && Array.isArray(data.objects) && data.revision){
+            const {objects,reference,...summary}=data;
+            result=JSON.stringify({ok:true,data:{...summary,compact:true,objects:objects.map(({id,name,type,parent})=>({id,name,type,parent})),
+              message:'Large project. Use hub_studio_read with projectId and objectId for paged object data.'}});
+          }
           if (Buffer.byteLength(result) > MAX_BYTES) throw fault('RESULT_TOO_LARGE', 'Request a smaller result or a specific item.');
           socket.end(result + '\n');
         })().catch(error => socket.end(JSON.stringify({ ok: false, error: {

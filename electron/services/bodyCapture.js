@@ -1,0 +1,103 @@
+const T=require('three');
+const {check,last,seconds}=require('../shared/performance.cjs');
+const tracker=require('./motionCapture');
+const {link,stamp}=require('./performanceService');
+const V=(...p)=>new T.Vector3(...p);
+const triple=p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite);
+const midpoint=(a,b)=>a.clone().lerp(b,.5);
+function camera({position,lookAt,fov,up=[0,0,1]}){
+  check(triple(position)&&triple(lookAt)&&triple(up)&&Number.isFinite(fov)&&fov>=5&&fov<=160,'Give each camera a position, lookAt point, up vector and field of view from 5 to 160 degrees.');
+  const origin=V(...position),forward=V(...lookAt).sub(origin).normalize();
+  const right=forward.clone().cross(V(...up)).normalize(),vertical=right.clone().cross(forward);
+  check(right.lengthSq()>.99,'Choose a nonzero viewing direction separate from camera up.');
+  const size=2*Math.tan(fov*Math.PI/360);
+  return ([x,y])=>({origin,dir:forward.clone().addScaledVector(right,(x-.5)*size).addScaledVector(vertical,(.5-y)*size).normalize()});
+}
+// Least distance between calibrated viewing rays, rejecting nearly parallel or rear intersections.
+function intersection(a,b,tolerance){
+  const w=a.origin.clone().sub(b.origin),dot=a.dir.dot(b.dir),den=1-dot*dot;
+  if(den<.0025)return null;
+  const s=(dot*w.dot(b.dir)-w.dot(a.dir))/den,t=dot*s+w.dot(b.dir);
+  if(s<=0||t<=0)return null;
+  const p=a.origin.clone().addScaledVector(a.dir,s),q=b.origin.clone().addScaledVector(b.dir,t);
+  return p.distanceTo(q)<=tolerance?midpoint(p,q):null;
+}
+const ids=[11,12,13,14,15,16,23,24,25,26,27,28];
+function reconstruct(views,settings,count,stats){
+  const {confidence=.55,smoothing=.3,scale=1,yaw=0,tolerance=.12,maxGap=4}=settings;
+  check([confidence,smoothing,scale,yaw,tolerance].every(Number.isFinite)&&confidence>0&&confidence<=1&&smoothing>=0&&smoothing<=.95&&scale>0&&scale<=10&&tolerance>0&&tolerance<=1&&Number.isInteger(maxGap)&&maxGap>=0&&maxGap<=30,'Check capture confidence, smoothing, scale, tolerance and gap length.');
+  const stereo=views.length===2;
+  const rays=stereo?settings.cameras.map(camera):[];
+  const samples=Array.from({length:count},()=>({}));
+  const turn=p=>p.applyAxisAngle(V(0,0,1),yaw*Math.PI/180);
+  for(const id of ids){
+    let prev=null,at=-1;
+    for(let i=0;i<count;i++){
+      const row=views[0][i],a=row?.image?.[id],b=views[1]?.[i]?.image?.[id];
+      if(!(a?.[2]>=confidence)||stereo&&!(b?.[2]>=confidence))continue;
+      let p;
+      if(stereo)p=intersection(rays[0](a),rays[1](b),tolerance);
+      else if(row.world[id][3]>=confidence)p=V(...row.world[id].slice(0,3));
+      if(!p){stats.rejected++;continue;}
+      turn(p).multiplyScalar(scale);
+      if(prev&&i-at<=maxGap+1){
+        p.lerp(prev,smoothing+(1-smoothing)*(1-Math.min(a[2],b?.[2]??1))*.5);
+        for(let j=at+1;j<i;j++){samples[j][id]=prev.clone().lerp(p,(j-at)/(i-at));stats.filled++;}
+      }
+      samples[i][id]=prev=p;at=i;
+    }
+  }
+  const valid=r=>r[23]&&r[24]&&r[11]&&r[12];
+  const base=settings.calibrationFrame==null?samples.findIndex(valid):settings.calibrationFrame-settings.start;
+  check(Number.isInteger(base)&&samples[base]&&valid(samples[base]),'Choose a calibration frame with visible hips and shoulders. Check camera alignment and confidence.');
+  const center=r=>midpoint(r[23],r[24]);
+  const anchor=center(samples[base]);
+  let imageOrigin,pixelScale;
+  if(!stereo){
+    const im=views[0][base].image;
+    const mid=(a,b)=>midpoint(V(a[0],0,-a[1]),V(b[0],0,-b[1]));
+    imageOrigin=mid(im[23],im[24]);
+    const span=imageOrigin.distanceTo(mid(im[11],im[12]));
+    check(span>.015,'Use a larger, upright subject for calibration.');
+    pixelScale=anchor.distanceTo(midpoint(samples[base][11],samples[base][12]))/span;
+  }
+  let prior;
+  for(const [i,row] of samples.entries()){
+    if(!valid(row)){stats.missing.push(i+settings.start);continue;}
+    row[33]=center(row);row[34]=midpoint(row[11],row[12]);
+    if(stereo)row.root=row[33].clone().sub(anchor);
+    else{
+      const [a,b]=[23,24].map(id=>views[0][i]?.image?.[id]);
+      if(a?.[2]>=confidence&&b?.[2]>=confidence){
+        const delta=turn(V((a[0]+b[0])/2,0,-(a[1]+b[1])/2).sub(imageOrigin).multiplyScalar(pixelScale));
+        prior=prior?delta.lerp(prior,smoothing):delta;
+      }
+      row.root=prior?.clone()||V();
+    }
+    if(ids.some(id=>!row[id]))stats.partial.push(i+settings.start);
+  }
+  stats.calibrationFrame=base+settings.start;
+  return samples;
+}
+async function capture(scene,start,end,options,stats){
+  const count=end-start+1,stereo=options.motion==='stereo';
+  const refs=[],views=[];
+  if(stereo){
+    check(Array.isArray(options.cameras)&&options.cameras.length===2,'Supply two calibrated views with synchronized in-points.');
+    for(const c of options.cameras){
+      check(c&&typeof c==='object','Supply two camera descriptions.');camera(c);
+      const ref=await link(c.filePath);
+      check(Number.isFinite(c.inSeconds??0)&&(c.inSeconds??0)>=0,'Use a nonnegative camera sync time.');
+      refs.push({...ref,start,inSeconds:c.inSeconds??0});
+    }
+  }else refs.push(scene.reference);
+  for(const r of refs){
+    check(r&&start>=r.start&&end<=last(r,scene.fps)&&await stamp(r.filePath)===r.version,'Select a range inside each current recording.');
+    const rows=await tracker.detect(r,start,count,scene.fps,false,stereo?undefined:options.crop,false,true);
+    views.push(rows);
+  }
+  for(const r of refs)check(await stamp(r.filePath)===r.version,'A recording changed during capture.');
+  stats.sourceSeconds=refs.map(r=>seconds(r,start,scene.fps));
+  return reconstruct(views,{...options,start},count,stats);
+}
+module.exports={capture,reconstruct,camera,intersection};

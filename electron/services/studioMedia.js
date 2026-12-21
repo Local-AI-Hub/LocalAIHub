@@ -6,10 +6,11 @@ const ext=file=>path.extname(file).toLowerCase();
 function local(file){
   if(!file||!path.isAbsolute(file)||/^[\\/]{2}/.test(file)||file.slice(2).includes(':')||file.includes('\0'))throw Error('Choose a local asset.');
 }
-async function media(file){
+async function media(file,dependencies){
   local(file);
   let remaining=128*1024*1024;
   async function bytes(f){
+    dependencies?.add(f);
     const stat=await fs.stat(f);
     if(!stat.isFile()||(remaining-=stat.size)<0)throw Error('Use a model or image under 128 MB including textures.');
     return fs.readFile(f);
@@ -52,7 +53,7 @@ async function media(file){
   }
   return {model:doc};
 }
-async function bundle(file,dir,clip,pose){
+async function bundle(file,dir,clip,pose,slots=[]){
   const m=await media(file);
   if(pose)await require('./characterService').bake(m.model,pose);
   else if(m.model&&clip!==undefined){
@@ -62,22 +63,39 @@ async function bundle(file,dir,clip,pose){
     else delete m.model.animations;
   }
   const output=path.join(dir,randomUUID()+(m.model?'.gltf':ext(file)));
+  for(const slot of slots){
+    if(!m.model?.materials?.[slot])throw Error('Choose an existing glTF material index.');
+    m.model.materials[slot].name='StudioSlot_'+slot+'_'+randomUUID();
+  }
   if(m.model)await fs.writeJson(output,m.model);
   else await fs.writeFile(output,Buffer.from(m.url.split(',')[1],'base64'));
   return output;
 }
 async function prepare(scene,dir,render=false,settings,signal){
+  if(scene.stage?.hdri){
+    const src=scene.stage.hdri;
+    local(src);
+    const stat=await fs.stat(src);
+    if(!stat.isFile()||stat.size>128*1024*1024)throw Error('Choose a local HDR or EXR file under 128 MB.');
+    const dest=path.join(dir,randomUUID()+path.extname(src));
+    await fs.copyFile(src,dest);
+    scene.stage.hdri=dest;
+  }
   const paths=new Map();
-  for(const o of scene.objects){
+  for(const o of scene.objects.flatMap(o=>[o,...(o.finishes||[])])){
     if(['layer','asset','skeleton'].includes(o.type)&&!o.source)throw Error('Relink empty media references before rendering.');
     for(const key of ['texture','source'])if(o[key]){
       const clip=render&&key==='source'&&o.type!=='layer'?o.clip:undefined;
       const pose=clip===-1&&o.rig?{scene,o,settings,signal}:null;
-      const ref=JSON.stringify([o[key],clip,pose?o.id:null]);
-      if(!paths.has(ref))paths.set(ref,await bundle(o[key],dir,clip,pose));
+      const slot=clip!==undefined?[o.surface?.slot,...(o.finishes||[]).map(v=>v.surface.slot)].filter(i=>i>=0):[];
+      const ref=JSON.stringify([o[key],clip,pose?o.id:null,slot]);
+      if(!paths.has(ref))paths.set(ref,await bundle(o[key],dir,clip,pose,slot));
       o[key]=paths.get(ref);
     }
   }
+}
+function standaloneLamp(scene,o){
+  return o.lamp&&!o.parent&&!o.links?.length&&!scene.objects.some(child=>child.parent===o.id);
 }
 async function library(args,paths,studio,editors){
   const base=paths.librariesRoot||path.join(paths.managedRoot||paths.projectsRoot,'libraries');
@@ -148,14 +166,30 @@ async function library(args,paths,studio,editors){
       }else if(kind==='pose'){
         const {signature,pose}=await snapshot();
         data.signature=signature;data.patch=pose;
-      }else if(kind==='lighting')data.patch={light:scene.light,background:scene.background};
+      }else if(kind==='lighting'){
+        data.patch={light:scene.light,background:scene.background};
+        const {hdri,ambient}=scene.stage||{};
+        data.environment={ambient:ambient??1,hdri:''};
+        if(hdri){
+          local(hdri);
+          if((await fs.stat(hdri)).size>128*1024*1024)throw Error('Choose a smaller environment.');
+          data.environment.hdri='sky'+ext(hdri);
+          await fs.copyFile(hdri,path.join(dir,data.environment.hdri));
+        }
+        data.lamps=scene.objects.filter(o=>standaloneLamp(scene,o)).map(o=>{
+          const {id,type,links,constraintFrames,parent,...settings}=o;
+          return settings;
+        });
+      }
       else{
-        const {id,parent,type,...patch}=obj;
+        const {id,parent,type,links,constraintFrames,aim,...patch}=obj;
         data.type=type;
         data.patch=kind==='material'?{color:obj.color,material:obj.material||{metalness:0,roughness:.65},texture:obj.texture,opacity:obj.opacity}:patch;
         // A standalone object has no other participant. Keep the sampled pose.
-        if(data.patch.rig?.directions)data.patch.rig={...data.patch.rig,directions:data.patch.rig.directions.map(({sharedWith,...d})=>d)};
-        for(const k of ['source','texture'])if(data.patch[k])data.patch[k]=path.basename(await bundle(data.patch[k],dir));
+        if(data.patch.rig?.directions)data.patch.rig={...data.patch.rig,directions:data.patch.rig.directions.map(({sharedWith,studioInteraction,...d})=>d)};
+        for(const part of [data.patch,...(data.patch.finishes||[])]){
+          for(const k of ['source','texture'])if(part[k])part[k]=path.basename(await bundle(part[k],dir));
+        }
       }
       await fs.writeJson(path.join(dir,'preset.json'),data);
     }catch(e){await fs.remove(dir);throw e;}
@@ -164,7 +198,21 @@ async function library(args,paths,studio,editors){
   if(args.action==='usePreset'&&/^[a-f0-9-]{36}$/.test(args.entryId)){
     const dir=path.join(root,args.entryId),file=path.join(dir,'preset.json');
     await safe(root,file);
-    const {kind,patch,type,signature,fps}=await fs.readJson(file);
+    const {kind,patch,type,signature,fps,environment,lamps}=await fs.readJson(file);
+    if(kind==='lighting'&&environment){
+      if(environment.hdri){
+        environment.hdri=path.join(dir,path.basename(environment.hdri));
+        await safe(dir,environment.hdri);
+      }
+      const ops=[{op:'scene',patch:{...patch,stage:{...scene.stage,...environment}}}];
+      const previous=scene.objects.filter(o=>standaloneLamp(scene,o));
+      for(const [i,settings] of lamps.entries()){
+        if(previous[i])ops.push({op:'edit',id:previous[i].id,patch:settings});
+        else ops.push({op:'add',id:randomUUID(),type:'group',patch:settings});
+      }
+      for(const o of previous.slice(lamps.length))ops.push({op:'edit',id:o.id,patch:{visible:false}});
+      return update(ops);
+    }
     if(kind==='action'){
       const current=await snapshot();
       if(current.signature!==signature||fps!==scene.fps)throw Error('Select a matching skeleton and frame rate for this action.');
@@ -186,8 +234,8 @@ async function library(args,paths,studio,editors){
       const rig=require('../shared/character.cjs').keyed(current.rig,{...patch,frame:args.frame??0});
       return update([{op:'edit',id:obj.id,patch:{rig,clip:-1}}]);
     }
-    for(const k of ['source','texture'])if(patch[k]){
-      patch[k]=path.join(dir,path.basename(patch[k]));await safe(dir,patch[k]);
+    for(const part of [patch,...(patch.finishes||[])])for(const k of ['source','texture'])if(part[k]){
+      part[k]=path.join(dir,path.basename(part[k]));await safe(dir,part[k]);
     }
     if(kind==='object')return add(type,patch);
     return update([kind==='lighting'?{op:'scene',patch}:{op:'edit',id:args.objectId,patch}]);
@@ -203,15 +251,16 @@ async function portable(folder,args,studio){
     await safe(folder,file);
     const manifest = await fs.stat(file).catch(() => null);
     if (!manifest?.isFile()) throw Error('Choose the handoff folder containing manifest.json.');
-    if (manifest.size > 1000000) throw Error('Choose a smaller scene manifest.');
+    if (manifest.size > 32000000) throw Error('Choose a smaller scene manifest.');
     let data;
     try { data = await fs.readJson(file); }
     catch { throw Error('Studio could not read manifest.json. Restore the original file or export the handoff again.'); }
     const {format,name,objects,camera,light,background,fps}=data ?? {};
-    if(format!=='studio-1'||!Array.isArray(objects)||objects.length>300)throw Error('Choose a portable Studio scene.');
+    if(format!=='studio-1'||!Array.isArray(objects)||objects.length>1000)throw Error('Choose a portable Studio scene.');
     if (objects.some(o => !o || typeof o !== 'object' || Array.isArray(o)))
       throw Error('The scene contains an invalid object. Export the handoff again.');
-    for(const o of objects)for(const key of ['source','texture'])if(o[key]){
+    for(const item of objects)if(item.finishes!=null&&(!Array.isArray(item.finishes)||item.finishes.some(v=>!v||typeof v!=='object')))throw Error('Invalid portable surfaces.');
+    for(const o of objects.flatMap(o=>[o,...(o.finishes||[])]))for(const key of ['source','texture'])if(o[key]){
       if(!/^[0-9a-f-]{36}\.(gltf|png|jpg|jpeg|webp)$/i.test(o[key]))throw Error('Invalid portable file reference.');
       o[key]=path.join(folder,o[key]);await safe(folder,o[key]);
       try { await media(o[key]); }
@@ -223,7 +272,12 @@ async function portable(folder,args,studio){
         throw error;
       }
     }
-    const scene=require('../shared/studio.cjs').validate({name,objects,camera,light,background,fps});
+    const stage=data.stage;
+    if(stage?.hdri){
+      if(!/^[0-9a-f-]{36}[.](hdr|exr)$/i.test(stage.hdri))throw Error('Invalid environment file.');
+      stage.hdri=path.join(folder,stage.hdri);await safe(folder,stage.hdri);
+    }
+    const scene=require('../shared/studio.cjs').validate({name,objects,camera,light,background,fps,stage});
     // Create only after validating all references and transforms.
     return studio({action:'create',name:scene.name,portableScene:scene});
   }
@@ -234,8 +288,9 @@ async function portable(folder,args,studio){
   try{
     await prepare(scene,target);
     const {name,objects,camera,light,background,fps}=scene;
-    for(const o of objects)for(const k of ['texture','source'])if(o[k])o[k]=path.basename(o[k]);
-    await fs.writeJson(path.join(target,'manifest.json'),{format:'studio-1',name,objects,camera,light,background,fps});
+    for(const o of objects.flatMap(o=>[o,...(o.finishes||[])]))for(const k of ['texture','source'])if(o[k])o[k]=path.basename(o[k]);
+    if(scene.stage?.hdri)scene.stage.hdri=path.basename(scene.stage.hdri);
+    await fs.writeJson(path.join(target,'manifest.json'),{format:'studio-1',stage:scene.stage,name,objects,camera,light,background,fps});
     return {folderPath:target};
   }catch(e){await fs.remove(target);throw e;}
 }

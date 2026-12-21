@@ -467,7 +467,10 @@ export default function App() {
   }
 
   function navigateToTab(tab, target = '') {
-    if(tab==='editors' && activeTab!=='editors'){setEditorEntry(null);editorReturn.current={tab:activeTab,target:''};}
+    if (tab === 'editors' && activeTab !== 'editors') {
+      setEditorEntry(['photoEditor', 'sceneEditor', 'studio'].includes(target) ? { type: target } : null);
+      editorReturn.current = { tab: activeTab, target: '' };
+    }
     setPipelineEntryTarget(tab === 'pipelines' ? target : '');
     if (tab === 'pipelines') {
       setPipelineEntryRevision((current) => current + 1);

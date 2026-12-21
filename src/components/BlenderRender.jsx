@@ -30,7 +30,7 @@ export default function BlenderRender(){
       const next=result.data,report=next.selection;
       if(report&&seen.current!==report.id){
         seen.current=report.id;
-        const s=next.settings;
+        const s=['still','sequence'].includes(next.settings?.format)?next.settings:null;
         setShot(s?{scene:s.scene,camera:s.camera,start:String(s.start),end:String(s.end)}:defaultShot(report,report.active));
         if(s){
           setFormat(s.format);

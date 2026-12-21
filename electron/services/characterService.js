@@ -11,16 +11,20 @@ function world(scene,o,f){
   }
   return m;
 }
-async function inspect(scene,id,frame=0,skin){
+async function inspectFrames(scene,id,frames,skin){
   const o=scene.objects.find(n=>n.id===id);
-  if(!o||!['skeleton','asset'].includes(o.type)||!Number.isInteger(frame)||frame<0||frame>100000)throw Error('Choose a character and valid frame.');
+  if(!o||!['skeleton','asset'].includes(o.type)||!frames.every(frame=>Number.isInteger(frame)&&frame>=0&&frame<=100000))throw Error('Choose a character and valid frame.');
   const {model}=await require('./studioMedia').media(o.source);
   const index=skin??o.rig?.skin??0;
   const solver=character.create(T,model,index);
   const rig=index===(o.rig?.skin??0)?o.rig||{}:{};
   solver.checkRig(rig);
-  const pose=solver.solve(rig,frame,o.curve,world(scene,o,frame));
-  return {skin:index,skins:model.skins.map((s,i)=>s.name||'Skin '+(i+1)),expressions:solver.expressions,bones:solver.bones,suggested:solver.suggested,...pose};
+  const skins=model.skins.map((s,i)=>s.name||'Skin '+(i+1));
+  return frames.map(frame=>({skin:index,skins,expressions:solver.expressions,bones:solver.bones,suggested:solver.suggested,
+    ...solver.solve(rig,frame,o.curve,world(scene,o,frame))}));
+}
+async function inspect(scene,id,frame=0,skin){
+  return (await inspectFrames(scene,id,[frame],skin))[0];
 }
 // Add a temporary glTF animation. The user's source and embedded clips stay unchanged.
 async function bake(doc,{scene,o,settings,signal}){
@@ -92,4 +96,4 @@ async function bake(doc,{scene,o,settings,signal}){
   if(animation.channels.length)doc.animations=[animation];
   else delete doc.animations;
 }
-module.exports={inspect,bake,world};
+module.exports={inspect,inspectFrames,bake,world};

@@ -1,0 +1,239 @@
+// Pipeline adapter. Transforming nodes fork the upstream scene. Workers only
+// receive local, validated inputs and never share the interactive generation ID.
+const fs=require('fs-extra'),path=require('path');
+const {randomUUID,createHash}=require('crypto');
+const {studio}=require('./studioService');
+const stage=require('./studioActions');
+const generation=require('./studioGeneration');
+const {media,portable}=require('./studioMedia');
+const {buildFileArtifact,createTextArtifact,createArtifactCollection,summarizeArtifact}=require('./pipelineArtifactService');
+const {definitions,validate}=require('../shared/studioNodes.cjs');
+const {check}=require('../shared/stage.cjs');
+const pause=()=>new Promise(r=>setTimeout(r,350));
+const pick=(o,keys)=>Object.fromEntries(keys.filter(k=>o?.[k]!==undefined).map(k=>[k,o[k]]));
+const asReport=value=>createTextArtifact(JSON.stringify(value,null,2),{displayName:'Studio report'});
+const open=projectId=>studio({action:'open',projectId});
+const ref=s=>({projectId:s.id,revision:s.revision});
+async function fork(s,name){
+ const {id,revision,missing,canUndo,canRedo,...snapshot}=s;
+ return studio({action:'create',portableScene:{...snapshot,name:name.slice(0,120)}});
+}
+async function modelArtifact(filePath,dir,job){
+ const resources=new Set();
+ const {model}=await media(filePath,resources);
+ check(model?.meshes?.length,'Choose a model containing mesh geometry.');
+ const materials=(model.materials||[]).map(m=>m.name||'Material');
+ const dependencies=[...(model.buffers||[]),...(model.images||[])].length;
+ const positions=model.meshes.flatMap(m=>m.primitives.map(p=>model.accessors?.[p.attributes?.POSITION])).filter(a=>a?.min&&a?.max);
+ const bounds=positions.length?['min','max'].map(key=>[0,1,2].map(i=>positions.reduce((v,a)=>Math[key](v,a[key][i]),positions[0][key][i]))):null;
+ if(!job){
+   // Resolve external buffers and textures before branches can outlive the input.
+   const binary=resources.size===1&&/\.glb$/i.test(filePath);
+   const dest=path.join(dir,randomUUID()+(binary?'.glb':'.gltf'));
+   if(binary)await fs.copyFile(filePath,dest);
+   else await fs.writeJson(dest,model);
+   filePath=dest;
+ }
+ const artifact=await buildFileArtifact(filePath,{kind:'file'});
+ artifact.studio={type:job?.rig?'character':'mesh',units:'meters',localBounds:bounds,materials,
+  embeddedResources:dependencies,skins:model.skins?.length||0,clips:model.animations?.length||0};
+ if(job?.rig)artifact.studio.rig=job.profile||{skin:0,map:job.map};
+ return artifact;
+}
+async function execute({node,input,dir,signal,progress,review}){
+ const {type}=node,c={...definitions[type].configDefaults,...node.config},extra=c.options||{};
+ const invalid=validate(node);
+ if(invalid)throw Error(invalid);
+ signal?.throwIfAborted();
+ await fs.ensureDir(dir);
+ const name=('Pipeline '+path.basename(path.dirname(dir)).slice(-8)+' - '+node.label).slice(0,120);
+ const file=async (value,kind)=>{
+  const target=path.join(dir,kind+'-'+randomUUID()+'.json');
+  await fs.writeJson(target,value);
+  const a=await buildFileArtifact(target,{kind:'file',displayName:name});
+  a.studio={type:kind,...pick(value,['projectId','revision','key'])};
+  return a;
+ };
+ const finish=(outputs,message='Studio step completed.')=>({outputs,message,preview:summarizeArtifact(Object.values(outputs)[0])});
+ const saveScene=async(s,r={})=>finish({scene:await file(ref(s),'scene3d'),report:asReport({...ref(s),...r})});
+ const job=async args=>generation.generateForRun(args,dir,signal,progress);
+ const accept=async(a,context)=>{
+  const choice=await review(a,context);
+  check(choice?.decision==='pass','Studio review was declined.');
+ };
+ if(type==='meshInput'){
+  const mesh=await modelArtifact(c.filePath,dir);
+  return finish({mesh,report:asReport(mesh.studio)});
+ }
+ if(type==='studioFile')return finish({file:{...input('asset'),kind:'file'}});
+ if(['imageTo3D','batchImageTo3D','multiView3D','turntable3D','meshCleanup','characterPreparation'].includes(type)){
+  const images=input('images')?.items?.map(x=>x.artifact.filePath);
+  async function generate(filePath){
+   let args={filePath};
+   if(type==='meshCleanup'){
+    Object.assign(args,pick(c,['weld','ratio','normalize','largest']),pick(extra,['smooth','material','color','metalness','roughness']),
+      {action:'cleanup',repair:pick(c,['holes','smoothing','uv'])});
+   }else if(type==='characterPreparation'){
+    check(['packageCharacter','fit','skeleton'].includes(c.method),'Choose packaging, fitting or a skeleton.');
+    Object.assign(args,{action:c.method,pose:c.pose},pick(extra,['marks','gap','confirmRepair','avatar','name']));
+    if(c.method==='skeleton')args.skeleton={type:c.skeleton,rigid:c.rigid,...pick(extra,['segments','bones','weights'])};
+   }else{
+    const multi=type==='multiView3D',turn=type==='turntable3D';
+    const reconstruction={...pick(c,['isolation','depth','single']),threshold:c.threshold||extra.threshold,engine:multi||turn?'hull':c.engine};
+    if(multi)Object.assign(reconstruction,{images,angles:c.angles?.length?c.angles:undefined});
+    if(turn)Object.assign(reconstruction,pick(c,['count','start','duration','reverse']));
+    Object.assign(args,{action:turn?'turntable':'generate',reconstruction},pick(c,['environment','mode','resolution']),pick(extra,['ratio','weld','normalize','material','color','roughness','metalness']));
+   }
+   const result=await job(args);
+   const model=await modelArtifact(result.filePath,dir,result);
+   const report={...model.studio,...pick(result,['mesh','preparation','benchmark']),...pick(result.rig,['joints','passed','warnings','unweighted','deformations'])};
+   if(result.rig&&!result.rig.passed)await accept(model,{studioWarnings:result.rig.warnings||['Review deformation before use.']});
+   return {model,report,cutout:result.cutoutPath};
+  }
+  if(type==='batchImageTo3D'){
+   check(images?.length,'Supply an image collection.');
+   const models=[],reports=[];
+   for(const image of images){
+    const {model,report}=await generate(image);
+    models.push(model);reports.push(report);
+   }
+   return finish({models:createArtifactCollection(models,{itemKind:'file'}),report:asReport(reports)});
+  }
+  const {model,report,cutout}=await generate(images?.[0]||input('image')?.filePath||input('video')?.filePath||input('mesh')?.filePath);
+  return finish({[type==='characterPreparation'?'character':'mesh']:model,report:asReport(report),
+    ...(cutout?{mask:await buildFileArtifact(cutout,{kind:'image'})}:{})});
+ }
+ if(type==='studioScene'){
+  if(c.folderPath)return saveScene(await portable(c.folderPath,{mode:'open'},studio));
+  const scene=await open(c.projectId);
+  check(!c.revision||scene.revision===c.revision,'The chosen Studio revision changed. Check the input.');
+  return saveScene(await fork(scene,name));
+ }
+ let s;
+ const source=input('scene');
+ if(source){
+  const saved=await fs.readJson(source.filePath);
+  const scene=await open(saved.projectId);
+  check(scene.revision===saved.revision,'The upstream Studio scene changed. Run the input again.');
+  s=await fork(scene,name);
+ }else if(['studioAssembly','studioPreview'].includes(type)){
+  s=await studio({action:'create',name});
+ }
+ const edit=async operations=>{s=await studio({action:'update',...ref(s),operations});};
+ const produce=async (task,settings={},entryId)=>{
+  signal?.throwIfAborted();
+  const r=await stage.action({action:'production',...ref(s),production:{...settings,task},entryId});
+  if(r.revision&&!r.key)s=await open(s.id);
+  return r;
+ };
+ const add=(id,a)=>({op:'add',id,type:a.studio?.rig?'skeleton':'asset',patch:{source:a.filePath,name:id,...(a.studio?.rig?{rig:a.studio.rig,clip:-1}:{})}});
+ if(type==='studioAssembly'){
+  if(!source)await edit([{op:'scene',patch:{fps:c.fps}}]);
+  const assets=['actor','prop','extra'].filter(k=>input(k)).map(k=>add(c[k],input(k)));
+  if(assets.length)await edit(assets);
+  if(c.steps.length)await produce('set',{steps:c.steps});
+  if(c.operations.length)await edit(c.operations);
+  const results=[];
+  for(const step of c.actions){
+   results.push(await produce(step.task,step));
+  }
+  return saveScene(s,{actions:results});
+ }
+ if(type==='studioReview'){
+  await accept(await file(ref(s),'scene3d'),{studioProjectId:s.id});
+  s=await open(s.id);
+  check(!s.missing.length,'Relink missing Studio assets before continuing.');
+  return saveScene(s);
+ }
+ if(type==='studioPhysics'){
+  check(['rigid','cloth','collisions'].includes(c.task),'Choose a simulation or collision scan.');
+  const r=await produce(c.task,{...extra,...pick(c,['id','start','end','floor'])});
+  return saveScene(s,r);
+ }
+
+ const performance=require('./performanceService');
+ async function signature(){
+  const actor=s.objects.find(o=>o.id===c.objectId);
+  check(actor?.rig,'Choose a mapped character in the scene.');
+  const {bones}=await stage.action({action:'rig',...ref(s),objectId:c.objectId,frame:0});
+  return createHash('sha256').update(JSON.stringify([s.fps,bones.map(b=>[b.id,b.name,b.parent])])).digest('hex');
+ }
+ if(type==='motionCapture3D'||type==='facialMotion'){
+  const rig=await signature();
+  const base={objectId:c.objectId,frame:c.start,end:c.end};
+  let draft;
+  if(type==='motionCapture3D'){
+   s=await performance.action({...ref(s),action:'link',filePath:input('video').filePath});
+   draft=await performance.action({...ref(s),action:'capture',...base,mode:c.mode,smoothing:c.smoothing,crop:extra.crop});
+  }else{
+   check(['speech','expression','blink','gaze'].includes(c.action),'Choose a facial performance.');
+   if(c.action==='speech')check(input('audio')||extra.words||extra.phonemes,'Connect audio or supply timed speech.');
+   draft=await require('./facialAnimation').action({...extra,...ref(s),action:c.action,...base,weights:c.weights,filePath:input('audio')?.filePath});
+  }
+  check(draft.plan?.keys?.length,'No usable motion was detected.');
+  const {plan,...report}=draft;
+  return finish({motion:await file({rig,plan},'motion'),report:asReport(report)});
+ }
+ if(type==='applyMotion'||type==='retargetMotion'){
+  let result;
+  if(type==='applyMotion'){
+   const {rig,plan}=await fs.readJson(input('motion').filePath);
+   check(rig===await signature(),'Apply the motion to its matching skeleton and frame rate before retargeting.');
+   result=await performance.action({...ref(s),action:'direct',objectId:c.objectId,plan});
+  }else result=await stage.action({...pick(c,['objectId','sourceId','start','end','at','rootScale','mapping','clip']),...ref(s),action:'transferMotion'});
+  return saveScene(await open(s.id),result);
+ }
+ async function render(options){
+  const {key}=await produce('queue',options);
+  let last='';
+  try{
+   for(;;){
+    const row=await produce('status',{key});
+    if(row.status==='completed')return {...row,revision:s.revision};
+    check(['queued','running'].includes(row.status),row.message||'The Studio render stopped.');
+    const message='Studio '+row.status+' '+(row.progress||0)+' / '+(row.total||'?')+' ('+key+')';
+    if(last!==message){last=message;progress?.({message});}
+    await pause();
+   }
+  }finally{
+   if(signal?.aborted)await stage.action({...ref(s),action:'production',production:{task:'stop',key}}).catch(()=>{});
+  }
+ }
+ async function delivery(row,manifest,format){
+  const actual=row.options.format==='still'?'image':row.options.format==='mp4'?'video':'file';
+  check(!format||format===actual,'Match the delivery format to the upstream render.');
+  return {[actual]:row.filePath?await buildFileArtifact(row.filePath,{kind:actual}):manifest};
+ }
+ if(type==='studioPreview'||type==='studioRender'){
+  if(type==='studioPreview'){
+   check(['thumbnail','turntable'].includes(c.mode),'Choose a preview still or turntable.');
+   await edit([add('model',input('mesh'))]);
+  }
+  const quality={...pick(c,['engine','device','textureLimit','lod','denoise','qc','correct','passes']),...pick(extra,['threads','noise','blur','transparent','bounces'])};
+  const row=await render({...pick(c,['mode','size','samples','start','end']),quality,name});
+  const manifest=await file(row,'renderset');
+  return finish({render:manifest,...await delivery(row,manifest)});
+ }
+ if(type==='renderReview'||type==='renderDelivery'){
+  let manifest=input('render'),row=await fs.readJson(manifest.filePath);
+  s=await open(row.projectId);
+  if(type==='renderDelivery'){
+   const outputs=await delivery(row,manifest,c.format);
+   if(c.videoProjectId)await produce('deliver',{key:row.key,append:c.append,seconds:c.seconds},c.videoProjectId);
+   return finish(outputs);
+  }
+  check(row.options.mode!=='blend','Review a rendered image or movie.');
+  if(c.correct||!row.review){
+   check(s.revision===row.revision,'The render scene changed. Render a fresh copy before reviewing.');
+   row=await render({...row.options,quality:{...row.options.quality,qc:true,correct:c.correct}});
+   manifest=await file(row,'renderset');
+  }
+  check(row.review?.file,'No review measurements were produced.');
+  const measurements=await fs.readJson(row.review.file);
+  const flagged=require('./studioQuality').detect(measurements,s.stage?.shots).map(x=>x.frame);
+  check(!c.failOnIssues||!flagged.length,'Review flagged frames '+flagged.slice(0,20).join(', ')+'.');
+  return finish({render:manifest,report:asReport(row.review),flagged:asReport(flagged)});
+ }
+ throw Error('Choose a Studio pipeline operation.');
+}
+module.exports={execute};

@@ -60,7 +60,42 @@ function createOperations(deps) {
       case 'hub_studio_action':
         if(args.action==='openPortable')return require('../services/studioMedia').portable(args.folderPath,{mode:'open'},deps.studio);
         return require('../services/studioActions').action(args);
-      case 'hub_studio_read': return deps.studio({action:args.projectId?'open':'list',projectId:args.projectId});
+      case 'hub_studio_read': {
+        if(!args.frames){
+          const data=await deps.studio({action:args.projectId?'open':'list',projectId:args.projectId});
+          if(!args.projectId||!args.objectId)return data;
+          const obj=data.objects.find(o=>o.id===args.objectId);
+          if(!obj)throw fault('INVALID_ARGUMENT','Choose a scene object.');
+          const offset=args.offset??0;
+          if(args.channel){
+            const root=args.channel==='pose'?obj.rig:obj;
+            const track=args.layerId?root?.layers?.find(l=>l.id===args.layerId):root;
+            if(!track)throw fault('INVALID_ARGUMENT','Choose a configured track or layer.');
+            const keys=(args.channel==='pose'?track.keys:track.tracks[args.channel])||[];
+            const page=keys.slice(offset,offset+(args.limit??100));
+            return {revision:data.revision,total:keys.length,keys:page,nextOffset:offset+page.length<keys.length?offset+page.length:null};
+          }
+          const json=JSON.stringify(obj),chunk=json.slice(offset,offset+120000);
+          return {revision:data.revision,objectId:obj.id,json:chunk,nextOffset:offset+chunk.length<json.length?offset+chunk.length:null};
+        }
+        if(!args.projectId||!args.objectId||!args.frames.length||args.frames.length>(args.joints?5:180))
+          throw fault('INVALID_ARGUMENT','Choose a project and object with up to 180 samples or five skeleton frames.');
+        const scene=await deps.studio({action:'open',projectId:args.projectId});
+        const o=scene.objects.find(item=>item.id===args.objectId);
+        if(!o)throw fault('INVALID_ARGUMENT','Select an existing scene object.');
+        const {world,inspectFrames}=require('../services/characterService');
+        if(args.joints&&o.clip>=0)throw fault('INVALID_ARGUMENT','Switch from the embedded clip to pose mode to sample joints.');
+        const poses=args.joints?await inspectFrames(scene,o.id,args.frames):null;
+        const {evaluate}=require('../shared/studio.cjs');
+        const samples=[];
+        for(const frame of args.frames){
+          const {position,rotation,scale}=evaluate(o,frame);
+          const sample={frame,position,rotation,scale,worldPosition:world(scene,o,frame).elements.slice(12,15)};
+          if(poses)sample.joints=poses[samples.length].transforms;
+          samples.push(sample);
+        }
+        return {objectId:o.id,revision:scene.revision,samples};
+      }
       case 'hub_studio_edit': return deps.studio(args);
       case 'hub_import_hyperframes_project': return deps.importHyperFramesProject(args);
       case 'hub_discovery': return deps.discover(args.section);

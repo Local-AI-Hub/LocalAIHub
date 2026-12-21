@@ -18,10 +18,11 @@ function options(a={}){
 function settings(a){
   const {marks={},yaw='auto',gap=0,cutHeight=.28,confirmRepair=false}=a;
   check(['auto',0,90,180,270].includes(yaw)&&marks&&typeof marks==='object'&&!Array.isArray(marks)&&
-    Object.entries(marks).every(([k,v])=>['hip','knee','ankle','leg','shoulder','shoulderX','elbow','wrist','armDepth','legDepth'].includes(k)&&Number.isFinite(v)&&Math.abs(v)<=2),'Check the orientation and landmark coordinates.');
+    Object.entries(marks).every(([k,v])=>['hip','knee','ankle','leg','shoulder','shoulderX','elbow','wrist','elbowZ','wristZ','armDepth','legDepth'].includes(k)&&Number.isFinite(v)&&Math.abs(v)<=2),'Check the orientation and landmark coordinates.');
   check(Number.isFinite(gap)&&gap>=0&&gap<=.08&&Number.isFinite(cutHeight)&&cutHeight>=.01&&cutHeight<=.65&&
     (!gap||confirmRepair===true),'Confirm the foot repair and check the gap and height.');
-  return {...options(a.character),marks,yaw,gap,cutHeight,confirmRepair};
+  check(['auto','T','A'].includes(a.pose??'auto'),'Choose an automatic, A or T pose.');
+  return {...options(a.character),pose:a.pose??'auto',marks,yaw,gap,cutHeight,confirmRepair};
 }
 async function templates(root,a){
   const dir=path.join(root,'character-templates');

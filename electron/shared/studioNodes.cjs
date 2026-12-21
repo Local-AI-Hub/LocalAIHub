@@ -1,0 +1,142 @@
+// Shared by the graph validator, MCP discovery and the inspector.
+const definitions={};
+const kinds=['mesh','character','scene3d','motion','renderset'];
+const port=(id,kind=id,required=true,label=id)=>({
+ id,label,required,...(Array.isArray(kind)?{kind:'any',allowedKinds:kind}:{kind})
+});
+const scene=port('scene','scene3d'),mesh=port('mesh'),actor=port('actor','character');
+const model=port('mesh',['mesh','character']),report=port('report','text');
+const images={...port('images','any'),allowedKinds:['image'],collectionBehavior:'only'};
+const extras={options:{}};
+function define(type,label,description,inputPorts,outputPorts,configDefaults={}){
+ definitions[type]={type,label,description,category:outputPorts.length?'3D Studio':'Outputs',
+  inputPorts,outputPorts,configDefaults,terminal:!outputPorts.length};
+}
+const reconstruction={engine:'triposr',environment:'triposr',mode:'lowVram',resolution:96,isolation:'auto',threshold:0,depth:.4,single:false,...extras};
+const render={mode:'still',size:720,samples:4,start:0,end:23,engine:'cycles',device:'cpu',textureLimit:1024,lod:1,denoise:true,qc:true,correct:false,passes:false,...extras};
+const target={objectId:'actor',start:0,end:23,...extras};
+define('meshInput','Mesh Input','Read a local GLB or glTF and bundle its dependencies.',[],[mesh,report],{filePath:''});
+define('imageTo3D','Image to 3D','Reconstruct one image with local TripoSR, rounded silhouette or brightness relief.',[port('image')],[mesh,port('mask','image'),report],reconstruction);
+define('batchImageTo3D','Batch Image to 3D','Convert an ordered collection independently, one local job at a time.',[images],[port('models','collection:file'),report],reconstruction);
+define('multiView3D','Multi-view Reconstruction','Build one visual hull from two to sixteen ordered photographs. Angles are in degrees.',[images],[mesh,port('mask','image'),report],{...reconstruction,engine:'hull',angles:[]});
+define('turntable3D','Turntable Reconstruction','Extract one full revolution from a video in seconds.',[port('video')],[mesh,port('mask','image'),report],{...reconstruction,engine:'hull',count:8,start:0,duration:2,reverse:false});
+define('meshCleanup','Mesh Cleanup','Weld, simplify, repair holes and unwrap a static model.',[mesh],[mesh,report],{weld:.0001,ratio:1,holes:0,smoothing:0,uv:false,normalize:false,largest:false,...extras});
+define('meshOutput','Mesh Output','Save a self-contained model in Outputs.',[model],[],{title:'Model'});
+define('studioFile','3D Artifact to File','Expose a model, scene reference, motion or render manifest as a general file.',[port('asset',kinds)],[port('file')]);
+define('characterPreparation','Character Preparation','Fit a biped, build a skeleton or package a skinned model. Review deformation warnings per model.',[model],[port('character'),report],{method:'packageCharacter',pose:'auto',skeleton:'chain',rigid:false,...extras});
+define('studioScene','Studio Scene Input','Copy a saved scene ID or open a portable Studio folder. Revision zero uses the latest.',[],[scene],{projectId:'',revision:0,folderPath:''});
+define('studioAssembly','Scene Assembly','Add models to a private scene. Use named slots, construction steps and timed actions.',[{...scene,required:false},...['actor','prop','extra'].map(id=>port(id,['character','mesh'],false))],[scene,report],
+ {actor:'actor',prop:'prop',extra:'extra',steps:[],operations:[],actions:[],fps:24});
+define('studioReview','Studio Review','Pause on a private copy. Open it in Studio, edit and approve the saved revision.',[scene],[scene]);
+define('studioPhysics','Physics Bake','Bake rigid objects or cloth, or inspect contacts. Options accept Studio physics parameters.',[scene],[scene,report],{task:'rigid',id:'prop',start:0,end:48,floor:0,...extras});
+define('motionCapture3D','Motion Capture','Extract body or face motion from video against a mapped actor.',[scene,port('video')],[port('motion'),report],{...target,mode:'body',smoothing:.35});
+define('facialMotion','Facial Animation','Draft speech from audio or generate an expression, blink or gaze.',[scene,port('audio','audio',false)],[port('motion'),report],{...target,action:'speech',weights:{jawOpen:.5}});
+define('applyMotion','Apply Motion','Apply captured or facial keys to their matching rig. Retarget through a source actor for other rigs.',[scene,port('motion')],[scene,report],{objectId:'actor'});
+define('retargetMotion','Retarget Motion','Transfer authored motion or an embedded clip between mapped actors. Clip -1 uses authored keys.',[scene],[scene,report],{...target,sourceId:'source',clip:-1,at:0,rootScale:1,mapping:{}});
+define('studioPreview','3D Preview','Create a framed thumbnail or a rotating video directly from a model.',[model],[port('image'),port('video'),port('render','renderset')],{...render,mode:'thumbnail'});
+define('studioRender','Studio Render','Queue a private scene in Blender. Output ports follow the chosen format.',[scene],[port('image'),port('video'),port('file'),port('render','renderset')],render);
+define('renderReview','Render Quality Review','Report exposure and unusual frames. Optionally rerender a corrected copy and retain the original.',[port('render','renderset')],[port('render','renderset'),report,port('flagged','text')],{correct:false,failOnIssues:false});
+define('renderDelivery','Render Delivery','Export a reviewed still, movie, Blender file, sequence or EXR manifest. Optionally append media to Video.',[port('render','renderset')],[port('image'),port('video'),port('file')],{format:'image',videoProjectId:'',append:false,seconds:3});
+function outputs(node){
+ const def=definitions[node.type],cfg={...def.configDefaults,...node.config};
+ const format=node.type==='renderDelivery'?cfg.format:['studioRender','studioPreview'].includes(node.type)?
+  (['still','thumbnail'].includes(cfg.mode)?'image':['mp4','turntable'].includes(cfg.mode)?'video':'file'):null;
+ return def.outputPorts.filter(p=>!format||p.id==='render'||p.id===format);
+}
+// The inspector, assistant schemas and preflight all use these per-node rules.
+// Shared field names such as mode and engine have different domains by node.
+const choice=(...values)=>({enum:values});
+const range=(minimum,maximum,type='number')=>({type,minimum,maximum});
+const integer=(min,max)=>range(min,max,'integer');
+const frames={start:integer(0,100000),end:integer(0,100000)};
+const materialOptions={material:choice('vertex','preserve','solid'),metalness:range(0,1),roughness:range(0,1)};
+const meshLimits={ratio:range(.05,1),weld:range(0,.05)};
+const assemblyActions=choice('attach','transfer','reach','sit','hinge','unlink','place','camera','dialogue','cuts','light','environment','surface','collect');
+const reconstructionRules={
+ options:{properties:{...materialOptions,...meshLimits,normalize:{type:'boolean'}}},
+ engine:choice('triposr','rounded','relief'),environment:choice('triposr','forge'),
+ mode:choice('lowVram','cpu'),resolution:choice(64,96,128,192,256),
+ isolation:choice('auto','alpha','border','subject'),threshold:range(0,1),
+ depth:{exclusiveMinimum:0,maximum:1}
+};
+const hull={...reconstructionRules,engine:choice('hull')};
+const renderRules={
+ ...frames,mode:choice('still','mp4','sequence','blend','turntable'),engine:choice('cycles','eevee'),
+ device:choice('cpu','auto','cuda','optix','hip','oneapi','metal'),size:integer(64,3840),
+ samples:integer(1,128),textureLimit:integer(64,8192),lod:range(.01,1),
+ options:{properties:{threads:integer(1,64),noise:range(.001,1),bounces:integer(0,32),
+  transparent:{type:'boolean'},blur:{type:'boolean'}}}
+};
+const rules={
+ imageTo3D:reconstructionRules,batchImageTo3D:reconstructionRules,
+ multiView3D:{...hull,angles:{maxItems:16,items:range(-3600,3600)}},
+ turntable3D:{...hull,count:integer(3,16),start:{minimum:0},duration:{exclusiveMinimum:0,maximum:600}},
+ meshCleanup:{holes:integer(0,100),smoothing:integer(0,10),...meshLimits,
+  options:{properties:{...materialOptions,smooth:{type:'boolean'}}}},
+ characterPreparation:{options:{properties:{segments:integer(2,32)}},method:choice('packageCharacter','fit','skeleton'),pose:choice('auto','A','T'),
+  skeleton:choice('chain','quadruped','creature','mechanical','custom')},
+ studioScene:{revision:{type:'integer',minimum:0}},
+ studioAssembly:{fps:integer(1,120),steps:{maxItems:32},actions:{maxItems:100,items:{type:'object',required:['task'],properties:{task:assemblyActions}}},operations:{maxItems:100}},
+ studioPhysics:{...frames,task:choice('rigid','cloth','collisions'),floor:{...range(-1000,1000),type:['number','null']},
+  options:{properties:{gravity:range(0,50),mass:range(.001,10000),quality:integer(2,32),friction:range(0,1),
+   bounce:range(0,1),pin:choice('none','edge','corners'),grid:integer(4,28),bending:range(0,100),
+   radius:range(.001,1),tolerance:range(0,.5),self:{type:'boolean'}}}},
+ motionCapture3D:{...frames,mode:choice('body','face'),smoothing:range(0,.95)},
+ facialMotion:{...frames,action:choice('speech','expression','blink','gaze')},
+ retargetMotion:{...frames,clip:{type:'integer',minimum:-1},at:integer(0,99999),rootScale:range(0,100)},
+ studioPreview:{...renderRules,mode:choice('thumbnail','turntable')},studioRender:renderRules,
+ renderDelivery:{format:choice('image','video','file'),seconds:range(.01,3600)}
+};
+function choices(type){
+ return Object.fromEntries(Object.entries(rules[type]||{}).filter(([,rule])=>rule.enum).map(([key,rule])=>[key,rule.enum]));
+}
+function fieldError(name,value,rule){
+ if(rule.enum&&!rule.enum.includes(value))return 'Choose '+name+' from '+rule.enum.join(', ')+'.';
+ if(rule.type==='integer'&&!Number.isInteger(value))return 'Use a whole number for '+name+'.';
+ if(rule.type==='number'&&!Number.isFinite(value))return 'Enter a number for '+name+'.';
+ if(rule.type==='boolean'&&typeof value!=='boolean')return 'Turn '+name+' on or off.';
+ if(typeof value==='number'&&(value<rule.minimum||value>rule.maximum||value<=rule.exclusiveMinimum)){
+  const low=rule.exclusiveMinimum!==undefined?'above '+rule.exclusiveMinimum:'at least '+rule.minimum;
+  return 'Set '+name+' to '+low+(rule.maximum===undefined?'':' and at most '+rule.maximum)+'.';
+ }
+ if(rule.maxItems!==undefined&&value.length>rule.maxItems)return 'Use at most '+rule.maxItems+' entries for '+name+'.';
+ for(const [key,sub] of Object.entries(rule.properties||{})){
+  if(Object.hasOwn(value,key)){
+   const error=fieldError(key,value[key],sub);
+   if(error)return error;
+  }
+ }
+}
+function validate(node){
+ const defaults=definitions[node.type].configDefaults;
+ const c={...defaults,...node.config};
+ for(const [key,def] of Object.entries(defaults)){
+  const value=c[key];
+  if(value===null&&rules[node.type]?.[key]?.type?.includes('null'))continue;
+  if(value===null||typeof value!==typeof def||Array.isArray(value)!==Array.isArray(def)||
+     (typeof def==='number'&&!Number.isFinite(value)))return 'Check the '+key+' setting.';
+  const rule=rules[node.type]?.[key];
+  if(rule){
+   const error=fieldError(key,value,rule);
+   if(error)return error;
+  }
+ }
+ const length=c.end-c.start+1;
+ if(node.type==='studioPhysics'){
+  const max={rigid:600,cloth:120,collisions:300}[c.task];
+  if(length>max||length<2&&c.task!=='collisions')return 'Choose '+(c.task==='collisions'?1:2)+' to '+max+' frames for this physics operation.';
+ }
+ if(['studioRender','studioPreview'].includes(node.type)&&!['still','thumbnail'].includes(c.mode)&&length>10000)return 'Render up to 10,000 frames at a time.';
+ if(['facialMotion','motionCapture3D'].includes(node.type)&&length>600)return 'Choose up to 600 performance frames.';
+ if(node.type==='retargetMotion'&&(length>6000||c.end>=100000||c.at+length>100000))return 'Transfer up to 6,000 frames and stay below frame 100,000.';
+ if(node.type==='multiView3D'&&(!Array.isArray(c.angles)||c.angles.length===1||c.angles.length>16||!c.angles.every(v=>Number.isFinite(v)&&Math.abs(v)<=3600)))return 'Use automatic angles or enter one angle per view.';
+ if(node.type==='meshInput'&&!/\.(glb|gltf)$/i.test(c.filePath||''))return 'Choose a local GLB or glTF model.';
+ if(node.type==='studioScene'&&!c.projectId&&!c.folderPath)return 'Choose a Studio scene or portable folder.';
+ if(c.options&&(!Object.keys(c.options).every(k=>!['__proto__','constructor','prototype'].includes(k))||typeof c.options!=='object'||Array.isArray(c.options)))return 'Use a JSON object for additional settings.';
+ if(c.start!=null&&c.end!=null&&(!Number.isInteger(c.start)||!Number.isInteger(c.end)||c.start<0||c.end<c.start))return 'Choose an ordered frame range.';
+ if(node.type==='studioAssembly'){
+  if(![c.operations,c.actions,c.steps].every(a=>a.every(x=>x&&typeof x==='object'&&!Array.isArray(x))))return 'Supply an object for each scene edit.';
+  if(c.actions.some(step=>!assemblyActions.enum.includes(step.task)))return 'Choose a scene layout or interaction action.';
+ }
+}
+module.exports={definitions,kinds,outputs,validate,rules,choices};

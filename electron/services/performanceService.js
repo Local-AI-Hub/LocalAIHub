@@ -183,6 +183,8 @@ async function action(args){
     check(args.revision===scene.revision,'Supply the current revision.');
     return studio({action:'update',projectId:scene.id,revision:scene.revision,operations:[operation]});
   }
+  if(args.action==='body')return require('./bodyDirector').draft(scene,args);
+  if(args.action==='place')return require('./bodyDirector').place(scene,args);
   if(['direct','check','capture','polish'].includes(args.action))return motion(scene,args,commit);
   if(args.action==='link'){
     const next=await link(args.filePath,args.keep?r:null);
@@ -208,4 +210,4 @@ async function action(args){
   reference(next);
   return commit({op:'scene',patch:{reference:next}});
 }
-module.exports={action,review:(scene,o,start,end,observe)=>motion(scene,{action:'check',objectId:o.id,frame:start,end},null,observe)};
+module.exports={action,plan,stamp,link,motion,review:(scene,o,start,end,observe)=>motion(scene,{action:'check',objectId:o.id,frame:start,end},null,observe)};

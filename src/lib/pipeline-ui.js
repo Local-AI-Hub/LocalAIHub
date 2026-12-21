@@ -33,6 +33,7 @@ const NODE_PALETTE_CATEGORY_ORDER = [
   'AI Steps',
   'Flow',
   'Deterministic Media Operations',
+  '3D Studio',
   'Outputs',
 ];
 

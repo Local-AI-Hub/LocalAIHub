@@ -2,7 +2,7 @@ import React,{useRef,useState} from 'react';
 
 export function SecondaryTools({project,object,range,invoke,onDraft,setError}){
   const [info,show]=useState(null),[pending,wait]=useState(false);
-  const [controls,set]=useState({preset:'hair',strength:1,wind:[0,0,0],radius:.2});
+  const [controls,set]=useState({preset:'hair',gust:0,gustHz:1,bodyRadius:0,thickness:0,strength:1,wind:[0,0,0],radius:.2});
   const [root,choose]=useState(''),[tip,end]=useState(''),[floor,ground]=useState(false);
   const latest=useRef();
   latest.current=project.revision;
@@ -51,6 +51,10 @@ export function SecondaryTools({project,object,range,invoke,onDraft,setError}){
       {slider('gravity','Gravity (m/s²)',0,30,.01)}
       {slider('swing','Swing limit (°)',0,120,1)}
       {slider('strength','Strength',0,1,.01)}
+      {slider('gust','Gust acceleration',0,30,.1)}
+      {slider('gustHz','Gust frequency (Hz)',.05,10,.05)}
+      {slider('bodyRadius','Body joint radius (m)',0,1,.005)}
+      {slider('thickness','Strand radius (m)',0,.25,.001)}
       <small>Wind acceleration (m/s²)</small>
       <div className="studio-vector">{controls.wind.map((v,i)=><label key={i}>{'XYZ'[i]}
         <input type="number" step=".1" min="-30" max="30" value={v} onChange={e=>change('wind',controls.wind.map((x,j)=>j===i?+e.target.value:x))}/>

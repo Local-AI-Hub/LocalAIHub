@@ -43,6 +43,13 @@ if j['largest']:
         if len(group)>len(best):best=group
     bmesh.ops.delete(bm,geom=[v for v in bm.verts if v not in best],context='VERTS')
 if not bm.faces:raise ValueError('No surface')
+repair=j.get('repair',{})
+boundary=[e for e in bm.edges if e.is_boundary]
+filled=0
+if repair.get('holes') and boundary:
+    filled=len(bmesh.ops.holes_fill(bm,edges=boundary,sides=repair['holes'])['faces'])
+for _ in range(repair.get('smoothing',0)):
+    bmesh.ops.smooth_vert(bm,verts=[v for v in bm.verts if not v.is_boundary],factor=.35,use_axis_x=True,use_axis_y=True,use_axis_z=True)
 bmesh.ops.recalc_face_normals(bm,faces=list(bm.faces))
 if j['normalize']:
     lo=Vector(min(v.co[i] for v in bm.verts) for i in range(3))
@@ -58,6 +65,20 @@ if j['ratio']<1:
     mod.ratio=j['ratio']
     bpy.ops.object.modifier_apply(modifier=mod.name)
 if not obj.data.polygons:raise ValueError('No faces after reduction')
+if repair.get('uv'):
+    if len(obj.data.polygons)>200000:
+        print('HUB_STAGE Reduce the mesh below 200,000 faces before unwrapping',flush=True)
+        raise ValueError('Reduce the mesh before unwrapping')
+    uv=obj.data.uv_layers.new(name='StudioUV')
+    obj.data.uv_layers.active=uv
+    bpy.ops.object.mode_set(mode='EDIT')
+    bpy.ops.mesh.select_all(action='SELECT')
+    bpy.ops.uv.smart_project(island_margin=.012)
+    bpy.ops.object.mode_set(mode='OBJECT')
+audit=bmesh.new()
+audit.from_mesh(obj.data)
+bad=sum(not e.is_manifold for e in audit.edges)
+audit.free()
 if j['material']!='preserve':
     mat=bpy.data.materials.new('Studio surface')
     mat.use_nodes=True
@@ -81,4 +102,4 @@ obj.name='Studio prop'
 bpy.ops.object.select_all(action='DESELECT')
 obj.select_set(True)
 bpy.ops.export_scene.gltf(filepath=j['output'],export_format='GLB',use_selection=True,export_animations=False,export_cameras=False,export_lights=False)
-print('HUB_RESULT '+json.dumps(dict(before=before,faces=len(obj.data.polygons),vertices=len(obj.data.vertices))),flush=True)
+print('HUB_RESULT '+json.dumps(dict(before=before,faces=len(obj.data.polygons),vertices=len(obj.data.vertices),holesFilled=filled,nonManifold=bad,uvLayers=len(obj.data.uv_layers))),flush=True)

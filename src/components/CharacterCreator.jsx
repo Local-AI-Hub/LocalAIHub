@@ -4,6 +4,7 @@ const defaults={gender:.5,height:.5,weight:.5,muscle:.5,proportions:.5,roughness
   skin:'#bf8666',top:'#227787',bottom:'#263654',boots:'#332820'};
 export function CharacterCreator({invoke,info,request,setError}){
   const [character,set]=useState(defaults),[rows,list]=useState([]),[name,title]=useState('');
+  const [hair,style]=useState('crop'),[hairColor,dye]=useState('#452a22');
   const change=(k,v)=>set(c=>({...c,[k]:v}));
   async function refresh(){
     try{list((await invoke({action:'characters'})).templates);}catch(e){setError(e.message);}
@@ -13,7 +14,7 @@ export function CharacterCreator({invoke,info,request,setError}){
     catch(e){setError(e.message);}
   }
   return <details onToggle={e=>{if(e.target.open)refresh();}}>
-    <summary>MPFB character creator</summary>
+    <summary>Character creator · Modular or MPFB</summary>
     {!info?<p>Check local setup above to detect Blender and MPFB.</p>:info.mpfb?
       <p>MPFB {info.mpfb.version} · Blender {info.mpfb.blender} · Mixamo rig</p>:
       <p>Install MPFB from Blender Extensions, then check local setup.</p>}
@@ -31,34 +32,42 @@ export function CharacterCreator({invoke,info,request,setError}){
     <input value={name} placeholder="Template name" maxLength={80} onChange={e=>title(e.target.value)}/>
     <button disabled={!name.trim()} onClick={save}>Save template</button>
     <button onClick={()=>set(defaults)}>Reset</button>
-    <button disabled={!info?.mpfb} onClick={()=>request('character',{character})}>Build character</button>
+    <label>Modular hairstyle<select value={hair} onChange={e=>style(e.target.value)}>
+      {['none','crop','long','buns'].map(k=><option key={k}>{k}</option>)}
+    </select></label>
+    <label>Hair color<input type="color" value={hairColor} onChange={e=>dye(e.target.value)}/></label>
+    <p>Modular figures use Blender without extensions. Gender applies only to MPFB.</p>
+    <button onClick={()=>request('avatar',{character,avatar:{hair,hairColor},...(name.trim()?{name}:{})})}>Build modular figure</button>
+    <button disabled={!info?.mpfb} onClick={()=>request('character',{character})}>Build MPFB character</button>
   </details>;
 }
 
 export function RigControls({filePath,model,settings,request,job}){
   const [marks,set]=useState({}),[yaw,turn]=useState('auto'),[repair,enable]=useState(false);
+  const [pose,setPose]=useState('auto');
   const [gap,width]=useState(.016),[cutHeight,height]=useState(.28);
   const [analysis,track]=useState(null),[outline,draw]=useState([]);
   useEffect(()=>{
     if(job.id===analysis&&job.status==='completed'&&job.rig?.marks){set(job.rig.marks);draw(job.rig.front||[]);}
   },[job,analysis]);
   const {mode,resolution,environment}=settings;
-  const args={filePath,mode,resolution,environment,yaw,marks,...(repair?{gap,cutHeight,confirmRepair:true}:{})};
+  const args={filePath,mode,resolution,environment,reconstruction:settings.reconstruction,yaw,pose,marks,...(repair?{gap,cutHeight,confirmRepair:true}:{})};
   const m=marks;
   return <details>
     <summary>{model?'Guided humanoid rig':'Experimental image to character'}</summary>
-    <p>Use an upright, symmetrical T-pose with separated feet. The fitted copy is 2 m tall. Prop cleanup controls below do not apply.</p>
+    <p>Use an upright, symmetrical A or T pose with separated feet. The fitted copy is 2 m tall. Prop cleanup controls below do not apply.</p>
+    <label>Rest pose<select value={pose} onChange={e=>{setPose(e.target.value);set({});}}><option value="auto">Automatic</option><option value="A">A pose</option><option value="T">T pose</option></select></label>
     <label>Turn around Z<select value={yaw} onChange={e=>{turn(e.target.value==='auto'?'auto':+e.target.value);set({});}}>
       {['auto',0,90,180,270].map(v=><option key={v}>{v}</option>)}</select></label>
-    {model&&<button onClick={async()=>track((await request('analyze',{filePath,yaw}))?.id)}>Analyze and suggest joints</button>}
+    {model&&<button onClick={async()=>track((await request('analyze',{filePath,yaw,pose}))?.id)}>Analyze and suggest joints</button>}
     {m.hip!=null&&<>
       <svg viewBox="-130 -210 260 220" width="100%" aria-label="Front view of fitted joint landmarks">
         <path d={outline.map(([x,z])=>'M'+100*x+' '+(-100*z)+'h1').join(' ')} stroke="#8b9db6" strokeWidth="2"/>
         <g stroke="currentColor" strokeWidth="2" fill="none">
           <path d={'M0 -200 V'+(-100*m.hip)}/>
           {[-1,1].map(s=><g key={s} transform={'scale('+s+' 1)'}>
-            <path d={'M0 '+(-100*m.shoulder)+' H'+(100*m.wrist)+' M0 '+(-100*m.hip)+' H'+(100*m.leg)+' V'+(-100*m.ankle)}/>
-            {[[m.shoulderX,m.shoulder],[m.elbow,m.shoulder],[m.wrist,m.shoulder],[m.leg,m.hip],[m.leg,m.knee],[m.leg,m.ankle]].map(([x,z],i)=>
+            <path d={'M0 '+(-100*m.shoulder)+' L'+100*m.elbow+' '+(-100*(m.elbowZ??m.shoulder))+' L'+100*m.wrist+' '+(-100*(m.wristZ??m.shoulder))+' M0 '+(-100*m.hip)+' H'+(100*m.leg)+' V'+(-100*m.ankle)}/>
+            {[[m.shoulderX,m.shoulder],[m.elbow,m.elbowZ??m.shoulder],[m.wrist,m.wristZ??m.shoulder],[m.leg,m.hip],[m.leg,m.knee],[m.leg,m.ankle]].map(([x,z],i)=>
               <circle key={i} cx={100*x} cy={-100*z} r="4" fill="#32c8ae"/>)}
           </g>)}
         </g>
@@ -82,6 +91,10 @@ export function RigControls({filePath,model,settings,request,job}){
 export function RigReport({rig}){
   return <div>
     {rig.after&&<p>{rig.after.vertices} vertices · {rig.after.components} parts · {rig.after.nonManifold} non-manifold edges · lower midline crossings {rig.before.crossings} → {rig.after.crossings}</p>}
+    {rig.pose&&<p>Detected rest pose · {rig.pose}</p>}
+    {rig.deformations&&<details><summary>{rig.joints} joints · {rig.unweighted} weight errors · {rig.corrections} corrections</summary>
+      {Object.entries(rig.deformations).map(([name,v])=><p key={name}>{name} · {v.displacement.toFixed(3)} m moved · {v.stretch.toFixed(2)}× peak edge stretch</p>)}
+    </details>}
     {rig.tests&&<>
       <p>{rig.joints} joints · {rig.unweighted} unweighted vertices</p>
       <small>Movement in cm · driven / opposite side</small>

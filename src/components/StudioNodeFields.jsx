@@ -1,0 +1,60 @@
+import React,{useEffect,useState} from 'react';
+import schema from '../../electron/shared/studioNodes.cjs';
+import capabilities from '../../electron/shared/pipelineCapabilities.cjs';
+
+const labels={id:'Selected object ID',objectId:'Actor ID',sourceId:'Source actor ID',actor:'Actor slot ID',prop:'Prop slot ID',extra:'Extra slot ID',
+ projectId:'Studio scene',folderPath:'Or portable folder',revision:'Revision (0 for latest)',fps:'Frames per second',lod:'Mesh ratio',qc:'Check frames',passes:'Multilayer EXR',
+ videoProjectId:'Video project ID (optional)',clip:'Clip index (-1 for authored keys)',at:'Destination frame',options:'Additional settings',single:'Largest foreground only',
+ depth:'Thickness',threshold:'Mask threshold (0 for automatic)',filePath:'Model path',device:'Cycles device',uv:'Generate and pack UVs'};
+function JsonField({value,change}){
+ const [draft,set]=useState(null),[invalid,warn]=useState(false);
+ return <><textarea className="store-input w-full font-mono text-xs" rows={3} value={draft??JSON.stringify(value,null,2)}
+   onBlur={()=>{if(!invalid)set(null);}}
+   onChange={e=>{
+    const raw=e.target.value;set(raw);
+    try{
+     const x=JSON.parse(raw);
+     if(x&&typeof x==='object'&&Array.isArray(x)===Array.isArray(value)){change(x);warn(false);return;}
+    }catch{ /* keep incomplete input */ }
+    warn(true);
+   }}/>
+   {invalid&&<span className="text-amber-200">Incomplete JSON. The last valid settings still apply.</span>}</>;
+}
+export default function StudioNodeFields({node,update}){
+ const [scenes,setScenes]=useState([]),[message,note]=useState(''),[busy,wait]=useState(false);
+ const {type,config:c}=node,render=['studioPreview','studioRender'].includes(type);
+ const catalog=schema.choices(type);
+ useEffect(()=>{
+  if(type!=='studioScene')return;
+  let live=true;
+  window.localAIHub.editorProjects.studio({action:'list'}).then(r=>{if(live&&r.ok)setScenes(r.data);});
+  return ()=>{live=false;};
+ },[type]);
+ async function discover(){
+  wait(true);
+  try{
+   const r=await window.localAIHub.editorProjects.performance({action:'generation',options:{action:'discover'}});
+   note(r.ok?capabilities.studioReadiness(node,r.data):r.message);
+  }catch{note('Could not inspect local Studio tools.');}finally{wait(false);}
+ }
+ const fields=schema.definitions[type].configDefaults;
+ return <div className="space-y-3 text-sm">
+  <p className="text-slate-300">{schema.definitions[type].description}</p>
+  {('environment' in fields||render||['characterPreparation','meshCleanup','studioPhysics'].includes(type))&&<button className="ghost-button" disabled={busy} onClick={discover}>{busy?'Checking local tools…':'Check local requirements'}</button>}
+  {message&&<p role="status">{message}</p>}
+  {type==='meshInput'&&<button className="ghost-button" onClick={async()=>{const r=await window.localAIHub.editorProjects.studioFile('model');if(r.ok&&r.data)update({filePath:r.data});else if(!r.ok)note(r.message);}}>Choose GLB or glTF</button>}
+  {Object.entries(fields).map(([k,def])=>{
+   if(type==='studioPhysics'&&c.task==='collisions'&&['id','floor'].includes(k)||k==='engine'&&def==='hull'||k==='device'&&c.engine==='eevee'||k==='mode'&&!render&&c.engine&&c.engine!=='triposr'||k==='pose'&&c.method!=='fit'||['skeleton','rigid'].includes(k)&&c.method!=='skeleton'||k==='weights'&&c.action!=='expression')return null;
+   const value=c[k]??def,change=x=>update({[k]:x});
+   const title=type==='turntable3D'&&['start','duration'].includes(k)?k+' (seconds)':labels[k]||k[0].toUpperCase()+k.slice(1);
+   return <label key={k} className="block space-y-1"><span>{title}</span>
+    {k==='projectId'?<select className="store-input w-full" value={value} onChange={e=>update({projectId:e.target.value,folderPath:'',revision:0})}><option value="">Choose scene</option>{scenes.map(s=><option key={s.id} value={s.id}>{s.name} · v{s.revision}</option>)}</select>:
+     catalog[k]?<select className="store-input w-full" value={value} onChange={e=>change(typeof def==='number'?+e.target.value:e.target.value)}>{catalog[k].map(v=><option key={v} value={v}>{v}</option>)}</select>:
+     typeof def==='boolean'?<input className="ml-2" type="checkbox" checked={value} onChange={e=>change(e.target.checked)}/>:
+     typeof def==='object'?<JsonField key={node.id} value={value} change={change}/>:
+     <input className="store-input w-full" type={typeof def==='number'?'number':'text'} min={schema.rules[type]?.[k]?.minimum} max={schema.rules[type]?.[k]?.maximum} step={schema.rules[type]?.[k]?.type==='integer'?1:'any'} value={value} onChange={e=>change(typeof def==='number'?+e.target.value:e.target.value)}/>}
+   </label>;
+  })}
+  {type==='studioAssembly'&&<small>Steps build the set. Operations edit IDs. Actions run interactions and camera moves in order. Example: {JSON.stringify([{task:'camera',target:'actor',height:1.5}])}</small>}
+ </div>;
+}

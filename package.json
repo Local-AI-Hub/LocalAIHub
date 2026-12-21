@@ -1,6 +1,6 @@
 {
   "name": "local-ai-hub",
-  "version": "0.69.0",
+  "version": "0.70.0",
   "description": "Windows desktop manager for local AI tools",
   "author": "Local AI Hub",
   "private": true,
@@ -19,6 +19,9 @@
     "verify:manifest": "node scripts/sign-tools-manifest.js --verify",
     "verify:launch-modes": "node scripts/verify-launch-modes.js",
     "verify:primary-alpha": "node scripts/verify-primary-alpha.js",
+    "verify:reconstruction": "node scripts/verify-reconstruction.js",
+    "verify:body-direction": "node scripts/verify-body-direction.js",
+    "verify:face-direction": "node scripts/verify-face-direction.js",
     "verify:character": "node scripts/verify-character.js",
     "verify:studio-production": "node scripts/verify-studio-production.js",
     "verify:studio-3d": "node scripts/verify-studio-3d.js",

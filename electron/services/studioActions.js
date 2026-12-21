@@ -10,16 +10,25 @@ function settings(scene,args){
   const size=thumbnail?384:args.size??960,samples=args.samples??4;
   if(![start,end,size,samples].every(Number.isInteger)||start<0||end>100000||end<start||end-start>=10000||size<64||size>3840||samples<1||samples>128)
     throw Error('Check frame range, resolution (64 to 3840) and samples (1 to 128).');
-  return {mode,start,end,size,samples,fps:scene.fps,format:thumbnail?'still':spin?'mp4':mode};
+  return {quality:require('./studioPipeline').quality(args.quality),mode,start,end,size,samples,fps:scene.fps,format:thumbnail?'still':spin?'mp4':mode};
 }
 async function action(args){
   const paths=require('./configService').getAppPaths(),editors=require('./editorProjectService');
-  async function send(filePath){
+  if(['mapMotion','transferMotion','mapBlender','applyBlender','extractRig'].includes(args.action)){
+    const scene=await studio({action:'open',projectId:args.projectId});
+    if(scene.revision!==args.revision)throw Error('Reload the scene before transferring motion.');
+    const transfer=require('./studioTransfer');
+    if(args.action.endsWith('Motion'))return transfer.transfer(scene,args,studio);
+    return transfer.blenderJob(scene,args,jobs,await findBlender());
+  }
+  async function send(filePath,seconds){
     const video=await editors.open(args.entryId);
     if(video.type!=='sceneEditor')throw Error('Choose a video project.');
+    if(seconds)return editors.change({projectId:video.id,revision:video.revision,action:'appendStudioRender',filePath,seconds}).then(v=>({filePath,videoRevision:v.revision}));
     await editors.change({projectId:video.id,revision:video.revision,action:'importMedia',files:[filePath]});
     return {filePath};
   }
+  if(args.action==='production')return require('./studioPipeline').production(args,{jobs,paths,studio,settings,findBlender,send});
   if(args.action==='sharePhoto'){
     const result=await editors.sharedPhoto(args);
     return args.entryId?send(result.filePath):result;
@@ -82,4 +91,4 @@ async function blender(args){
   if(!selectionId||!scene||!camera)throw Error('Inspect the file and select a scene and camera first.');
   return jobs.start(app,{selectionId,scene,camera,start,end,format,draft});
 }
-module.exports={settings,action,blender,blenderTool,setJobs:value=>{jobs=value;}};
+module.exports={busy:()=>!!jobs?.busy(),settings,action,blender,blenderTool,setJobs:value=>{jobs=value;}};

@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {BodyDirector} from './BodyDirector';
 import {SecondaryTools} from './SecondaryTools';
 import {HandTools} from './HandTools';
 import {CaptureSetup,FacialTools} from './FacialTools';
@@ -55,6 +56,7 @@ export function ReferenceView({project,frame,playing,speed}){
 
 export function PerformancePanel({playing,speed,project,object,frame,jump,play,setEnd,range,setRange,run,edit,setError,Field}){
   const r=project.reference;
+  const rig=object?.rig,dirs=rig?.directions||[];
   const [pending,setPending]=useState(false),[note,setNote]=useState(''),[kind,setKind]=useState('beat');
   const [result,setResult]=useState(null),[step,setStep]=useState(Math.max(1,Math.round(project.fps/4)));
   const [draft,setDraft]=useState(''),[replace,setReplace]=useState(''),[report,setReport]=useState(null);
@@ -64,18 +66,18 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
   const [summary,summarize]=useState(''),[targets,setTargets]=useState([]);
   useEffect(()=>{
     let live=true;
-    summarize('');setTargets([]);setMapping('');
+    summarize('');setTargets([]);setMapping(rig?.faceControls?JSON.stringify(rig.faceControls,null,2):'');
     if(object?.source&&object.clip===-1)window.localAIHub.editorProjects.studioAction({action:'rig',projectId:project.id,objectId:object.id,frame:0})
       .then(res=>{if(live)setTargets(res?.data?.expressions||[]);}).catch(()=>{});
     return ()=>{live=false;};
-  },[project.id,object?.id,object?.source,object?.clip]);
+  },[project.id,object?.id,object?.source,object?.clip,JSON.stringify(rig?.faceControls)]);
   function capture(mode){
     try{
       perform('capture',{mode,objectId:object.id,frame:range[0],end:range[1],smoothing,
         crop:crop.trim()?JSON.parse(crop):undefined,expressionMap:mode==='face'&&mapping.trim()?JSON.parse(mapping):{}});
     }catch{setError('Check the crop and expression mapping JSON.');}
   }
-  const rig=object?.rig,dirs=rig?.directions||[];
+
   const selected=['asset','skeleton'].includes(object?.type)&&object.clip===-1;
   useEffect(()=>{setDraft('');setReplace('');setReport(null);},[object?.id]);
   async function perform(action,args={}){
@@ -90,7 +92,16 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
       if(data.canceled)return;
       if(data.configured){summarize('Linked '+data.configured+' locally.');return;}
       if(data.plan){
-        setDraft(JSON.stringify(data.plan,null,2));setReplace('');setReport(null);
+        setDraft(JSON.stringify(data.prop?{...data.plan,prop:data.prop}:data.plan,null,2));
+        if(args.body?.motion!=='refine')setReplace('');
+        setReport(null);
+        if(data.diagnostics){
+          const d=data.diagnostics;
+          summarize([d.plants+' plants',d.filled+' landmarks filled',d.missing.length+' missing frames',d.partial.length+' partial frames',
+            'Peak '+d.peakDegrees.toFixed(1)+'° at '+(d.peakFrame??range[0]),'Max miss '+Math.round(d.maxError*1000)+' mm',
+            ...d.warnings,...d.issues.slice(0,4).map(x=>x.limb+' at '+x.frame)].join(' · '));
+          return;
+        }
         if(action==='polish'){summarize('');return;}
         summarize(data.plan.keys.length+' tracked frames, '+data.missing.length+' missing, '+data.partial.length+' partial. Review gaps before applying. '+[...data.missing,...data.partial].slice(0,12).join(', '));
         return;
@@ -106,6 +117,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
         setEnd(Math.max(1,end));jump(data.reference.start);setRange([data.reference.start,Math.min(data.reference.start+Math.round(project.fps*2),end)]);
       }
       if(action==='note')setNote('');
+      if(action==='place'){setDraft('');setReplace('');summarize('Applied the motion and prop layer together.');}
       if(action==='direct')setReplace(data.directionId);
       await run('open');
     }catch(e){setError(e.message);}
@@ -114,6 +126,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
   function plan(action){
     let parsed;
     try{parsed=JSON.parse(draft);}catch{setError('Supply a valid JSON motion plan.');return;}
+    if(action==='direct'&&parsed.prop){perform('place',{objectId:object.id,plan:parsed,prop:parsed.prop});return;}
     perform(action,{objectId:object.id,plan:parsed,...(replace?{directionId:replace}:{})});
   }
   function example(){
@@ -161,6 +174,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
         <button onClick={()=>perform('note',{noteId:n.id,remove:true})}>Remove</button></div>)}
     </details>}
     {selected?<details open><summary>Directed motion · {dirs.length}</summary>
+      <BodyDirector key={'body-'+object.id} {...{project,object,range,draft,perform,setError,crop,smoothing,pending}}/>
       <SecondaryTools key={JSON.stringify([project.id,object.id,object.source,object.rig?.skin])}
         {...{project,object,range,setError}} invoke={(a,b)=>call(project,a,b)} onDraft={data=>{
           play(false);setDraft(JSON.stringify(data.plan,null,2));setReport(null);setReplace('');
@@ -171,7 +185,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
           play(false);setDraft(JSON.stringify(data.plan,null,2));setReport(null);setReplace('');
           summarize(data.missing.length?'Missing hand samples at frames '+data.missing.slice(0,20).join(', '):'');
         }}/>
-      <FacialTools key={object.id} editing={dirs.find(d=>d.id===replace)} {...{project,object,targets,range,frame,jump,playing,speed,setError,mapping,setMapping}}
+      <FacialTools reload={()=>run('open')} {...{crop,smoothing}} key={'face-'+object.id} editing={dirs.find(d=>d.id===replace)} {...{project,object,targets,range,frame,jump,playing,speed,setError,mapping,setMapping}}
         invoke={(a,b)=>call(project,a,b)} onDraft={data=>{
           play(false);setDraft(JSON.stringify(data.plan,null,2));setReport(null);
           if(!data.cues||!dirs.find(d=>d.id===replace)?.cues)setReplace('');
@@ -185,14 +199,14 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
         <p>Expression targets · {targets.join(', ')||'No named morph targets'}</p>
         <textarea aria-label="Expression mapping" placeholder='{"jawOpen":"Jaw"}' value={mapping} onChange={e=>setMapping(e.target.value)}/>
         <button disabled={!r} onClick={()=>capture('body')}>Draft body</button>
-        <button disabled={!r||!targets.length} onClick={()=>capture('face')}>Draft face</button>
+        <button disabled={!r} onClick={()=>capture('face')}>Draft face</button>
         {pending&&<p role="status">Processing locally…</p>}
       </details>
       {summary&&<p>{summary}</p>}
       <button onClick={()=>perform('check',{objectId:object.id,frame:range[0],end:range[1]})}>Check range</button>
       {report&&<p>Frames {report.start}–{report.end} · peak {report.peakDegrees.toFixed(1)}° at {report.peakFrame} (joint {report.peakJoint??'none'}) · {report.warningCount} motion warnings · support offset {report.maxBalanceCorrection.toFixed(3)} m
         {report.warnings.slice(0,3).map((w,i)=><button key={i} onClick={()=>jump(w.frame)}> · {w.frame} {w.warning}</button>)}</p>}
-      {dirs.map(d=>d.sharedWith?<button key={d.id} onClick={()=>{jump(d.start);setRange([d.start,d.end]);}}>
+      {dirs.map(d=>d.studioInteraction?<button key={d.id} onClick={()=>jump(d.start)}>{d.name} · Edit in Physics</button>:d.sharedWith?<button key={d.id} onClick={()=>{jump(d.start);setRange([d.start,d.end]);}}>
         {d.name} · {d.start}–{d.end} · Edit in Shared contacts</button>:<div className="studio-keys" key={d.id}>
         <button onClick={()=>{jump(d.start);setRange([d.start,d.end]);setReplace(d.id);setDraft(JSON.stringify(d,null,2));}}>{d.name} · {d.start}–{d.end}</button>
         <button onClick={()=>edit(object.id,{rig:{...rig,directions:dirs.map(v=>v===d?{...v,enabled:!v.enabled}:v)}})}>{d.enabled?'Mute':'Enable'}</button>

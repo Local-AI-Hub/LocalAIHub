@@ -52,18 +52,19 @@ function create({paths,worker,ffmpeg}){
     return true;
   }
   function start(app,request){
-    if(active)throw Error('Finish or cancel the current Blender job first.');
+    if(active||require('./studioDynamics').busy()||require('./studioGeneration').busy())throw Error('Finish or cancel the current Blender job first.');
     const studio=request.studio;
     const inspect=!!request.source;
     if(!studio&&!inspect && (!selection||request.selectionId!==selection.id||app.exe!==selection.exe))
       throw Error('Inspect the Blender file again before rendering.');
-    const settings=studio?request.settings:inspect?null:options(selection,request);
+    const transfer=request.character;
+    const settings=studio?request.settings:inspect?null:transfer?request.settings:options(selection,request);
     const source=studio?'3D Studio':inspect?request.source:selection.source;
     const id=randomUUID();
     if(inspect)selection=null;
     controller=new AbortController();
     const {signal}=controller;
-    state={id,source,status:'running',completed:0,total:inspect?0:settings.end-settings.start+1,
+    state={id,source,status:'running',completed:0,total:inspect?0:transfer?(transfer.frames?.length||1):settings.end-settings.start+1,
       settings,chooseFolder:!!request.destination,
       message:inspect?'Inspecting Blender scenes…':'Opening the scene…'};
     active=work().catch(error=>{
@@ -89,13 +90,16 @@ function create({paths,worker,ffmpeg}){
           await require('./studioMedia').prepare(studio,tmp,true,settings,signal);
           signal.throwIfAborted();
         }
-        await fs.writeJson(job,{source,...settings,studio});
+        if(request.checkpoint)await fs.ensureDir(request.checkpoint);
+        await fs.writeJson(job,{source,...settings,studio,motion:transfer,checkpoint:request.checkpoint,redo:request.redo});
         let completed=0;
         await execute(app.exe,['--background','--factory-startup','--disable-autoexec','--offline-mode',
           '--python-exit-code','1','--python',studio?path.join(path.dirname(worker),'studio_scene.py'):worker,'--',job],tmp,signal,
+          transfer?'Blender could not process the armature. Check that it is editable, visible and has skinned meshes for import.':
           inspect?'Blender could not inspect the file. Check the file and Blender version.':
             'Blender could not render the scene. Check linked assets and the render engine, or try the draft preset.',line=>{
           if(inspect||signal.aborted)return;
+          if(line.startsWith('HUB_DEVICE '))state.device=line.slice(11,160);
           const frame=line.match(/^HUB_FRAME (\d+) (-?\d+)$/);
           if(frame)state.message='Rendering frame '+frame[2]+' ('+(Number(frame[1])+1)+' of '+state.total+')';
           if(line==='HUB_DONE '+(completed+1))state.completed=++completed;
@@ -115,9 +119,14 @@ function create({paths,worker,ffmpeg}){
         const out=path.join(tmp,'publish');
         await fs.ensureDir(out);
         const target=path.join(parent,request.destination?label:'outputs');
-        const filename=label+(settings.format==='blend'?'.blend':settings.format==='mp4'?'.mp4':'.png');
+        const filename=label+(settings.format==='glb'?'.glb':settings.format==='blend'?'.blend':settings.format==='mp4'?'.mp4':'.png');
         const frameName=i=>'frame-'+String(i).padStart(6,'0')+'.png';
-        if(settings.format==='blend'){
+        if(settings.format==='glb'){
+          const file=path.join(tmp,'studio.glb');
+          const {model}=await require('./studioMedia').media(file);
+          if(!model.skins?.length)throw Error('Blender exported no skinned mesh. Check armature modifiers.');
+          await fs.rename(file,path.join(out,filename));
+        }else if(settings.format==='blend'){
           await fs.rename(path.join(tmp,'studio.blend'),path.join(out,filename));
         }else if(settings.format==='mp4'){
           state.message='Encoding silent H.264 video…';
@@ -139,6 +148,16 @@ function create({paths,worker,ffmpeg}){
             kind:'collection',itemKind:'image',role:'output',displayName:label,items});
         }
         signal.throwIfAborted();
+        if(studio&&settings.format!=='blend'){
+          if(settings.quality?.passes)await fs.rename(path.join(tmp,'passes'),path.join(out,'passes'));
+          if(settings.quality?.qc){
+            const review=[];
+            for(let i=0;i<completed;i++)review.push(await fs.readJson(path.join(tmp,'review-'+String(i).padStart(6,'0')+'.json')));
+            const issues=require('./studioQuality').detect(review,studio.stage?.shots);
+            state.review={issues:issues.length,frames:issues.slice(0,20).map(x=>x.frame),corrected:review.filter(x=>x.stops).length,file:path.join(target,'review.json')};
+            await fs.writeJson(path.join(out,'review.json'),review);
+          }
+        }
         state.status='publishing';
         await fs.rename(out,target);
         state.folder=settings.format==='sequence'?path.join(target,label):target;

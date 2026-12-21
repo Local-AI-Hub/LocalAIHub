@@ -15,7 +15,7 @@ hand=p['hand']
 cls=vision.HandLandmarker if hand else vision.FaceLandmarker if face else vision.PoseLandmarker
 options=vision.HandLandmarkerOptions if hand else vision.FaceLandmarkerOptions if face else vision.PoseLandmarkerOptions
 opts=options(base_options=BaseOptions(model_asset_path=p['model'],delegate=BaseOptions.Delegate.CPU),
-    running_mode=vision.RunningMode.VIDEO,**({'num_hands':2} if hand else {'output_face_blendshapes':True} if face else {}))
+    running_mode=vision.RunningMode.VIDEO,**({'num_hands':2} if hand else {'output_face_blendshapes':True,'output_facial_transformation_matrixes':True} if face else {}))
 rows=[]
 with cls.create_from_options(opts) as tracker, subprocess.Popen(p['decoder'],stdout=subprocess.PIPE,stdin=subprocess.DEVNULL) as decoder:
     for i in range(p['count']):
@@ -27,15 +27,21 @@ with cls.create_from_options(opts) as tracker, subprocess.Popen(p['decoder'],std
             row=[dict(side=h[0].category_name.lower(),confidence=h[0].score,points=[[v.x,v.z,-v.y] for v in pts]) for h,pts in zip(r.handedness,r.hand_world_landmarks)]
         elif face:
             row={b.category_name:round(b.score,4) for b in r.face_blendshapes[0] if b.category_name!='_neutral'} if r.face_blendshapes else {}
+            if row and r.facial_transformation_matrixes:
+                m=np.asarray(r.facial_transformation_matrixes[0])
+                row['headYaw']=float(np.arctan2(m[0,2],m[2,2]))
+                row['headPitch']=float(np.arctan2(m[1,2],np.hypot(m[0,2],m[2,2])))
         else:
             row=[[round(v,5) for v in (l.x,l.z,-l.y,min(l.visibility,l.presence))] for l in r.pose_world_landmarks[0]] if r.pose_world_landmarks else []
+            if row and p.get('calibrated'):
+                row=dict(world=row,image=[[round(l.x,6),round(l.y,6),round(min(l.visibility,l.presence),4)] for l in r.pose_landmarks[0]])
         rows.append(row)
 if decoder.returncode: sys.exit(2)
 print(json.dumps(rows,allow_nan=False))
 `;
 const {configure,resolve}=require('./captureRuntime');
 let busy=false;
-async function detect(reference,start,count,fps,face,crop,hand=false){
+async function detect(reference,start,count,fps,face,crop,hand=false,calibrated=false){
   const {python,face:faceTask,body,hand:handTask}=resolve();
   const model=hand?handTask:face?faceTask:body;
   check(fs.existsSync(python)&&fs.existsSync(model),'Open Local MediaPipe setup and verify the interpreter and selected model.');
@@ -57,7 +63,7 @@ async function detect(reference,start,count,fps,face,crop,hand=false){
         reject(Error('Capture failed. Check MediaPipe, the task model and the video, or try a shorter range.'));
       });
       child.stdin.on('error',()=>{});
-      child.stdin.end(JSON.stringify({model,face,hand,count,fps,decoder}));
+      child.stdin.end(JSON.stringify({model,face,hand,count,fps,decoder,calibrated}));
     });
   }finally{busy=false;}
 }
@@ -66,12 +72,12 @@ for(const [side,i] of [['left',0],['right',1]]){
   pairs.push([side+'Arm',side+'Forearm',11+i,13+i],[side+'Forearm',side+'Hand',13+i,15+i],
     [side+'Thigh',side+'Shin',23+i,25+i],[side+'Shin',side+'Foot',25+i,27+i]);
 }
-const normalize=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+
 function draft(rows,scene,o,solver,rig,{frame:start,end,mode,expressionMap={},smoothing=.35}){
   check(expressionMap&&typeof expressionMap==='object'&&!Array.isArray(expressionMap),'Supply expression mapping as a JSON object.');
   const keys=[],missing=[],partial=[],prior=new Map(),angles=new Map();
   const face=mode==='face',map=rig.map||{};
-  const targets=new Map(solver.expressions.map(n=>[normalize(n),n]));
+  const driver=face&&require('../shared/faceControls.cjs').controls(solver,{...rig.faceControls,...expressionMap},map);
   const channels=pairs.filter(([a,b])=>map[a]!=null&&map[b]!=null);
   check(face||channels.length,'Map the character limbs before capture.');
   function filter(id,v){
@@ -84,15 +90,10 @@ function draft(rows,scene,o,solver,rig,{frame:start,end,mode,expressionMap={},sm
     const row=rows[f-start];
     if(!row||!Object.keys(row).length){missing.push(f);continue;}
     if(face){
-      const weights=Object.create(null);
-      for(const [name,score] of Object.entries(row)){
-        const n=Object.hasOwn(expressionMap,name)?expressionMap[name]:targets.get(normalize(name));
-        if(!n)continue;
-        check(solver.expressions.includes(n)&&!Object.hasOwn(weights,n),'Choose distinct expression targets from the rig.');
-        weights[n]=+filter(n,[score])[0].toFixed(4);
-      }
-      check(Object.keys(weights).length,'Map the captured expressions to named morph targets on this character.');
-      keys.push({frame:f,weights});
+      const values=Object.fromEntries(Object.entries(row).filter(([n])=>!['headYaw','headPitch'].includes(n)).map(([n,score])=>[n,filter(n,[score])[0]]));
+      const key=driver.key(f,values);
+      check(key.weights||key.rotations,'Map the captured expressions to morph targets or facial bones.');
+      keys.push(key);
     }else{
       // Midpoints for the pelvis and shoulders, with confidence from the weaker landmark.
       for(const i of [23,11])row.push(row[i].map((x,j)=>j===3?Math.min(x,row[i+1][j]):(x+row[i+1][j])/2));

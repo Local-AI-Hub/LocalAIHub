@@ -1,5 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 
+import {FaceDirector} from './FaceDirector';
+
 export function CaptureSetup({invoke,setError}){
   const [data,setData]=useState({}),[variant,choose]=useState('full'),[pending,setPending]=useState(false);
   const running=data.job?.state==='running';
@@ -57,7 +59,7 @@ export function CaptureSetup({invoke,setError}){
   </details>;
 }
 
-export function FacialTools({project,object,targets,range,frame,jump,playing,speed,invoke,setError,onDraft,mapping,setMapping,editing}){
+export function FacialTools({reload,crop,smoothing,project,object,targets,range,frame,jump,playing,speed,invoke,setError,onDraft,mapping,setMapping,editing}){
   const [start,end]=range;
   const [presets,setPresets]=useState([]),[name,setName]=useState(''),[weights,setWeights]=useState({});
   const [strength,setStrength]=useState(1),[fade,setFade]=useState(0),[busy,wait]=useState(false);
@@ -98,6 +100,7 @@ export function FacialTools({project,object,targets,range,frame,jump,playing,spe
       <p>Draft frames {start}–{end}. Check and apply the plan below before drafting another layer.</p>
       {slider('Strength',strength,setStrength)}
       <textarea value={mapping} onChange={e=>setMapping(e.target.value)} placeholder='{"eyeBlinkLeft":"Blink.L"}' aria-label="Facial shape mapping"/>
+      <FaceDirector {...{project,object,mapping,setMapping,query,onDraft,setError,voice,offset,cues,setCues,range,reload,targetId,x,y,crop,smoothing}}/>
       <details><summary>Expressions</summary>
         <select aria-label="Expression preset" value="" onChange={e=>setWeights(presets.find(p=>p.id===e.target.value).weights)}>
           <option disabled value="">Load expression</option>{presets.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}
@@ -113,7 +116,7 @@ export function FacialTools({project,object,targets,range,frame,jump,playing,spe
         <button disabled={!name.trim()} onClick={()=>draft('saveExpression',{name,weights})}>Save expression</button>
       </details>
       <details><summary>Dialogue and lip sync</summary>
-        <button onClick={async()=>{try{const r=await invoke('voiceFile');if(r.filePath)setVoice(r);}catch(e){setError(e.message);}}}>Choose dialogue</button>
+        <button onClick={async()=>{try{const r=await invoke('voiceFile');if(r.filePath){setVoice(r);setCues([]);}}catch(e){setError(e.message);}}}>Choose dialogue</button>
         {voice&&<><p>{voice.filePath.split(/[\\/]/).at(-1)}</p><audio ref={audio} src={voice.url} preload="auto"/></>}
         {number('Audio in (seconds)',offset,setOffset,0,.01)}
         <button disabled={!voice} onClick={()=>draft('speech',{filePath:voice.filePath,inSeconds:offset})}>Estimate mouth shapes</button>
@@ -122,7 +125,7 @@ export function FacialTools({project,object,targets,range,frame,jump,playing,spe
         <div className="face-scroll">{cues.map((c,i)=><div key={i} className="face-cue">
           <button onClick={()=>jump(c.frame)}>Go</button>
           <input type="number" aria-label="Cue frame" value={c.frame} onChange={e=>update(i,{frame:+e.target.value})}/>
-          <select value={c.shape} aria-label="Mouth shape" onChange={e=>update(i,{shape:e.target.value})}>{['rest','AA','EE','OH','OO','FV','SS','MBP'].map(v=><option key={v}>{v}</option>)}</select>
+          <select value={c.shape} aria-label="Mouth shape" onChange={e=>update(i,{shape:e.target.value})}>{['rest','AA','EE','OH','OO','FV','SS','MBP','TH','L','TD','KG','CH','R'].map(v=><option key={v}>{v}</option>)}</select>
           <input type="number" aria-label="Cue level" min="0" max="1" step=".05" value={c.level} onChange={e=>update(i,{level:+e.target.value})}/>
           <button aria-label="Remove cue" onClick={()=>setCues(cues.filter((_,j)=>j!==i))}>×</button>
         </div>)}</div>

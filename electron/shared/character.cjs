@@ -15,12 +15,16 @@ function assert(ok,message='Check character keys, bone IDs and contact intervals
 }
 const index=v=>Number.isInteger(v)&&v>=0&&v<100000;
 const vec=v=>Array.isArray(v)&&v.length===3&&v.every(n=>Number.isFinite(n)&&Math.abs(n)<=10000);
+const anim=require('./animation.cjs');
 function validate(r){
   assert(r&&typeof r==='object'&&!Array.isArray(r));
+  if(r.faceControls!==undefined)require('./faceControls.cjs').validate(r.faceControls);
   const {map={},keys=[],contacts=[],limits={},poses=[]}=r;
   assert([map,limits].every(v=>v&&typeof v==='object'&&!Array.isArray(v)));
   assert(Object.entries(map).every(([k,v])=>roles.includes(k)&&index(v))&&new Set(Object.values(map)).size===Object.keys(map).length,'Map each role to a distinct bone.');
-  assert(Array.isArray(keys)&&keys.length<=600&&Array.isArray(contacts)&&contacts.length<=600&&Array.isArray(poses)&&poses.length<=100);
+  assert(Array.isArray(keys));
+  assert(keys.length<=6000,'Each skeletal pose track can have up to 6,000 keyframes. Remove extra keys or split the animation across pose layers.');
+  assert(Array.isArray(contacts)&&contacts.length<=600&&Array.isArray(poses)&&poses.length<=100);
   for(const values of [r.appearance??{},r.lengths??{}])
     assert(typeof values==='object'&&!Array.isArray(values)&&Object.keys(values).length<=256);
   for(const [name,v] of Object.entries(r.appearance??{}))
@@ -33,7 +37,8 @@ function validate(r){
     assert(p&&vec(p.offset)&&p.rotations&&typeof p.rotations==='object'&&!Array.isArray(p.rotations));
     for(const [id,angles] of Object.entries(p.rotations))assert(index(+id)&&String(+id)===id&&vec(angles));
   }
-  keys.forEach((p,i)=>{pose(p);assert(index(p.frame)&&(!i||keys[i-1].frame<p.frame),'Order pose keys by increasing frame.');});
+  anim.layers(r.layers,l=>{assert(Array.isArray(l.keys)&&(l.includeOffset===undefined||typeof l.includeOffset==='boolean'));validate({keys:l.keys,map});});
+  keys.forEach((p,i)=>{pose(p);anim.curve(p.curve);assert(index(p.frame)&&(!i||keys[i-1].frame<p.frame),'Order pose keys by increasing frame.');});
   for(const p of poses){pose(p);assert(typeof p.name==='string'&&p.name.trim()&&p.name.length<=80);}
   for(const [id,bounds] of Object.entries(limits)){
     assert(index(+id)&&String(+id)===id&&Array.isArray(bounds)&&bounds.length===2&&bounds.every(vec)&&bounds[0].every((n,i)=>n<=bounds[1][i]));
@@ -46,25 +51,37 @@ function validate(r){
   });
 }
 function poseAt(r,frame,curve){
-  return performance.sample(r,frame,basePose(r,frame,curve));
+  const pose=basePose(r,frame,curve);
+  for(const l of r.layers||[]){
+    const w=anim.strength(l,frame);
+    if(!w||!l.keys.length)continue;
+    const p=basePose(l,frame,curve);
+    if(l.includeOffset!==false)pose.offset=anim.mix(pose.offset,p.offset,w,l.mode);
+    for(const [id,v] of Object.entries(p.rotations))
+      pose.rotations[id]=anim.mix(pose.rotations[id]||[0,0,0],v,w,l.mode);
+  }
+  return performance.sample(r,frame,pose);
 }
 function basePose(r,frame,curve){
   const keys=r.keys||[],zero=[0,0,0];
   if(!keys.length)return {frame,offset:zero,rotations:{}};
-  let i=keys.findIndex(k=>k.frame>=frame);
-  if(i<0)i=keys.length-1;
+  let i=0,hi=keys.length-1;
+  while(i<hi){const mid=(i+hi)>>1;if(keys[mid].frame<frame)i=mid+1;else hi=mid;}
   const b=keys[i],a=keys[Math.max(0,i-1)];
   let t=a===b?1:(frame-a.frame)/(b.frame-a.frame);
-  if(curve==='smooth')t=t*t*(3-2*t);
-  if(curve==='hold'&&t<1)t=0;
+  t=anim.weight(t,a.curve??curve);
   const mix=(x=zero,y=zero)=>x.map((n,j)=>n+(y[j]-n)*t);
   const rotations={};
   for(const id of new Set([...Object.keys(a.rotations),...Object.keys(b.rotations)]))
     rotations[id]=mix(a.rotations[id],b.rotations[id]);
-  return {frame,offset:mix(a.offset,b.offset),rotations};
+  return {frame,offset:mix(a.offset,b.offset),rotations,...(frame===b.frame&&b.curve!=null?{curve:b.curve}:{})};
 }
 function keyed(r,pose){
   return {...r,keys:[...(r.keys||[]).filter(k=>k.frame!==pose.frame),pose].sort((a,b)=>a.frame-b.frame)};
+}
+function boneRole(name){
+  const token=name.toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^mixamorig\d*/,'');
+  return roles.find(r=>r.toLowerCase()===token||aliases[r]?.includes(token));
 }
 function create(T,doc,skin=0){
   const joints=doc.skins?.[skin]?.joints;
@@ -93,8 +110,7 @@ function create(T,doc,skin=0){
   const bones=joints.map(id=>{
     build(id);
     const name=doc.nodes[id].name||'Joint '+id;
-    const token=name.toLowerCase().replace(/[^a-z0-9]/g,'').replace(/^mixamorig\d*/,'');
-    const role=roles.find(r=>r.toLowerCase()===token||aliases[r]?.includes(token));
+    const role=boneRole(name);
     if(role&&suggested[role]==null)suggested[role]=id;
     let p=parent.get(id);
     while(p!=null&&!joints.includes(p))p=parent.get(p);
@@ -197,7 +213,7 @@ function create(T,doc,skin=0){
         if(k.offset)assert(r.map?.hips!=null,'Map hips for a pelvis offset.');
       }
     }
-    for(const p of [...(r.keys||[]),...(r.poses||[])]){
+    for(const p of [...(r.keys||[]),...(r.poses||[]),...(r.layers||[]).flatMap(l=>l.keys)]){
       Object.keys(p.rotations).forEach(valid);
       if(p.offset.some(Boolean))assert(r.map?.hips!=null,'Map hips before adding a pelvis offset.');
     }
@@ -212,4 +228,4 @@ function create(T,doc,skin=0){
   }
   return {expressions,bones,suggested,solve,checkRig};
 }
-module.exports={create,validate,basePose,poseAt,keyed,roles,limbs};
+module.exports={boneRole,create,validate,basePose,poseAt,keyed,roles,limbs};

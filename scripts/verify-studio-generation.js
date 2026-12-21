@@ -34,6 +34,8 @@ async function test(root){
   const cancel=await action({action:'cleanup',filePath:source});
   await action({action:'cancel',jobId:cancel.id});
   assert.equal((await wait(cancel)).status,'canceled');
+  assert.equal((await action({action:'status',jobId:job.id})).status,'completed');
+  await assert.rejects(action({action:'cancel',jobId:job.id}),/running/);
   const saved=await action({action:'saveCharacter',name:'Fixture',character:{height:.63,muscle:.7,top:'#5511bb',outfit:'short'}});
   assert.deepEqual((await action({action:'characters'})).templates,[saved]);
   await assert.rejects(action({action:'saveCharacter',name:'Bad',character:{height:2}}),/sliders/);
@@ -59,6 +61,9 @@ async function test(root){
     assert((await require('../electron/services/blenderService').check(blender)).version.startsWith(info.mpfb.blender+'.'));
     const rig=await character({action:'character',character:saved.character});
     assert.equal(rig.joints,52);
+    const generated=await action({action:'status'});
+    const packed=await character({action:'packageCharacter',filePath:generated.filePath,name:'Template copy'});
+    assert.equal(packed.joints,52);
     assert.equal(rig.outfit,'short');
     assert(rig.passed&&rig.materials.length===4);
     const other=await character({action:'character',character:{height:.32,outfit:'long'}});

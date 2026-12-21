@@ -761,7 +761,19 @@ function getOperationDrivenToolIdsForPipelineOperation(operationId) {
     .map(([toolId]) => toolId);
 }
 
+function studioReadiness(node,state){
+  const c=node.config||{},missing=[];
+  const needsBlender=!(node.type==='studioPhysics'&&c.task==='collisions')&&
+    !(node.type==='characterPreparation'&&c.method==='packageCharacter'&&!c.options?.avatar?.garment);
+  if(needsBlender&&!state.blenderReady)missing.push('link Blender');
+  if(c.engine==='triposr'&&c.mode==='lowVram'&&state.environments?.find(e=>e.id===c.environment)?.cuda===false)missing.push('select CPU mode or a CUDA environment');
+  if(c.environment&&!state.environments?.some(e=>e.id===c.environment))missing.push('choose an installed reconstruction environment');
+  if(c.engine==='triposr'&&!state.modelReady)missing.push('prepare the TripoSR checkpoint in Studio');
+  if(c.isolation==='subject'&&!state.subjectReady)missing.push('configure U2-Net or choose another mask method');
+  return missing.length?'Before running, '+missing.join(', ')+'.':'Local requirements found.';
+}
 module.exports = {
+  studioReadiness,
   MODALITY_AUDIO,
   MODALITY_FILE,
   MODALITY_PLAN,

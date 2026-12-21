@@ -82,7 +82,7 @@ async function handoff(scene,report,paths,studio){
   try{
     const {folderPath}=await portable(parent,{projectId:scene.id,revision:scene.revision},studio);
     const manifest=path.join(folderPath,'manifest.json');
-    check((await fs.stat(manifest)).size<=1000000,'Shorten the project to fit a portable scene.');
+    check((await fs.stat(manifest)).size<=32000000,'Shorten the project to fit a portable scene.');
     const snapshot=await fs.readJson(manifest);
     // Embedding a binary asset in portable glTF can increase its size.
     for(const file of new Set(snapshot.objects.flatMap(o=>[o.source,o.texture]).filter(Boolean)))

@@ -1,0 +1,366 @@
+const T=require('three');
+const {randomUUID}=require('crypto');
+const {check,frame,compile}=require('../shared/performance.cjs');
+const {world}=require('./characterService');
+const {studio}=require('./studioService');
+const performance=require('./performanceService');
+const {actor}=require('./faceDirection');
+const {poseAt}=require('../shared/character.cjs');
+const V=(...p)=>new T.Vector3(...p),up=V(0,0,1),tau=2*Math.PI;
+const clamp=x=>Math.max(0,Math.min(1,x)),ease=x=>clamp(x)**2*(3-2*clamp(x));
+const triple=p=>Array.isArray(p)&&p.length===3&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<10000);
+const round=x=>+x.toFixed(5);
+const sides=['left','right'];
+const joints={leftFoot:['leftThigh','leftShin','leftFoot'],rightFoot:['rightThigh','rightShin','rightFoot'],
+  leftHand:['leftArm','leftForearm','leftHand'],rightHand:['rightArm','rightForearm','rightHand']};
+const modes=['walk','run','turn','sit','stand','reach','carry','idle','gesture','capture','stereo','refine'];
+function pathSampler(points){
+  check(Array.isArray(points)&&points.length>=2&&points.length<=100&&points.every(triple),'Use 2 to 100 path points in world meters relative to the start.');
+  const p=points.map(v=>V(...v)),lengths=[0];
+  for(let i=1;i<p.length;i++)lengths.push(lengths.at(-1)+p[i].distanceTo(p[i-1]));
+  const length=lengths.at(-1);
+  return {length,at(t){
+    const dist=length*clamp(t);
+    let i=1;while(i<p.length-1&&lengths[i]<dist)i++;
+    return p[i-1].clone().lerp(p[i],(dist-lengths[i-1])/(lengths[i]-lengths[i-1]||1));
+  }};
+}
+function correction(keys,edits,map){
+  if(edits==null)return;
+  check(Array.isArray(edits)&&edits.length<=600,'Supply up to 600 correction keys.');
+  for(const e of edits){
+    const k=keys[e?.frame-keys[0].frame];
+    check(k&&k.frame===e.frame&&Number.isInteger(e.radius??0)&&(e.radius??0)>=0&&(e.radius??0)<=600,'Keep corrections inside the draft with a radius of 0 to 600 frames.');
+    for(const key of keys){
+      const gain=ease(1-Math.abs(key.frame-e.frame)/((e.radius??0)+1));
+      // Explicit zero keys prevent the sampler holding a correction outside its radius.
+      if(e.offset){check(triple(e.offset),'Use XYZ pelvis corrections.');key.offset=key.offset.map((v,i)=>v+e.offset[i]*gain);}
+      for(const [name,delta] of Object.entries(e.rotations||{})){
+        const id=Object.hasOwn(map,name)?map[name]:name;
+        check(/^\d+$/.test(String(id))&&triple(delta),'Supply mapped roles or joint IDs with XYZ angle corrections.');
+        key.rotations[id]=(key.rotations[id]||[0,0,0]).map((v,i)=>v+delta[i]*gain);
+      }
+    }
+  }
+}
+function transitions(keys,source,curve,b){
+  const {blendIn=0,blendOut=0}=b;
+  check([blendIn,blendOut].every(v=>Number.isInteger(v)&&v>=0)&&blendIn+blendOut<keys.length,'Keep blend frames inside the selected range.');
+  for(const [i,k] of keys.entries()){
+    const w=ease(Math.min(blendIn?i/blendIn:1,blendOut?(keys.length-1-i)/blendOut:1));
+    if(w===1)continue;
+    const base=poseAt(source,k.frame,curve);
+    k.offset=k.offset.map((v,j)=>round(base.offset[j]+(v-base.offset[j])*w));
+    for(const [id,angles] of Object.entries(k.rotations)){
+      const quat=a=>new T.Quaternion().setFromEuler(new T.Euler(...a.map(T.MathUtils.degToRad)));
+      const q=quat(base.rotations[id]||[0,0,0]).slerp(quat(angles),w);
+      k.rotations[id]=new T.Euler().setFromQuaternion(q).toArray().slice(0,3).map(x=>round(T.MathUtils.radToDeg(x)));
+    }
+    for(const [id,v] of Object.entries(k.weights||{})){
+      const a=base.weights?.[id]??source.appearance?.[id]??0;
+      k.weights[id]=round(a+(v-a)*w);
+    }
+  }
+}
+function repairSpikes(keys,threshold,stats){
+  check(Number.isFinite(threshold)&&threshold>=0&&threshold<=180,'Use a spike threshold from zero to 180 degrees.');
+  stats.repaired=0;
+  if(!threshold)return;
+  const quaternion=a=>new T.Quaternion().setFromEuler(new T.Euler(...a.map(T.MathUtils.degToRad)));
+  for(let i=1;i<keys.length-1;i++){
+    for(const [id,value] of Object.entries(keys[i].rotations)){
+      const a=keys[i-1].rotations[id],b=keys[i+1].rotations[id];
+      if(!a||!b)continue;
+      const before=quaternion(a),after=quaternion(b),current=quaternion(value);
+      if(T.MathUtils.radToDeg(before.angleTo(after))>threshold/2)continue;
+      const mid=before.slerp(after,.5);
+      if(T.MathUtils.radToDeg(mid.angleTo(current))<=threshold)continue;
+      keys[i].rotations[id]=new T.Euler().setFromQuaternion(mid).toArray().slice(0,3).map(T.MathUtils.radToDeg);
+      stats.repaired++;
+    }
+  }
+}
+function aimRows(row){
+  const pairs=[['hips','spine',33,34]];
+  for(const [i,s] of sides.entries())pairs.push([s+'Arm',s+'Forearm',11+i,13+i],[s+'Forearm',s+'Hand',13+i,15+i],
+    [s+'Thigh',s+'Shin',23+i,25+i],[s+'Shin',s+'Foot',25+i,27+i]);
+  return pairs.filter(([, ,a,b])=>row[a]&&row[b]&&row[a].distanceTo(row[b])>.01)
+    .map(([a,b,i,j])=>[a,b,row[j].clone().sub(row[i]).toArray()]);
+}
+function yawLocal(pose,id,angle){
+  const q=new T.Quaternion(...pose.transforms[id].orientation);
+  const local=new T.Quaternion().setFromEuler(new T.Euler(...(pose.solvedPose.rotations[id]||[0,0,0]).map(T.MathUtils.degToRad)));
+  const delta=q.clone().invert().multiply(new T.Quaternion().setFromAxisAngle(up,angle)).multiply(q);
+  return new T.Euler().setFromQuaternion(local.multiply(delta)).toArray().slice(0,3).map(T.MathUtils.radToDeg);
+}
+async function extras(args,b){
+  const base={projectId:args.projectId,revision:args.revision,objectId:args.objectId,frame:args.frame,end:args.end};
+  const plans=[];
+  if(b.hands){
+    check(Array.isArray(b.hands)&&b.hands.length<=2&&new Set(b.hands.map(h=>h?.side)).size===b.hands.length,'Choose each hand once.');
+    for(const h of b.hands){
+      check(h&&sides.includes(h.side),'Choose left or right hand.');
+      const result=await require('./handAnimation').action({...h,...base,action:h.capture?'capture':'gesture',gripId:undefined});
+      plans.push(result.plan);
+    }
+  }
+  if(b.face){
+    const result=await require('./facialAnimation').action({...b.face,...base,action:b.face.capture?'combine':'perform'});
+    plans.push(result.plan);
+  }
+  return plans;
+}
+async function draft(scene,args){
+  const {frame:start,end,body:b={}}=args;
+  check(scene.revision===args.revision,'Reload before drafting body motion.');
+  check(b&&frame(start)&&frame(end)&&start<=end&&end-start<600&&modes.includes(b.motion),'Choose a body action and 1 to 600 frames.');
+  const {motion,side='right',style='normal',distance=1,yaw=motion==='turn'?90:0,breathing=.35,balance=.5}=b;
+  const speed={slow:.72,normal:1,energetic:1.35,heavy:.86};
+  check(Object.hasOwn(speed,style)&&sides.includes(side)&&[distance,yaw,breathing,balance].every(Number.isFinite)&&
+    Math.abs(distance)<=100&&Math.abs(yaw)<=720&&breathing>=0&&breathing<=1&&balance>=0&&balance<=1,'Check style, side, distance, yaw, breathing and balance.');
+  const {o,solver,rig}=await actor(scene,args.objectId);
+  const map=rig.map||{},hips=map.hips;
+  check(hips!=null,'Map the hips before directing body movement.');
+  const n=end-start+1,stats={missing:[],partial:[],filled:0,rejected:0,plants:0,misses:0,maxError:0,peakDegrees:0,issues:[]};
+  const moving=['walk','run','turn'].includes(motion),seat=['sit','stand'].includes(motion),reach=['reach','carry'].includes(motion);
+  const captured=['capture','stereo'].includes(motion),refine=motion==='refine';
+  const target=b.targetId&&scene.objects.find(t=>t.id===b.targetId&&t!==o);
+  check(!b.targetId||target,'Choose another object as target.');
+  if(reach)check((target||triple(b.target))&&joints[side+'Hand'].every(r=>map[r]!=null),'Map the arm and choose a target object or world XYZ point.');
+  if(motion==='carry')check(target&&target.parent==null,'Carry a top-level scene object.');
+  if(moving||seat)check(sides.every(s=>joints[s+'Foot'].every(r=>map[r]!=null)),'Map both legs and feet.');
+  let source=rig;
+  if(refine){
+    check(args.plan&&args.plan.start===start&&args.plan.end===end,'Load a plan with matching In and Out frames.');
+    source=performance.plan(rig,{plan:args.plan}).rig;solver.checkRig(source);
+  }
+  source=compile(source);
+  const first=solver.solve(source,start,o.curve,world(scene,o,start));
+  const pos=(pose,id)=>V(...pose.transforms[id].position);
+  const origin=pos(first,hips),feet=sides.map(s=>map[s+'Foot']);
+  const ground=feet.every(id=>id!=null)?Math.min(...feet.map(id=>pos(first,id).z)):origin.z-1;
+  const height=Math.max(.05,origin.z-ground);
+  const seatHeight=b.seatHeight??height*.52;
+  check(Number.isFinite(seatHeight)&&seatHeight>0&&seatHeight<=Math.max(2,height),'Use a positive seated hip height above the ankle plane.');
+  const dir=V(0,-1,0).transformDirection(world(scene,o,start));dir.z=0;dir.normalize();
+  const path=pathSampler(b.path||[[0,0,0],dir.clone().multiplyScalar(motion==='turn'?0:distance).toArray()]);
+  const steps=b.steps??Math.max(2,Math.ceil(path.length/(height*(motion==='run'?.57:.34))),Math.ceil(Math.abs(yaw)/35));
+  check(!moving||Number.isInteger(steps)&&steps>=1&&steps<=Math.min(120,n-1),'Allow at least one frame per step and use up to 120 steps.');
+  const heading=t=>{
+    let angle=yaw*t*Math.PI/180;
+    if(b.path&&path.length&&b.follow!==false){
+      const tangent=path.at(t+.04).sub(path.at(t-.04));
+      angle+=Math.atan2(dir.x*tangent.y-dir.y*tangent.x,dir.dot(tangent));
+    }
+    return angle;
+  };
+  const rows=captured?await require('./bodyCapture').capture(scene,start,end,b,stats):null;
+  const layers=await extras(args,b),keys=[],locks=[],propKeys=[];
+  const sampledLayers=layers.map(p=>compile({directions:[{...p,enabled:true}]}));
+  const weight=style==='heavy'?1.35:style==='slow'?.65:1;
+  const state={},tracked=new Set();
+  const footAt=(i,t)=>pos(first,feet[i]).sub(origin).applyAxisAngle(up,heading(t)).add(origin).add(path.at(t));
+
+  for(let i=0;i<n;i++){
+    const f=start+i,t=i/Math.max(1,n-1),time=i/scene.fps,m=world(scene,o,f);
+    const base=poseAt(source,f,o.curve),rotations={...base.rotations},offset=V(...base.offset);
+    const key={frame:f,rotations,...(base.weights?{weights:{...base.weights}}:{})};
+    const armAims=[];
+    const contacts=[],phase=t*steps,u=i===n-1?1:phase%1,step=Math.min(steps-1,Math.floor(phase));
+    const theta=moving?heading(t):0,forward=dir.clone().applyAxisAngle(up,theta),left=up.clone().cross(forward);
+    function add(role,xyz){
+      const id=map[role];if(id==null)return;
+      rotations[id]=(rotations[id]||[0,0,0]).map((x,j)=>x+xyz[j]);
+    }
+    const before=moving||seat?solver.solve(source,f,o.curve,m):null;
+    if(rows){
+      const row=rows[i];
+      if(row.root){
+        const aims=aimRows(row).filter(([a,c])=>map[a]!=null&&map[c]!=null);
+        const solved=solver.solve(source,f,o.curve,m,aims);
+        for(const [a] of aims)tracked.add(map[a]);
+        for(const id of tracked)if(aims.some(([a])=>map[a]===id))state[id]=solved.solvedPose.rotations[id]||[0,0,0];
+        state.root=row.root;
+      }
+      for(const id of tracked)rotations[id]=state[id];
+      if(b.root!==false&&state.root)offset.add(state.root);
+    }
+    if(!refine&&breathing)add('spine',[Math.sin(time*tau*.25*speed[style])*breathing*3,0,0]);
+    if(moving||seat){
+      const shift=motion==='stand'?1-ease(t):ease(t);
+      const travel=moving?path.at(t):forward.clone().multiplyScalar(-.32*height*shift);
+      offset.add(origin.clone().sub(pos(before,hips))).add(travel);
+      if(moving){
+        rotations[hips]=yawLocal(before,hips,theta);
+        const swing=Math.sin(Math.PI*phase),lift=Math.sin(Math.PI*u);
+        offset.addScaledVector(left,-swing*height*.065*balance);
+        offset.z+=height*((motion==='run'?.105:.036)*lift*lift/weight-.035)*Math.min(1,phase,steps-phase);
+        add('spine',[motion==='run'?10:3,0,5*swing]);
+        for(const [j,s] of sides.entries()){
+          if(!joints[s+'Hand'].every(role=>map[role]!=null))continue;
+          const amplitude=(j?-1:1)*swing*(motion==='run'?.83:.43)*speed[style];
+          const outward=left.clone().multiplyScalar(j?-.16:.16);
+          const upper=forward.clone().multiplyScalar(amplitude).add(outward).addScaledVector(up,-1);
+          const lower=forward.clone().multiplyScalar(amplitude+(motion==='run'?1.3:.34)).add(outward).addScaledVector(up,motion==='run'?-.36:-.92);
+          armAims.push([s+'Arm',s+'Forearm',upper.toArray()],[s+'Forearm',s+'Hand',lower.toArray()]);
+        }
+      }else{
+        offset.z-=(height-seatHeight)*shift;
+        add('spine',[22*Math.sin(t*Math.PI)+5*shift,0,0]);
+      }
+      for(let j=0;j<2;j++){
+        const swing=step%2===j;
+        const anchor=k=>k<=0?0:k>=steps-1?1:(k+.5)/steps;
+        const a=anchor(step-(swing?1:0)),beyond=anchor(step+(swing?1:0));
+        const startFoot=footAt(j,a),finish=footAt(j,beyond);
+        const w=swing?ease(u):0;
+        const point=moving?startFoot.lerp(finish,w):pos(first,feet[j]);
+        if(moving&&swing)point.z+=height*(motion==='run'?.19:.095)*Math.sin(Math.PI*u);
+        if(motion==='run'&&!swing)point.z+=height*.12*Math.sin(Math.PI*u)**4;
+        const q=new T.Quaternion().setFromAxisAngle(up,moving?heading(a+(beyond-a)*w):0);
+        contacts.push({end:sides[j]+'Foot',target:point.toArray(),pole:forward.toArray(),orientation:q.multiply(new T.Quaternion(...first.transforms[feet[j]].orientation)).toArray()});
+      }
+    }
+    if(armAims.length){
+      const aimed=solver.solve({map,limits:rig.limits,lengths:rig.lengths,keys:[{frame:f,rotations,offset:offset.toArray()}]},f,o.curve,m,armAims);
+      for(const [role] of armAims)rotations[map[role]]=aimed.solvedPose.rotations[map[role]]||[0,0,0];
+    }
+    if(motion==='gesture'||b.gestures){
+      const beat=Math.sin(Math.PI*t)**2,sign=side==='left'?1:-1;
+      add(side+'Arm',[-22*beat,sign*8*beat,0]);
+      add(side+'Forearm',[-(54+16*Math.sin(time*speed[style]*tau*1.5))*beat,0,0]);
+      add('spine',[0,0,sign*6*beat]);
+    }
+    if(motion==='idle')offset.addScaledVector(left,.022*height*Math.sin(time*speed[style]*2));
+    if(reach){
+      const name=side+'Hand',point=target?V().setFromMatrixPosition(world(scene,target,f)):V(...b.target);
+      if(motion==='carry'){
+        point.add(path.at(ease((t-.3)/.7)));
+        propKeys.push([f,point.toArray()]);
+      }
+      const wrist=pos(first,map[name]).lerp(point,ease(t/(motion==='carry'?.3:.85)));
+      contacts.push({end:name,target:wrist.toArray(),pole:forward.clone().negate().addScaledVector(up,-1).toArray()});
+    }
+    for(const layer of sampledLayers){
+      const part=poseAt(layer,f,'linear');
+      Object.assign(rotations,part.rotations);
+      if(part.weights)Object.assign(key.weights??={},part.weights);
+    }
+    key.offset=offset.toArray();keys.push(key);locks.push(contacts);
+  }
+
+  repairSpikes(keys,b.spikeDegrees??(captured?45:0),stats);
+  correction(keys,b.corrections,map);
+  const planted={},warnings=new Set();
+  if(b.pins){
+    check(Array.isArray(b.pins)&&b.pins.length<=100,'Supply up to 100 correction targets.');
+    for(const pin of b.pins){
+      check(pin&&Object.hasOwn(joints,pin.end)&&joints[pin.end].every(r=>map[r]!=null)&&frame(pin.start)&&frame(pin.until)&&
+        pin.start>=start&&pin.until<=end&&pin.start<=pin.until&&triple(pin.target)&&triple(pin.pole)&&Math.hypot(...pin.pole)>0,
+        'Choose a mapped hand or foot, an inclusive range, a world target and a nonzero pole.');
+      for(let f=pin.start;f<=pin.until;f++){
+        const list=locks[f-start],idx=list.findIndex(c=>c.end===pin.end);
+        if(idx>=0)list.splice(idx,1);
+        list.push({end:pin.end,target:pin.target,pole:pin.pole});
+      }
+    }
+  }
+  for(const [i,key] of keys.entries()){
+    if(i%24===0)await new Promise(resolve=>setImmediate(resolve));
+    const f=key.frame,m=world(scene,o,f),contacts=locks[i];
+    const isolated={skin:rig.skin,map,lengths:rig.lengths,limits:rig.limits,keys:[key],contacts:[]};
+    const solve=()=>solver.solve(isolated,f,'linear',m);
+    const initial=solve();
+    if(motion==='idle'&&b.plant!==false){
+      for(const [j,id] of feet.entries()){
+        const name=sides[j]+'Foot';
+        if(!joints[name].every(r=>map[r]!=null)||contacts.some(c=>c.end===name))continue;
+        if(!i)stats.plants++;
+        contacts.push({end:name,target:first.transforms[id].position,pole:forwardFor(m),orientation:first.transforms[id].orientation});
+      }
+    }
+    if((captured||refine)&&b.plant!==false){
+      for(const [j,id] of feet.entries()){
+        if(id==null||!joints[sides[j]+'Foot'].every(role=>map[role]!=null))continue;
+        const point=pos(initial,id),name=sides[j]+'Foot';
+        if(point.z>ground+.075*height||planted[name]&&point.distanceTo(planted[name].point)>.2*height)delete planted[name];
+        if(point.z<=ground+.045*height&&!planted[name]){
+          planted[name]={point:point.setZ(ground),orientation:initial.transforms[id].orientation};
+          stats.plants++;
+        }
+        if(planted[name]&&!contacts.some(c=>c.end===name))contacts.push({end:name,target:planted[name].point.toArray(),pole:forwardFor(m),orientation:planted[name].orientation});
+      }
+    }
+    if(moving&&i===0)stats.plants=steps;
+    if(seat&&i===0)stats.plants=2;
+    // Limit pelvis height to the leg reach envelope before solving locked ankles.
+    let drop=0;
+    for(const c of contacts.filter(c=>c.end.endsWith('Foot'))){
+      const [a,b,d]=joints[c.end].map(r=>pos(initial,map[r]));
+      const length=a.distanceTo(b)+b.distanceTo(d)-.0001;
+      const delta=a.sub(V(...c.target));
+      const allowed=Math.sqrt(Math.max(0,length**2-delta.x**2-delta.y**2));
+      drop=Math.max(drop,delta.z-allowed);
+    }
+    if(drop>0)key.offset[2]-=Math.min(drop,height*.28);
+    isolated.contacts=contacts.map(c=>({...c,start:f,until:f}));
+    let solved=contacts.length?solve():initial;
+    if((captured||refine)&&solved.balance&&balance){
+      const vec=V(...solved.balance).clampLength(0,.06*height).multiplyScalar(balance);
+      key.offset=V(...key.offset).add(vec).toArray();solved=solve();
+    }
+    for(const c of contacts){
+      const error=pos(solved,map[c.end]).distanceTo(V(...c.target));
+      stats.maxError=Math.max(stats.maxError,error);
+      if(error>.002){stats.misses++;if(stats.issues.length<20)stats.issues.push({frame:f,limb:c.end,error:round(error)});}
+      for(const role of joints[c.end])key.rotations[map[role]]=solved.solvedPose.rotations[map[role]]||[0,0,0];
+    }
+    for(const id of Object.keys(key.rotations))key.rotations[id]=key.rotations[id].map(round);
+    key.offset=key.offset.map(round);
+  }
+  // A sparse channel holds its nearest key. Restore the pre-pin pose outside each interval.
+  const controlled=new Set(keys.flatMap(k=>Object.keys(k.rotations)));
+  for(const k of keys)for(const id of controlled)k.rotations[id]??=[0,0,0];
+  if(b.blendIn||b.blendOut){
+    check(motion!=='carry','Keep carry transitions outside the pickup range to preserve the grip.');
+    transitions(keys,compile(rig),o.curve,b);
+    warnings.add('Edge blending changes contact positions. Review the transition frames.');
+  }
+  if(stats.repaired)warnings.add(stats.repaired+' isolated joint spikes corrected.');
+  if(stats.misses)warnings.add('Some targets exceed reach. Shorten the stride or move the target closer.');
+
+  if(stats.missing.length)warnings.add('Tracking gaps use the last reliable pose or underlying animation.');
+  const plan={name:'Body '+motion,start,end,curve:'linear',keys,contacts:refine?args.plan.contacts||[]:[]};
+  // Unwrap again after quaternion blending at the range edges.
+  for(let i=1;i<keys.length;i++)for(const [id,a] of Object.entries(keys[i].rotations)){
+    const prev=keys[i-1].rotations[id];
+    if(prev)keys[i].rotations[id]=a.map((x,j)=>round(x+360*Math.round((prev[j]-x)/360)));
+  }
+  const cues=layers.find(p=>p.cues)?.cues||args.plan?.cues;
+  if(cues)plan.cues=cues;
+  const {report}=await performance.motion(scene,{action:'check',objectId:o.id,plan},null);
+  stats.peakDegrees=round(report.peakDegrees);
+  stats.peakFrame=report.peakFrame;
+  stats.peakJoint=report.peakJoint;
+  if(stats.peakDegrees>45)warnings.add('Fast joint change. Review the peak frame and range boundaries.');
+  check(Buffer.byteLength(JSON.stringify(plan))<1850000,'Use a shorter range to fit the editable performance and MCP review.');
+  const prop=propKeys.length?{id:target.id,keys:propKeys}:refine?args.plan.prop:undefined;
+  check((await studio({action:'open',projectId:scene.id})).revision===scene.revision,'Scene changed. Reload before using this draft.');
+  return {revision:scene.revision,plan,prop,diagnostics:{...stats,maxError:round(stats.maxError),warnings:[...warnings]}};
+}
+function forwardFor(m){return V(0,-1,0).transformDirection(m).toArray();}
+async function place(scene,args){
+  const {prop,plan}=args;
+  const target=scene.objects.find(o=>o.id===prop?.id&&o.id!==args.objectId&&o.parent==null);
+  check(scene.revision===args.revision&&target&&plan&&frame(plan.start)&&frame(plan.end)&&plan.end>=plan.start&&plan.end-plan.start<600&&
+    Array.isArray(prop.keys)&&prop.keys.length===plan.end-plan.start+1&&prop.keys.every((k,i)=>Array.isArray(k)&&k[0]===plan.start+i&&triple(k[1])),
+    'Use a current carry draft with matching object keys and a top-level prop.');
+  const a=await actor(scene,args.objectId);
+  const {rig,direction}=performance.plan(a.rig,args);
+  a.solver.checkRig(rig);
+  const layer={id:randomUUID(),name:'Carry',mode:'replace',enabled:true,weight:1,start:plan.start,end:plan.end,fadeIn:0,fadeOut:0,tracks:{position:prop.keys}};
+  const result=await studio({action:'update',projectId:scene.id,revision:scene.revision,operations:[
+    {op:'edit',id:a.o.id,patch:{rig}},{op:'edit',id:target.id,patch:{layers:[...(target.layers||[]),layer]}}]});
+  return {revision:result.revision,directionId:direction.id,layerId:layer.id};
+}
+module.exports={draft,place};

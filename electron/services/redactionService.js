@@ -12,8 +12,11 @@ const TOKEN_PATTERNS = [
   /([?&](?:api[_-]?key|access[_-]?token|token|secret|key)=)([^&#\s]+)/gi,
   /(["']?(?:authorization|proxy-authorization|x-api-key|x-goog-api-key|api[_-]?key|access[_-]?token|token|secret|password)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi,
   /\b[A-Za-z0-9_\-]{32,}\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}\b/g,
-  /\b(?=[A-Za-z0-9_./+=-]{40,}\b)(?=[A-Za-z0-9_./+=-]*[A-Za-z])(?=[A-Za-z0-9_./+=-]*\d)[A-Za-z0-9_./+=-]+\b/g,
 ];
+// Studio exports UUIDv4 basenames. Exempt only these complete filenames from
+// the length heuristic, after exact secrets and credential patterns are masked.
+const STUDIO_ASSET_NAME = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.(?:gltf|png|jpe?g|webp)$/i;
+const LONG_TOKEN_PATTERN = /\b(?=[A-Za-z0-9_./+=-]{40,}\b)(?=[A-Za-z0-9_./+=-]*[A-Za-z])(?=[A-Za-z0-9_./+=-]*\d)[A-Za-z0-9_./+=-]+\b/g;
 const SENSITIVE_ENV_NAME_PATTERN = /(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD)$/i;
 const SENSITIVE_KEY_PATTERN = /(?:authorization|api[_-]?key|access[_-]?token|token|secret|password|pat)$/i;
 
@@ -87,6 +90,8 @@ function redactSensitiveText(value, options = {}) {
     });
   }
 
+  nextValue = nextValue.replace(LONG_TOKEN_PATTERN, match =>
+    STUDIO_ASSET_NAME.test(match) ? match : REDACTION_PLACEHOLDER);
   return redactLocalPaths(nextValue, options);
 }
 

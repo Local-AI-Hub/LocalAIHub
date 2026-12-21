@@ -17,7 +17,7 @@ const mainSource = readSource('electron', 'main.js');
 const configSource = readSource('electron', 'services', 'configService.js');
 
 function verifyNavigation() {
-  assert(appSource.includes("const [activeTab, setActiveTab] = useState('home');"), 'Fresh launches should default to Home.');
+  assert(appSource.includes("const [activeTab, commitActiveTab] = useState('home');"), 'Fresh launches should default to Home.');
   assert(!/localStorage[^\n]*(?:activeTab|active-tab|lastTab|last-tab)/i.test(appSource), 'App launch should not restore a previously active tab.');
   assert(sidebarSource.includes("label=\"Home\" onClick={() => onChangeTab('home')}"), 'Sidebar should include Home navigation.');
   const homeIndex = sidebarSource.indexOf('label="Home"');
@@ -49,8 +49,12 @@ function verifyQuickActionsAndOutputsLayout() {
     ["label: 'Install tools'", "tab: 'store'"],
     ["label: 'Manage models'", "tab: 'models'"],
     ["label: 'Configure providers'", "tab: 'settings'"],
-    ["label: 'Create diagnostics bundle'", "target: 'diagnostics'"],
+    ["label: 'Photo Editor'", "tab: 'editors', target: 'photoEditor'"],
+    ["label: 'Video Editor'", "tab: 'editors', target: 'sceneEditor'"],
+    ["label: '3D Studio'", "tab: 'editors', target: 'studio'"],
   ];
+  assert(!homeSource.includes('Create diagnostics bundle') && settingsSource.includes('Create diagnostics bundle'));
+  assert(appSource.includes('includes(target) ? { type: target } : null'));
   for (const [label, target] of expected) {
     assert(homeSource.includes(label) && homeSource.includes(target), `Quick action ${label} should target the existing area.`);
   }
@@ -61,8 +65,32 @@ function verifyQuickActionsAndOutputsLayout() {
   assert(pipelineSource.includes('data-pipeline-home-target="templates"'), 'Template quick action should reveal the starter templates section.');
   assert(pipelineSource.includes('data-pipeline-outputs-full-width="true"'), 'The Outputs subview should explicitly use the full available content width.');
   assert(!pipelineSource.includes('pipelineOutputsExpanded'), 'Outputs should no longer rely on the previous mixed-grid expansion state.');
-  assert(settingsSource.includes("initialSection = ''") && settingsSource.includes('setOpenSection(initialSection)'), 'Diagnostics quick action should open the existing Settings section.');
-  assert(settingsSource.includes('cleanupPreview && !initialSection'), 'Cleanup preview should not steal focus from an explicit Home Settings target.');
+  assert(settingsSource.includes("initialSection = ''") && settingsSource.includes('setOpenSection(initialSection)'), 'Settings navigation should open the existing Settings section.');
+  assert(settingsSource.match(/setOpenSection\('cleanup'\)/g)?.length === 1 && settingsSource.includes("onClick={() => { setOpenSection('cleanup'); onPreviewCleanup(); }"), 'Cleanup preview should not steal focus from an explicit Home Settings target.');
+}
+
+function verifyEditorShortcuts() {
+  const { transformSync } = require('esbuild');
+  const { code } = transformSync(homeSource, { loader: 'jsx', jsx: 'automatic', format: 'cjs' });
+  const panel = {};
+  new Function('module', 'require', code)(panel, require);
+  const destinations = [];
+  const tree = panel.exports.default({
+    tools: [], visitedTabs: new Set(), visitedActions: new Set(),
+    onNavigate: (...args) => destinations.push(args),
+  });
+  function visit(node) {
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (!node?.props) return;
+    if (node.props.tab === 'editors') node.props.onClick();
+    visit(node.props.children);
+  }
+  visit(tree);
+  assert.deepStrictEqual(destinations, [
+    ['editors', 'photoEditor'], ['editors', 'sceneEditor'], ['editors', 'studio'],
+  ]);
+  const workspace = readSource('src', 'components', 'EditorWorkspace.jsx');
+  assert(workspace.includes('useState(initialProject?.type||'), 'Editor shortcuts should override the last editor.');
 }
 
 function verifyHomePolish() {
@@ -86,7 +114,7 @@ function verifySidebarCollapse() {
   assert(appSource.includes('window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(sidebarCollapsed))'), 'Sidebar collapse changes should persist locally.');
   assert(appSource.includes('grid-cols-1 grid-rows-[auto,minmax(0,1fr)]'), 'Collapsed layout should give main content the full available width below the small bubble.');
   assert(appSource.includes('onCollapse={() => setSidebarCollapsed(true)}') && appSource.includes('onExpand={() => setSidebarCollapsed(false)}'), 'App should connect both sidebar toggle directions.');
-  assert(appSource.includes("const [activeTab, setActiveTab] = useState('home');"), 'Persisted sidebar state must not alter the Home launch default.');
+  assert(appSource.includes("const [activeTab, commitActiveTab] = useState('home');"), 'Persisted sidebar state must not alter the Home launch default.');
 }
 
 function verifyPassiveHome() {
@@ -117,6 +145,7 @@ function verifyExistingSupportUi() {
 verifyNavigation();
 verifyChecklistPersistence();
 verifyQuickActionsAndOutputsLayout();
+verifyEditorShortcuts();
 verifyHomePolish();
 verifySidebarCollapse();
 verifyPassiveHome();

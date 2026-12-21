@@ -137,6 +137,7 @@ const {
 const { getStatisticsCoreSnapshot, getStatisticsSnapshot, getStatisticsStorageSnapshot, invalidateStatisticsIndexSections, recordToolLaunch, recordVramSample } = require('./services/statisticsService');
 const { getToolUpdateSnapshot, refreshInstalledToolUpdates } = require('./services/toolUpdateService');
 const { transcribeWithWhisper } = require('./services/whisperService');
+require('./services/facialAnimation').setWhisper(async()=>toolLookup('whisper',(await buildAppState()).tools));
 const { buildMergedToolStateList, getResolvedToolState } = require('./services/toolStateService');
 const { createUpdateService } = require('./services/updateService');
 const { disposeBackgroundTasks } = require('./services/backgroundTaskService');
@@ -2771,8 +2772,14 @@ function registerIpcHandlers() {
     if(args.action==='hand')return require('./services/handAnimation').action({...args.options,projectId:args.projectId,revision:args.revision});
     if(args.action==='generation')return require('./services/studioGeneration').action({...args.options,projectId:args.projectId,revision:args.revision});
     if(args.action==='generationInput'){
+      if(['views','video'].includes(args.kind)){
+        const video=args.kind==='video';
+        const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:video?'Choose a turntable recording':'Choose ordered subject views',
+          properties:video?['openFile']:['openFile','multiSelections'],filters:[{name:video?'Video':'Images',extensions:video?['mp4','mov','mkv','webm','avi','m4v']:['png','jpg','jpeg','webp']}]});
+        return pick.canceled?{canceled:true}:video?{filePath:pick.filePaths[0]}:{files:pick.filePaths};
+      }
       const model=args.model===true;
-      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:model?'Choose a static prop':'Choose a subject image',properties:['openFile'],filters:[{name:model?'Static mesh':'Image',extensions:model?['glb','gltf']:['png','jpg','jpeg','webp']}]});
+      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:model?'Choose a model or character package':'Choose a subject image',properties:['openFile'],filters:[{name:model?'Model':'Image',extensions:model?['glb','gltf']:['png','jpg','jpeg','webp']}]});
       return pick.canceled?{canceled:true}:{filePath:pick.filePaths[0]};
     }
     if(args.action==='captureSetup')return require('./services/captureRuntime').setup(args.options);
@@ -2791,9 +2798,10 @@ function registerIpcHandlers() {
       if(pick.canceled||!pick.filePaths[0])return {canceled:true};
       return require('./services/motionCapture').configure(args.component,pick.filePaths[0]);
     }
-    if(args.action==='link'){
+    if(args.action==='link'||args.action==='cameraFile'){
       const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Choose a performance reference',properties:['openFile'],filters:[{name:'Local video',extensions:['mp4','mov','mkv','webm','avi','m4v']}]});
       if(pick.canceled)return {canceled:true};
+      if(args.action==='cameraFile')return {filePath:pick.filePaths[0]};
       args={...args,filePath:pick.filePaths[0]};
     }
     return require('./services/performanceService').action(args);

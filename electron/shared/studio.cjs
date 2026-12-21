@@ -1,6 +1,7 @@
+const animation=require('./animation.cjs');
 const types=['box','sphere','cylinder','plane','group','camera','asset','skeleton','layer'];
 const channels=['position','rotation','scale'];
-const allowed=['rig','texture','material','clip','curve','focus','aperture','opacity','name','parent','visible','color','source','fov','tracks',...channels];
+const allowed=['finishes','landscape','links','lamp','aim','surface','layers','rig','texture','material','clip','curve','focus','aperture','opacity','name','parent','visible','color','source','fov','tracks',...channels];
 function check(ok,message='Check the scene values and try again.'){
   if(!ok)throw Error(message);
 }
@@ -12,12 +13,13 @@ function vector(v,key){
   check(Array.isArray(v)&&v.length===3&&v.every(x=>Number.isFinite(x)&&Math.abs(x)<=100000&&(key!=='scale'||x>=.001)),'Use three finite coordinates and positive scales.');
 }
 function validate(scene){
+  check(JSON.stringify(scene).length<=8000000,'Use a scene smaller than eight million characters.');
   title(scene.name);
   require('./performance.cjs').reference(scene.reference);
   scene.light??='studio';
   scene.background??='#18222d';
   check(['studio','sunset','soft','night'].includes(scene.light)&&typeof scene.background==='string'&&/^#[a-f0-9]{6}$/i.test(scene.background),'Choose a lighting preset and background color.');
-  check(scene.objects.length<=300,'Use up to 300 scene objects.');
+  check(scene.objects.length<=1000,'Use up to 1000 scene objects.');
   const map=new Map(scene.objects.map(o=>[o.id,o]));
   check(map.size===scene.objects.length,'Object IDs must be unique.');
   check(scene.camera===null||map.get(scene.camera)?.type==='camera','Select a scene camera.');
@@ -53,40 +55,33 @@ function validate(scene){
       check(depth<24&&node?.type==='group'&&node!==o,'Parent must be a group without a cycle, up to 24 levels.');
     }
     channels.forEach(k=>vector(o[k],k));
-    check(o.tracks&&typeof o.tracks==='object'&&!Array.isArray(o.tracks));
-    for(const [k,keys] of Object.entries(o.tracks)){
-      check(channels.includes(k)&&Array.isArray(keys)&&keys.length<=500);
-      let last=-1;
-      for(const pair of keys){
-        check(Array.isArray(pair)&&pair.length===2&&Number.isInteger(pair[0])&&pair[0]>last&&pair[0]<=100000,'Order keys by increasing frame.');
-        vector(pair[1],k); last=pair[0];
-      }
-    }
+    validateTracks(o);
+    animation.layers(o.layers,validateTracks);
   }
+  require('./stage.cjs').stage(scene,map);
+  require('./interactions.cjs').order(scene);
   return scene;
 }
-function evaluate(o,frame){
-  const result={...o};
-  for(const [key,keys] of Object.entries(o.tracks)){
-    if(!keys.length)continue;
-    const i=keys.findIndex(([t])=>t>=frame);
-    if(i<=0)result[key]=keys[i<0?keys.length-1:0][1];
-    else{
-      const [t,a]=keys[i-1],[end,b]=keys[i];
-      const u=(frame-t)/(end-t);
-      const weight=o.curve==='smooth'?u*u*(3-2*u):o.curve==='hold'&&u<1?0:u;
-      result[key]=a.map((v,j)=>v+(b[j]-v)*weight);
+function validateTracks(o){
+    check(o.tracks&&typeof o.tracks==='object'&&!Array.isArray(o.tracks));
+    for(const [k,keys] of Object.entries(o.tracks)){
+      check(channels.includes(k)&&Array.isArray(keys));
+      check(keys.length<=10000,`Each ${k} track can have up to 10,000 keyframes. Remove extra keys or split the animation across layers.`);
+      let last=-1;
+      for(const pair of keys){
+        check(Array.isArray(pair)&&(pair.length===2||pair.length===3)&&Number.isInteger(pair[0])&&pair[0]>last&&pair[0]<=100000,'Order keys by increasing frame.');
+        animation.curve(pair[2]);vector(pair[1],k); last=pair[0];
+      }
     }
-  }
-  return result;
 }
+const {evaluate}=animation;
 function apply(before,operations){
   check(Array.isArray(operations)&&operations.length>0&&operations.length<=100);
   const s=structuredClone(before);
   for(const {op,id,type,patch={}} of operations){
     check(patch&&typeof patch==='object'&&!Array.isArray(patch),'Supply a property patch.');
     if(op==='scene'){
-      check(Object.keys(patch).every(k=>['name','camera','fps','light','background','reference'].includes(k)));
+      check(Object.keys(patch).every(k=>['stage','name','camera','fps','light','background','reference'].includes(k)));
       Object.assign(s,patch); continue;
     }
     let o=s.objects.find(item=>item.id===id);
@@ -96,18 +91,30 @@ function apply(before,operations){
       s.objects.push(o);
     }else{
       check(o,'Select an existing object.');
+      if(op==='animate'){animation.edit(o,patch);continue;}
       if(op==='remove'){
         check(!s.objects.some(v=>v.parent===id),'Move children out of this group first.');
         s.objects.splice(s.objects.indexOf(o),1);
-        if(s.camera===id)s.camera=null;
+        if(s.stage?.shots)s.stage.shots=s.stage.shots.filter(([,camera])=>camera!==id);
+        if(s.camera===id)s.camera=s.stage?.shots?.[0]?.[1]??null;
+        for(const item of s.objects)if(item.aim?.target===id)delete item.aim;
         continue;
       }
       check(op==='edit','Choose add, edit, remove or scene.');
     }
     check(Object.keys(patch).every(k=>allowed.includes(k)),'Unknown object property.');
+    if(typeof patch.source==='string'&&/\.blend$/i.test(patch.source))
+      throw Error('Use Blender inspection or rig extraction for .blend files. Add a GLB or glTF model to the scene.');
     Object.assign(o,patch);
   }
-  check(JSON.stringify(s).length<500000,'Use a smaller scene.');
+
   return validate(s);
 }
-module.exports={types,channels,title,apply,evaluate,validate};
+function visibleObjects(scene){
+  const objects=new Map(scene.objects.map(o=>[o.id,o]));
+  return scene.objects.filter(o=>{
+    for(let at=o;at;at=objects.get(at.parent))if(!at.visible)return false;
+    return true;
+  });
+}
+module.exports={visibleObjects,shot:require("./stage.cjs").shot,types,channels,title,apply,evaluate,validate};

@@ -1045,6 +1045,7 @@ function getWizardCompactRelevantNodeTypes(intent = '') {
     'llmPrompt', 'collectionMap',
   ]);
   const add = (...types) => types.forEach((type) => nodeTypes.add(type));
+  if(/3d|mesh|blender|triposr|gltf|turntable|retarget/i.test(intent))add(...Object.keys(require('./studioNodes.cjs').definitions));
   if (features.wantsRecordInput) {
     add('recordInput');
   }
@@ -1300,7 +1301,7 @@ function buildPipelineWizardMessages({ intent = '', context = {}, wizardTarget =
   const localWizard = selectedTarget.mode === 'ollama';
   const requestProfile = wizardTarget.requestProfile || getPipelineWizardRequestProfile({ intent: normalizedIntent, context, wizardTarget: selectedTarget });
   const compactCloudWizard = !localWizard && requestProfile.compactMode === true;
-  const promptContext = compactCloudWizard ? filterWizardContextForIntent(context, normalizedIntent) : context;
+  const promptContext = localWizard || compactCloudWizard ? filterWizardContextForIntent(context, normalizedIntent) : context;
   const systemLines = localWizard
     ? [
         'You are the Local AI Hub Pipeline Wizard planner.',
@@ -5142,7 +5143,13 @@ function buildPipelineWizardDraft({ intent = '', modelPlan = null, replyText = '
   const plan = repairPipelineWizardPlan(parsedPlan, { intent: normalizedIntent });
   const modelBuildResult = buildIntentIrPipeline({ intent: normalizedIntent, plan, context, wizardTarget }) || buildFlexibleGraphPipeline({ intent: normalizedIntent, plan, context, wizardTarget }) || buildDraftNodesForPlan({ intent: normalizedIntent, plan, context, wizardTarget });
   const runSettings = buildWizardRunSettings(plan);
-  const buildResult = buildHarnessPipelineForIntent({
+  const studioId=/triposr|(?:image|photo|picture).{0,28}(?:3d (?:model|mesh)|mesh|glb)/i.test(normalizedIntent)?'image-to-3d':
+    /(?:mesh|glb|gltf).{0,25}turntable/i.test(normalizedIntent)?'model-turntable':
+    /(?:render|export).{0,28}(?:3d studio|studio scene)/i.test(normalizedIntent)?'studio-shot':
+    /(?:speaking|talking) (?:3d |skinned )?(?:actor|character)|animate.{0,25}(?:character|actor).{0,18}(?:speech|audio)/i.test(normalizedIntent)?'studio-speech':
+    /falling (?:box|object).{0,30}(?:physics|3d|blender)|(?:physics|3d|blender).{0,30}falling (?:box|object)/i.test(normalizedIntent)?'studio-fall':null;
+  const starter=studioId&&!modelPlan?.nodes?.length?require('./pipelineTemplates.cjs').instantiatePipelineTemplate(studioId,context):null;
+  const buildResult = starter?.ok?{...starter.pipeline,flexible:true,studioId}:buildHarnessPipelineForIntent({
     intent: normalizedIntent,
     context,
     wizardTarget,

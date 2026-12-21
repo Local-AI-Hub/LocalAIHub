@@ -117,7 +117,11 @@ function describeNode(schema, entry, config) {
     properties.recipe.description = 'Start and end each have zoom (1–4) and x/y (0–1 across available pan distance). Duration is 0.1–600 seconds. startSeconds trims a video input.';
   }
   if (properties.wordsPerCaption) Object.assign(properties.wordsPerCaption, {type:'integer',minimum:0,maximum:100,description:'0 keeps transcript segments. Positive values split available word timings into phrases.'});
-  const choices = {};
+  const studio = require('../shared/studioNodes.cjs');
+  const choices = studio.choices(entry.type);
+  for (const [key, rule] of Object.entries(studio.rules[entry.type] || {})) {
+    Object.assign(properties[key], rule);
+  }
   if (properties.rvcInference) {
     const operationIds = new Set(schema.COLLECTION_MAP_MAPPING_OPTIONS.map(mapping => mapping.operationId));
     if (entry.type === 'llmPrompt') operationIds.add(schema.PIPELINE_OPERATION_IDS.LLM_PROMPT);

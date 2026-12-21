@@ -55,13 +55,15 @@ async function action(args){
     (floor==null||valid(floor,-10000,10000))&&valid(radius,.001,100),'Check wind, floor height and collider radius.');
   const collider=scene.objects.find(n=>n.id===colliderId);
   check(colliderId==null||collider,'Choose an existing sphere center.');
+  const {gust=0,gustHz=1,bodyRadius=0,thickness=0}=args;
+  check(valid(gust,0,30)&&valid(gustHz,.05,10)&&valid(bodyRadius,0,1)&&valid(thickness,0,.25),'Check gust, body and strand settings.');
   const chain=chainBetween(solver.bones,root,tip);
   const affected=new Set(chain.slice(0,-1));
   const parents=new Map(solver.bones.map(b=>[b.id,b.parent]));
   const states=[],keys=[],acceleration=vector(wind);
   acceleration.z-=gravity;
   const omega=2*Math.PI*frequency,steps=Math.ceil(180/scene.fps),dt=1/(steps*scene.fps);
-  let hits=0,unresolved=0,maxSwing=0,previousCenter;
+  let hits=0,unresolved=0,maxSwing=0,previousCenter,previousBody;
   for(let f=start;f<=end;f++){
     if((f-start)%12===0)await new Promise(resolve=>setImmediate(resolve));
     for(const c of contacts(rig,f)){
@@ -69,7 +71,12 @@ async function action(args){
         check(!affected.has(id),'Choose a chain that does not drive an active hand or foot contact.');
     }
     const center=collider&&new T.Vector3().setFromMatrixPosition(world(scene,collider,f));
+    const body=[];
     const solved=solver.solve(rig,f,o.curve,world(scene,o,f),[],(position,aim)=>{
+      if(bodyRadius)for(const role of ['hips','spine','chest','neck','head','leftArm','rightArm']){
+        const id=rig.map?.[role];
+        if(id!=null&&!chain.includes(id))body.push(position(id).clone());
+      }
       for(let i=0;i<chain.length-1;i++){
         const id=chain[i],child=chain[i+1],base=position(id),goal=position(child);
         const length=base.distanceTo(goal);
@@ -88,6 +95,11 @@ async function action(args){
           // across frames so a moving base produces inertial lag.
           s.velocity.addScaledVector(a.clone().multiplyScalar(length).add(b).sub(s.point),omega*omega*dt)
             .addScaledVector(acceleration,dt).multiplyScalar(Math.exp(-2*damping*omega*dt));
+          if(gust){
+            const phase=(f-start-1+u)/scene.fps*2*Math.PI*gustHz;
+            s.velocity.x+=dt*gust*Math.sin(phase);
+            s.velocity.y+=dt*gust*.5*Math.sin(phase*1.63);
+          }
           s.point.addScaledVector(s.velocity,dt);
           const sphere=center&&previousCenter.clone().lerp(center,u);
           for(let pass=0;pass<3;pass++){
@@ -98,6 +110,15 @@ async function action(args){
               s.point.copy(sphere).addScaledVector(normal.normalize(),radius);
               touched=true;
             }
+            function pushOutside(point,r){
+              const diff=s.point.clone().sub(point);
+              if(diff.lengthSq()>=r*r)return;
+              touched=true;
+              if(diff.lengthSq()<1e-12)diff.copy(a);
+              s.point.copy(point).addScaledVector(diff.normalize(),r);
+            }
+            body.forEach((joint,j)=>pushOutside(previousBody[j].clone().lerp(joint,u),bodyRadius+thickness));
+            if(thickness)for(let j=0;j<i-1;j++)pushOutside(states[j].point,2*thickness);
             project(s.point,b,a,length,T.MathUtils.degToRad(swing));
           }
           s.velocity.copy(s.point).sub(before).divideScalar(dt);
@@ -107,12 +128,12 @@ async function action(args){
         const target=axis.clone().applyQuaternion(new T.Quaternion().slerp(turn,strength)).multiplyScalar(length).add(base);
         if(strength&&f>start)aim(id,child,target);
         const actual=position(child);
-        if((floor!=null&&actual.z<floor-.001)||(center&&actual.distanceTo(center)<radius-.001))unresolved++;
+        if(body.some(p=>p.distanceTo(actual)<bodyRadius+thickness-.001)||states.slice(0,Math.max(0,i-1)).some(s=>s.point.distanceTo(actual)<2*thickness-.001)||(floor!=null&&actual.z<floor-.001)||(center&&actual.distanceTo(center)<radius-.001))unresolved++;
         maxSwing=Math.max(maxSwing,T.MathUtils.radToDeg(axis.angleTo(actual.clone().sub(base))));
         s.base=base;s.goal=goal;
       }
     });
-    previousCenter=center;
+    previousCenter=center;previousBody=body;
     const rotations={};
     for(const id of affected)rotations[id]=(solved.solvedPose.rotations[id]||[0,0,0]).map(v=>+v.toFixed(5));
     keys.push({frame:f,rotations});

@@ -43,7 +43,7 @@ Import a skinned GLB or glTF with Rigged model. Select the character, choose a s
 5. Save a named pose inside the character or choose Pose under Assets & presets to reuse the current result in another scene. Pose presets require matching joint indices, names and hierarchy. They capture the solved rotations and pelvis offset. Contact intervals stay with the original character. Active locks and limits still apply to a recalled pose. Save an Object preset for the entire character setup.
 6. Render with the Studio camera. The renderer samples the same solver as the viewport and builds a temporary glTF animation. The original file and clips remain unchanged. Choosing an embedded clip suspends body keys. Switching skins starts a new pose setup and can be undone.
 
-The first implementation supports up to 512 joints per skin, 600 body keys, 200 contacts, 100 local poses and one million joint samples per character per render. The general Studio scene length and storage limits also apply. Constraints, drivers and control rigs specific to Blender remain in Blender.
+The first implementation supports up to 512 joints per skin, 6,000 body keys, 600 contacts, 100 local poses and one million joint samples per character per render. The general Studio scene length and storage limits also apply. Constraints, drivers and control rigs specific to Blender remain in Blender.
 
 ### Existing Blender scenes
 
@@ -93,3 +93,75 @@ Use hub_studio_action with action library to discover photos, videos, assets and
 Frame 12 places the box at X = 1. Local position, rotation and scale tracks interpolate linearly by default and hold outside their range. A track overrides its base value. Clear tracks with an empty object. Use op edit with an id and patch to change properties or op remove with an id. A batch either commits every change or leaves the old revision intact.
 
 Use the same right-handed Z-up axes as Blender. One scene unit maps to one meter. Cameras look down local negative Z with positive Y up. Rotation triples are Three.js XYZ Euler degrees. For Blender compose the equivalent quaternion from X, Y and Z axis rotations in that product order and assign it in local space. Avoid copying Euler triples between different rotation conventions. Frame zero corresponds to time zero, or Blender frame one in the reference baker.
+
+## Animation workspace (0.70 development)
+
+Open **Animation** in Studio. The dope sheet shows transform rows and a pose row for configured rigs. Embedded clips and performance directions keep their own controls. Switch from an embedded clip to posing before editing a skeleton.
+
+- Click a diamond to jump to a key. Drag across the frame ruler to select a time range across the displayed rows. Ctrl or Shift toggles individual keys. Click the row label to select its visible keys, or enable **All objects** to edit across objects. Drag to move and Alt-drag to duplicate. Snap sets the frame increment. Fit includes keys beyond playback end. Zoom centers on the playhead.
+- For exact timing, enter an offset and choose move or copy. **Scale around playhead** multiplies the selected time distances by a positive factor, rounding to whole frames. Conflicting keys reject the whole edit. Undo restores all affected lanes together.
+- In **Graph**, choose the track and X, Y or Z. For a pose choose pelvis translation or a joint rotation. Drag a graph point vertically or type a value at the playhead. A pose key stores the full pose on that track. Select diamonds before choosing an outgoing curve or setting P1 and P2 and applying Bézier. These are normalized value controls with fixed time positions at one third and two thirds, shared by the key's channels. The last key holds.
+- In **Layers**, add a transform or pose layer. Set its absolute start and end, fade durations in frames, blend mode and weight. Insert keys on that layer in Graph. Layers run top to bottom. Add mode offsets translation and XYZ angles and multiplies scale relative to 1. Replace blends keyed channels toward their authored values. Pose layers affect pelvis offset and authored joints. Directions and IK run afterward. For a crossfade, overlap the layers and fade in the later replace layer over the earlier one. Mute layers to inspect the base.
+- **Motion path** shows the selected origin in world space across the playback range, including parent animation. With a rig selected, use **Pick a joint** and click near a joint, or select its name. Drag a rotation ring to key the base pose. Select a mapped hand or foot IK handle to move a target in world space. Dragging updates the active base lock for its entire interval or creates a one-frame lock. Adjust its duration and pole in the character panel. Return to Object for normal transforms.
+- Set **Onion ±** to a positive frame distance to see the previous skeleton in blue and the next in coral. Zero disables it. Guides are for editing only and stay out of camera previews and final output.
+
+### Agent examples
+
+Use hub_studio_edit with action update, projectId, current revision and an operations array. For example, with an existing position track on actor, move two keys together and change the outgoing interpolation of the first moved key.
+
+```json
+[
+  {"op":"animate","id":"actor","patch":{"channel":"position","frames":[4,12],"action":"move","delta":2}},
+  {"op":"animate","id":"actor","patch":{"channel":"position","frames":[6],"action":"curve","curve":[0.1,0.8]}}
+]
+```
+
+Channels are position, rotation, scale and pose. Omit layerId for the base. Actions include copy with delta, delete, and retime with pivot, factor and optional delta. Curve choices are linear, hold, smooth, easeIn, easeOut or two values in [0,1]. A transform key may have a third element for its outgoing curve. Pose keys use the curve field. The object's interpolation remains the default.
+
+An example object patch for a half-strength additive rotation follows. Preserve other layers when sending a replacement array. For pose layers use rig.layers and replace tracks with keys in the same format as rig.keys. Preserve the other rig properties. Use rig.contacts for IK.
+
+```json
+{"layers":[{"id":"turn","name":"Turn","enabled":true,"mode":"add","weight":0.5,"start":0,"end":48,"fadeIn":6,"fadeOut":6,"tracks":{"rotation":[[0,[0,0,0],"smooth"],[24,[0,0,30]],[48,[0,0,0]]]}}]}
+```
+
+Use hub_studio_read with projectId, objectId and frames for local blended transforms and worldPosition. Include joints set to true to compare solved skeletons. Request at most 180 path samples or five skeleton frames. Use pose mode for joint samples. There are up to 16 layers per stack, 10,000 keys per transform track and 6,000 keys per pose track. The existing scene size and 100-operation batch limits still apply. Layer ranges and IK intervals are independent of key retiming.
+
+## Pass 32 — Transfer a performance
+
+Add skinned GLB or glTF objects to the scene. Select the destination in the tree, open **Motion transfer & Blender rigs**, then choose the motion source and a clip or Studio pose. The same character can be both source and destination. Use **Check joint mapping** to see matches and skipped joints. Change individual destinations, skip unwanted joints and check again. Each destination takes one source. Manual overrides take priority, followed by mapped character roles and normalized names.
+
+Choose the inclusive source range in project frames. For clips with timing metadata, **Use clip range** fills this in after checking the mapping. Set the destination start and hip travel scale, then **Bake to editable layer**. The target switches to pose mode. The new replace layer can be muted, faded, edited or undone. Underlying keys and source files are preserved. Rotation-only layers leave existing hip travel alone. Toggle **Hip travel** in Layers to include or exclude layer offsets.
+
+The sampler converts joint changes through both rest orientations. Imported channels support dense floating-point LINEAR, STEP and CUBICSPLINE rotations and mapped hip translation. Other translation channels, object motion, scale, morph animation and sparse accessors are outside this transfer. Studio poses include solved joint rotations. Different proportions and starting poses can still require adjustment or contact correction. Transfers cover at most 6,000 frames and 500,000 source joint samples within the scene size limit.
+
+For MCP, use hub_studio_action with projectId and current revision for every motion action. For example, first check the mapping with the following arguments.
+
+```json
+{"action":"mapMotion","projectId":"PROJECT_ID","revision":4,"sourceId":"actor","objectId":"double"}
+```
+
+Read sourceBones, targetBones, entries, unmatched, clips and clipEnds. Use glTF node IDs from that result. The following example changes one match and skips another. Use clip -1 for Studio motion. With an embedded clip, omitting end samples to its last supported channel time. The returned revision and layerId identify the edit.
+
+```json
+{"action":"transferMotion","projectId":"PROJECT_ID","revision":4,"sourceId":"actor","objectId":"double","clip":0,"start":0,"end":48,"at":12,"rootScale":0.9,"mapping":{"7":15,"8":null}}
+```
+
+## Pass 33 — Work with an existing Blender rig
+
+Inspect a trusted local .blend file in the same panel, choose its scene and armature, and export a frame range to GLB. Add the exported rig to Studio, then pick its embedded clip as the motion source. For the reverse direction, choose **New .blend copy** as the destination, check the mapping and save. Studio uses the inspected file as the starting point and writes a separate output. Blender runs in the background with script auto-execution disabled and offline mode enabled.
+
+1. Call hub_blender with action inspect and filePath. Poll action status using jobId from the returned id. Read selection.id, scenes and armatures.
+2. Call hub_studio_action with action extractRig, projectId, revision, selectionId, scene, armature and optional Blender start and end frames. Poll hub_blender again. Use the completed filePath as the source of a skeleton in hub_studio_edit.
+3. To apply directly, use mapBlender then applyBlender with the same inspected selection, projectId, revision, scene, armature and sourceId. Supply clip, start, end, at, rootScale and mapping as above. Mapping values are Blender bone names or null. Source frames use Studio fps. The destination at frame uses Blender timing, with fractional key times when rates differ. Poll hub_blender status for the new .blend filePath. Use cancel with jobId to stop an active job.
+
+Use an editable armature with up to 512 bones. Extraction needs visible, bound meshes and a GLB within the 128 MB media limit. Applying creates a quaternion action on the existing rig, retains its prior action and disables NLA playback for that rig in the copy. Constraints and drivers may override keyed channels. Custom control rigs may need manual mapping. Linked dependencies remain external. Keep exported files available to projects that reference them.
+
+## Pass 34 — Dense animation and storage
+
+Scenes support 1,000 objects and eight million serialized characters. Individual track limits and the overall size limit both apply. Project history stores compressed snapshots and reads older uncompressed entries. New edits trim older undo entries at 25 steps or about 16 MiB of encoded history, keeping at least the latest step. The dope sheet pages 40 rows at a time. Closely spaced key markers share screen space. Zoom to edit individual keys. Range selection includes all keys in the chosen interval on the current page.
+
+Large MCP scene responses include compact object summaries. Call hub_studio_read with projectId and objectId. Concatenate the returned json strings using nextOffset as offset until null, then parse the result. For keys, also pass channel (position, rotation, scale or pose), optional layerId and limit from 1 to 100. Restart paging if revision changes. The 2 MiB bridge message limit and 100 operations per edit still apply.
+
+Automated checks run with node scripts/verify-studio-transfer.js and node scripts/verify-studio-scale.js. The transfer check needs a locally discoverable Blender installation.
+
+See [Physics and interactions](studio-physics.md) for pickups, handoffs, seating, hinges, collision review and simulation.

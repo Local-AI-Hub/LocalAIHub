@@ -28,6 +28,7 @@ function reduce(o,start,end){
   if(o.curve==='linear'){
     const tracks={...o.tracks};
     for(const [key,rows] of Object.entries(tracks)){
+      if(rows.some(k=>k[2]!=null))continue;
       before+=rows.length;
       const drop=new Set(redundant(rows.map(([f,v],index)=>({f,v,index})),start,end));
       if(drop.size){

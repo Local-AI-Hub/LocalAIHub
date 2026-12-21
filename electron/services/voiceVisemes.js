@@ -6,7 +6,7 @@ const shapes={
   rest:{},AA:{jawOpen:.92},EE:{jawOpen:.34,mouthStretchLeft:.72,mouthStretchRight:.72},
   OH:{jawOpen:.62,mouthFunnel:.8},OO:{jawOpen:.26,mouthPucker:.9},
   FV:{jawOpen:.12,mouthRollLower:.8},SS:{jawOpen:.18,mouthStretchLeft:.32,mouthStretchRight:.32},
-  MBP:{mouthClose:1}
+  MBP:{mouthClose:1},TH:{jawOpen:.22,tongueOut:.85},L:{jawOpen:.32,tongueUp:1},TD:{jawOpen:.19,tongueUp:.72},KG:{jawOpen:.42,tongueUp:.3},CH:{jawOpen:.27,mouthFunnel:.52},R:{jawOpen:.26,mouthPucker:.52}
 };
 const channels=[...new Set(Object.values(shapes).flatMap(v=>Object.keys(v)))];
 function weights(cue){
@@ -50,18 +50,24 @@ function analyze(pcm,start,end,fps,gate){
   }
   return cues;
 }
-async function speech({filePath,inSeconds=0,gate=.008,cues},start,end,fps){
-  if(cues===undefined){
+async function decode({filePath,inSeconds=0,gate=.008},start,end,fps,output){
     check(typeof filePath==='string'&&path.isAbsolute(filePath)&&!filePath.startsWith('\\\\')&&!filePath.startsWith('//')&&!filePath.slice(2).includes(':')&&
-      /\.(wav|mp3|flac|m4a|ogg|aac|mov|mp4|mkv|webm)$/i.test(filePath),'Choose a local voice recording.');
+      /\.(wav|mp3|flac|m4a|ogg|aac|avi|m4v|mov|mp4|mkv|webm)$/i.test(filePath),'Choose a local voice recording.');
     check(Number.isFinite(inSeconds)&&inSeconds>=0&&inSeconds<=86400&&Number.isFinite(gate)&&gate>=0&&gate<1,'Check audio offset and silence threshold.');
-    const args=['-v','error','-nostdin','-protocol_whitelist','file','-format_whitelist','wav,mp3,flac,mov,ogg,aac,matroska,webm',
+    const args=['-v','error','-nostdin','-protocol_whitelist','file','-format_whitelist','wav,mp3,flac,mov,avi,ogg,aac,matroska,webm',
       '-ss',String(inSeconds),'-i',filePath,'-t',String((end-start+1)/fps),'-map','0:a:0','-vn','-ac','1','-ar','16000','-f','f32le','pipe:1'];
-    const data=await new Promise((resolve,reject)=>execFile(resolveFfmpegPath(),args,{windowsHide:true,encoding:'buffer',timeout:60000,maxBuffer:40*1024*1024},
-      (err,bytes)=>err||!bytes.length?reject(Error('Could not read the selected audio range. Check the track and in-point.')):resolve(bytes)));
+    if(output)args.splice(-3,3,'-f','wav',output);
+    return new Promise((resolve,reject)=>execFile(resolveFfmpegPath(),args,{windowsHide:true,encoding:'buffer',timeout:60000,maxBuffer:40*1024*1024},
+      (err,bytes)=>err||(!output&&!bytes.length)?reject(Error('Could not read the selected audio range. Check the track and in-point.')):resolve(bytes)));
+}
+async function speech(args,start,end,fps){
+  let {cues,gate=.008}=args;
+  if(args.phonemes||args.words)return require('./phonemeTiming').timed(args,start,end,fps);
+  if(cues===undefined){
+    const data=await decode(args,start,end,fps);
     cues=analyze(new Float32Array(data.buffer.slice(data.byteOffset,data.byteOffset+data.length)),start,end,fps,gate);
   }
   validateCues(cues,start,end);
   return cues.map(({frame,shape,level})=>({frame,shape,level}));
 }
-module.exports={speech,weights};
+module.exports={speech,weights,decode};

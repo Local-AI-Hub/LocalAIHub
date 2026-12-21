@@ -61,13 +61,15 @@ export default function HomePanel({
   const coreCount = checklistItems.filter((item) => !item.optional).length;
   const quickActions = [
     { description: 'Capture your screen, microphone, camera, or system audio locally.', label: 'Record something', tab: 'recorder' },
+    { description: 'Retouch images and build layered compositions.', label: 'Photo Editor', tab: 'editors', target: 'photoEditor' },
+    { description: 'Cut footage, arrange audio and add captions.', label: 'Video Editor', tab: 'editors', target: 'sceneEditor' },
+    { description: 'Build scenes, animate characters and render shots.', label: '3D Studio', tab: 'editors', target: 'studio' },
     { description: 'Open the node-based workflow builder.', label: 'Build a pipeline', tab: 'pipelines', target: 'build' },
     { description: 'Jump to the built-in starter workflows.', label: 'Open starter templates', tab: 'pipelines', target: 'templates' },
     { description: 'Review saved pipeline results.', label: 'View outputs', tab: 'pipelines', target: 'outputs' },
     { description: 'Browse supported local AI tools.', label: 'Install tools', tab: 'store' },
     { description: 'Review downloaded models or find another one.', label: 'Manage models', tab: 'models' },
     { description: 'Save or update cloud provider credentials.', label: 'Configure providers', tab: 'settings' },
-    { description: 'Open the existing local support and diagnostics tools.', label: 'Create diagnostics bundle', tab: 'settings', target: 'diagnostics' },
   ];
 
   return (
@@ -120,7 +122,7 @@ export default function HomePanel({
             <p className="text-xs uppercase tracking-[0.22em] text-slate-500">Quick actions</p>
             <h3 className="mt-2 text-2xl font-semibold text-white">Choose what to do next</h3>
           </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
             {quickActions.map((action) => (
               <QuickAction key={action.label} {...action} onClick={() => onNavigate(action.tab, action.target)} />
             ))}

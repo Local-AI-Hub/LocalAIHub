@@ -9547,6 +9547,18 @@ async function executeOutputNode(node, inputPortId, graph, run) {
 }
 
 async function executeNode(node, graph, run, contextMaps, reportProgress) {
+  if (node.type === 'meshOutput') return executeOutputNode(node, 'mesh', graph, run);
+  if (Object.hasOwn(require('../shared/studioNodes.cjs').definitions, node.type)) {
+    return require('./studioGraph').execute({
+      node, dir:run.directories.artifactsDir, signal:activeRunAbortController?.signal, progress:reportProgress,
+      input:port=>getNodeInputArtifact(node.id,port,graph,run.resultsByNodeId,run),
+      review:async(artifact,reviewContext)=>{
+        const decision=await waitForUserValidation(run,node,artifact,{reviewContext,message:'Review this Studio step before continuing.'});
+        if(decision.decision!=='pass')throw new PipelineCancelledError('Studio review canceled.');
+        return decision;
+      }
+    });
+  }
   if (node.type === 'collectionInput') {
     return executeCollectionInputNode(node, run);
   }

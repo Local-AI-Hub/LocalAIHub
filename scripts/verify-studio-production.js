@@ -41,7 +41,7 @@ async function test(root){
  assert.deepEqual((await media(glb)).model.buffers,packed.model.buffers);
  let scene=await studio({action:'create',name:'Practice'});
  scene=await studio({action:'update',projectId:scene.id,revision:1,operations:[
- {op:'add',type:'camera',id:'cam',patch:{position:[0,-6,1],rotation:[90,0,0],focus:6,aperture:4,curve:'smooth',tracks:{position:[[0,[0,-6,1]],[4,[1,-6,1]]]}}},
+ {op:'add',type:'camera',id:'cam',patch:{position:[0,-6,1],rotation:[90,0,0],focus:6,aperture:4,curve:'smooth',layers:[{id:'shake',name:'Camera drift',mode:'add',enabled:true,weight:.5,start:0,end:4,fadeIn:1,fadeOut:1,tracks:{rotation:[[0,[0,0,0],[.1,.7]],[4,[0,0,1]]]}}],tracks:{position:[[0,[0,-6,1]],[4,[1,-6,1]]]}}},
  {op:'scene',patch:{camera:'cam',light:'soft'}},
  {op:'add',type:'layer',id:'card',patch:{source:image,position:[0,1,1]}},
  {op:'add',type:'asset',id:'mesh',patch:{source:glb,clip:0,texture:image,material:{metalness:.2,roughness:.7}}}

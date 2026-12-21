@@ -1,10 +1,12 @@
 const fs=require('fs-extra'),path=require('path'),T=require('three');
 const {randomUUID}=require('crypto');
 const {frame,check}=require('../shared/performance.cjs');
-const {create}=require('../shared/character.cjs');
+
 const {world}=require('./characterService');
 const voice=require('./voiceVisemes');
 const {assertNoReparsePointTraversal:safe}=require('./pathSafetyService');
+const direction=require('./faceDirection');
+let whisper;
 const presets=[
   {name:'Smile',weights:{mouthSmileLeft:.8,mouthSmileRight:.8,cheekSquintLeft:.35,cheekSquintRight:.35}},
   {name:'Surprise',weights:{jawOpen:.55,browInnerUp:1,eyeWideLeft:.7,eyeWideRight:.7}},
@@ -39,7 +41,7 @@ async function library({action,name,weights}){
   }
   return {presets:list};
 }
-const norm=s=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
+
 const limit=v=>Math.max(-1,Math.min(1,v));
 function look(x,y){
   const result={};
@@ -53,29 +55,39 @@ function look(x,y){
   return result;
 }
 async function action(args){
-  const {action,frame:start,end=start,strength=1,expressionMap={},targetId}=args;
+  const {action,frame:start=0,end=start,strength=1,expressionMap={},targetId}=args;
   if(['expressions','saveExpression'].includes(action))return library(args);
   const scene=await require('./studioService').studio({action:'open',projectId:args.projectId});
   check(scene.revision===args.revision,'Reload the scene before drafting facial motion.');
+  if(['dialogue','previewDialogue'].includes(action))return direction.dialogue(scene,args);
   const o=scene.objects.find(n=>n.id===args.objectId);
   check(o&&o.clip===-1&&['asset','skeleton'].includes(o.type),'Select a skinned character in pose mode.');
-  check(frame(start)&&frame(end)&&start<=end&&end-start<600,'Choose 1 to 600 frames.');
+  if(!['controls','bind'].includes(action))check(frame(start)&&frame(end)&&start<=end&&end-start<600,'Choose 1 to 600 frames.');
   check(Number.isFinite(strength)&&strength>=0&&strength<=1,'Choose a strength between zero and one.');
   check(expressionMap&&typeof expressionMap==='object'&&!Array.isArray(expressionMap),'Supply an expression mapping object.');
-  const {model}=await require('./studioMedia').media(o.source);
-  const solver=create(T,model,o.rig?.skin??0),rig=o.rig||{map:solver.suggested};
-  solver.checkRig(rig);
-  const available=new Map(solver.expressions.map(n=>[norm(n),n])),missing=new Set(),keys=[];
+  const actor=await direction.actor(scene,o.id);
+  const {solver,rig}=actor;
+  const driver=require('../shared/faceControls.cjs').controls(solver,action==='bind'?expressionMap:{...rig.faceControls,...expressionMap},rig.map);
+  if(action==='controls')return {revision:scene.revision,bones:solver.bones,morphs:solver.expressions,suggestions:driver.suggestions,saved:rig.faceControls||{}};
+  if(action==='bind'){
+    const updated=await require('./studioService').studio({action:'update',projectId:scene.id,revision:scene.revision,
+      operations:[{op:'edit',id:o.id,patch:{rig:{...rig,faceControls:expressionMap}}}]});
+    return {revision:updated.revision};
+  }
+  if(action==='recognize'){
+    const words=await require('./phonemeTiming').recognize(args,start,end,scene.fps,await whisper());
+    return {revision:scene.revision,words,cues:await voice.speech({...args,words},start,end,scene.fps)};
+  }
+  if(['perform','combine'].includes(action)){
+    const target=targetId&&scene.objects.find(t=>t.id===targetId&&t!==o);
+    check(!targetId||target,'Choose another gaze target.');
+    return direction.direct(scene,actor,{...args,frame:start,end},await direction.gazeTarget(scene,target));
+  }
+  const missing=new Set(),keys=[];
   function key(f,weights,gain=1){
-    const out=Object.create(null);
-    for(const [name,value] of Object.entries(weights)){
-      const n=Object.hasOwn(expressionMap,name)?expressionMap[name]:available.get(norm(name));
-      if(!n){missing.add(name);continue;}
-      check(solver.expressions.includes(n),'Unknown expression target. Check the name mapping.');
-      out[n]=Math.max(out[n]||0,+(value*strength*gain).toFixed(4));
-    }
-    check(Object.keys(out).length,'Map at least one compatible facial shape on the character.');
-    keys.push({frame:f,weights:out});
+    const k=driver.key(f,weights,strength*gain,missing);
+    check(k.weights||k.rotations,'Map at least one compatible facial shape or bone on the character.');
+    keys.push(k);
   }
   let cues,name;
   if(action==='expression'){
@@ -89,20 +101,12 @@ async function action(args){
   }else if(action==='speech'){
     name='Lip sync';
     cues=await voice.speech(args,start,end,scene.fps);
-    // Use dedicated visemes when provided, otherwise mix individual mouth controls.
-    const aliases={AA:'aa',EE:'E',OH:'O',OO:'U',FV:'FF',SS:'SS',MBP:'PP'};
-    const visemes=Object.entries(aliases).map(([shape,suffix])=>[shape,'viseme_'+suffix]);
-    const native=visemes.some(([,n])=>available.has(norm(n))||Object.hasOwn(expressionMap,n));
     let i=-1;
     for(let f=start;f<=end;f++){
       if(cues[i+1]?.frame===f)i++;
-      const cue=cues[i]||{shape:'rest',level:0};
-      const hasShape=visemes.some(([s,n])=>cue.shape===s&&(available.has(norm(n))||expressionMap[n]));
-      const mix=voice.weights(hasShape?{shape:'rest',level:0}:cue);
-      if(native)for(const [s,n] of visemes)mix[n]=s===cue.shape?cue.level:0;
-      key(f,mix);
+      key(f,direction.mouth(cues[i]||{shape:'rest',level:0},driver));
     }
-    if(!keys.some(k=>Object.values(k.weights).some(Boolean)))missing.add('No active mouth movement. Check audio level or mapping.');
+    if(!keys.some(k=>Object.values(k.weights||{}).some(Boolean)||Object.values(k.rotations||{}).flat().some(Boolean)))missing.add('No active mouth movement. Check audio level or mapping.');
   }else if(action==='blink'){
     name='Blink';
     const duration=args.duration??Math.min(end-start,Math.max(2,Math.round(scene.fps*.16)));
@@ -117,6 +121,7 @@ async function action(args){
     check(!targetId||target&&target!==o,'Choose a different scene target.');
     const {x=0,y=0}=args;
     check([x,y].every(n=>Number.isFinite(n)&&Math.abs(n)<=1),'Choose horizontal and vertical gaze from -1 to 1.');
+    const partner=await direction.gazeTarget(scene,target);
     const head=rig.map?.head;
     if(target)check(head!=null,'Map the head for object tracking.');
     const rest=target&&solver.solve({map:rig.map},0,o.curve).transforms[head];
@@ -124,7 +129,10 @@ async function action(args){
       let horizontal=x,vertical=y;
       if(target){
         const pose=solver.solve(rig,f,o.curve,world(scene,o,f)).transforms[head];
-        const v=new T.Vector3().setFromMatrixPosition(world(scene,target,f)).sub(new T.Vector3(...pose.position));
+        const dest=partner.rig?.map?.head;
+        const v=dest==null?new T.Vector3().setFromMatrixPosition(world(scene,target,f)):
+          new T.Vector3(...partner.solver.solve(partner.rig,f,target.curve,world(scene,target,f)).transforms[dest].position);
+        v.sub(new T.Vector3(...pose.position));
         check(v.lengthSq()>.000001,'Move the target away from the head.');
         v.applyQuaternion(new T.Quaternion(...pose.orientation).invert()).applyQuaternion(new T.Quaternion(...rest.orientation));
         horizontal+=Math.atan2(v.x,Math.max(.001,-v.y))/(Math.PI/5);
@@ -136,4 +144,4 @@ async function action(args){
   }else throw Error('Choose a facial animation operation.');
   return {revision:scene.revision,plan:{name,start,end,keys,...(cues?{cues}:{}),curve:action==='blink'?'smooth':'linear'},cues,unmapped:[...missing]};
 }
-module.exports={action};
+module.exports={action,setWhisper:get=>{whisper=get;}};

@@ -293,6 +293,10 @@ async function test(root){
   const jointId=name=>rigInfo.bones.find(b=>b.name===name).id;
   const chainArgs={root:jointId('RibbonBase'),tip:jointId('RibbonTip'),wind:[5,0,0],swing:20};
   const sim=await spring(chainArgs);
+  const gust=await spring({...chainArgs,gust:3,gustHz:1.5,bodyRadius:.06,thickness:.015});
+  assert.notDeepEqual(sim.plan.keys,gust.plan.keys);
+  assert.deepEqual(gust,await spring({...chainArgs,gust:3,gustHz:1.5,bodyRadius:.06,thickness:.015}));
+  await assert.rejects(spring({...chainArgs,bodyRadius:-1}));
   assert.equal(sim.plan.keys.length,25);
   assert(sim.maxSwing>1&&sim.maxSwing<20.01);
   assert.deepEqual(sim,await spring(chainArgs));
