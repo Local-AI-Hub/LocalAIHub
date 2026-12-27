@@ -1,6 +1,6 @@
 const { redactDiagnosticValue, redactSensitiveText } = require('./redactionService');
 const capabilities = require('../shared/pipelineCapabilities.cjs');
-async function discover(section) {
+async function discover(section,args = {}) {
   if (section === 'hyperframesProjects') {
     const { projects } = await require('./hyperFramesProjectService').listHyperFramesProjects();
     return projects.map(({ projectId, displayName }) => ({ projectId, displayName }));
@@ -9,10 +9,9 @@ async function discover(section) {
     const { LIBRARY_TYPES, listAssetLibraries } = require('./assetLibraryService');
     const result = {};
     for (const type of Object.keys(LIBRARY_TYPES)) {
-      const libraries = await listAssetLibraries(type);
-      result[type] = libraries.map(({ id, name, items }) => ({ id, name, items: items.map(({ id, name }) => ({ id, name })) }));
+      if (!args.libraryType || type === args.libraryType) result[type] = await listAssetLibraries(type,{libraryId:args.libraryId});
     }
-    return result;
+    return require('../agent/catalogPages.cjs').libraries(result,args);
   }
   if (section === 'providers') {
     const providers = await require('./providerService').listProviderConnections();

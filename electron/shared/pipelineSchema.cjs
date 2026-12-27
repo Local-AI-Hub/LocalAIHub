@@ -1,5 +1,6 @@
 const { normalizeSettings: validateHyperFramesCompositionSettings } = require('./hyperFramesComposition.cjs');
 ﻿const {
+  openAiSpeechNotice, openAiSpeechRetired, legacySpeechModel, realtimeSpeechModel, openAiSpeechOptions, realtimeNotice, openAiSpeechControls,
   PIPELINE_OPERATION_IDS,
   PIPELINE_RECORD_INPUT_CAPABILITY,
   RECORD_INPUT_MODE_IDS,
@@ -4320,7 +4321,7 @@ function getModelStepSupportState(node, capabilitySummary, contextMaps = {}, con
                 ? capabilitySummary.targetId === 'google'
                   ? 'Selected model does not support speech generation on ' + capabilitySummary.targetLabel + '. Choose a Gemini TTS model such as gemini-2.5-flash-preview-tts before running this step.'
                   : capabilitySummary.targetId === 'openai'
-                    ? 'Selected model does not support speech generation on ' + capabilitySummary.targetLabel + '. Choose an OpenAI TTS model such as gpt-4o-mini-tts, tts-1, or tts-1-hd before running this step.'
+                    ? 'Selected model does not support this speech step. ' + openAiSpeechNotice()
                     : 'Selected model does not support speech generation on ' + capabilitySummary.targetLabel + '. Choose a compatible text-to-speech model before running this step.'
                 : 'Selected model does not support ' + getPipelineOperationLabel(capabilitySummary.operationId).toLowerCase() + ' on ' + capabilitySummary.targetLabel + '. Choose a compatible chat model before running this step.',
       };
@@ -7088,6 +7089,22 @@ function analyzePipeline(definition = {}, context = {}) {
       }
     }
 
+    const capability = summary.capabilitySummary;
+    if (graph.reachableNodeIds.has(node.id) && capability?.targetKind === 'provider' &&
+        capability.targetId === 'openai' && capability.operationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE) {
+      const model = String(node.config.model || '').trim();
+      const retired = legacySpeechModel.test(model) && openAiSpeechRetired();
+      const invalid = !retired && (legacySpeechModel.test(model) || model === realtimeSpeechModel)
+        && openAiSpeechControls(model, node.config.audioVoice, node.config.cloudInference);
+      const tone = retired || invalid ? 'error' : 'warn';
+      const message = invalid || (model === realtimeSpeechModel ? realtimeNotice : openAiSpeechNotice() +
+        (/^tts-1/i.test(model) && node.config.instruction ? ' This model ignores delivery instructions.' : ''));
+      const issue = buildNodeIssue(node, tone, message);
+      if (tone === 'error') issues.unshift(issue);
+      else issues.push(issue);
+      if (tone === 'error' || summary.readiness.tone === 'good') summary.readiness = {tone,message};
+    }
+
     const compatibilityEntry = getCompatibilityEntry(node, contextMaps);
     if (compatibilityEntry?.profile) {
       const compatibility = evaluateCompatibilityProfile(compatibilityEntry.profile, contextMaps.hardware);
@@ -7159,6 +7176,7 @@ function analyzePipeline(definition = {}, context = {}) {
 }
 
 module.exports = {
+  openAiSpeechNotice, realtimeSpeechModel, openAiSpeechOptions,
   PIPELINE_SCHEMA_VERSION,
   PIPELINE_NODE_TYPES,
   NODE_TYPE_LIST,

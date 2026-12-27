@@ -863,6 +863,34 @@ function createRecordingService(dependencies = {}) {
     }
   }
 
+  // Keep device enumeration and normal sidecar reads responsive after a crash.
+  let probeQueue = Promise.resolve();
+  async function interruptedDetails(file, extension) {
+    let sizeBytes = 0, durationSeconds = null, fileExists = false;
+    try {
+      const stat = await fsApi.stat(file);
+      fileExists = stat.isFile();
+      if (fileExists) sizeBytes = stat.size;
+      if (sizeBytes && extension === '.wav') {
+        durationSeconds = require('./waveMetadata')(file)?.durationSeconds || null;
+      } else if (sizeBytes) {
+        const probe = dependencies.resolveFfprobePath || require('./mediaCompositionService').resolveFfprobePath;
+        const pending = probeQueue.then(() => runOneShotFn(probe(), ['-v','error','-protocol_whitelist','file',
+          '-f','matroska','-read_intervals','%+#1','-show_entries','packet=size:format=duration:stream=codec_type',
+          '-of','json',file], {timeoutMs:3500}));
+        probeQueue = pending.then(() => {}, () => {});
+        const result = await pending;
+        const info = JSON.parse(result.stdout);
+        const duration = Number(info.format?.duration);
+        if (!result.code && !result.stderr?.trim() && Number(info.packets?.[0]?.size) > 0 && info.streams?.some(s => ['video','audio'].includes(s.codec_type))
+            && Number.isFinite(duration) && duration > 0) durationSeconds = duration;
+      }
+    } catch { /* An unreadable partial file must remain visible for recovery. */ }
+    return {fileExists, sizeBytes, durationSeconds, status:'interrupted', recoverable:!!durationSeconds,
+      errorSummary:durationSeconds ? 'Recording interrupted. The file appears recoverable. Check playback before using it.'
+        : 'Recording interrupted. The file is missing, incomplete or could not be verified.'};
+  }
+
   async function readRecordingSidecar(sidecarPath, recordingsRoot) {
     try {
       await assertNoLinks(fsApi, recordingsRoot, sidecarPath);
@@ -882,12 +910,13 @@ function createRecordingService(dependencies = {}) {
       ) {
         return null;
       }
-      return {
-        ...metadata,
-        outputPath,
-        sidecarPath,
-        fileExists: await fsApi.pathExists(outputPath),
-      };
+      await assertNoLinks(fsApi, recordingsRoot, outputPath);
+      const row = {...metadata, outputPath, sidecarPath, fileExists:await fsApi.pathExists(outputPath)};
+      if (metadata.status === 'recording' && !isActive(metadata.id)) {
+        const details = await interruptedDetails(outputPath, outputExtension);
+        if (!isActive(metadata.id)) return {...row, ...details};
+      }
+      return row;
     } catch {
       return null;
     }
@@ -1082,3 +1111,7 @@ module.exports = {
     parseDshowDevices,
   },
 };
+
+const storageOperations = require('./storageOperations');
+storageOperations.watch(() => defaultService.getActiveRecording());
+storageOperations.protect(module.exports, ['startRecording', 'stopRecording', 'cancelRecording', 'deleteRecording', 'createRecordingFolder', 'moveRecording', 'deleteRecordingFolder']);

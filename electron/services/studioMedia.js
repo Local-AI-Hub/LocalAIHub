@@ -71,6 +71,23 @@ async function bundle(file,dir,clip,pose,slots=[]){
   else await fs.writeFile(output,Buffer.from(m.url.split(',')[1],'base64'));
   return output;
 }
+async function validateEnvironment(file) {
+  local(file);
+  try {
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || !stat.size || stat.size > 128*1024*1024 || !/^\.(hdr|exr)$/i.test(ext(file))) throw Error();
+    // Decode one frame with the selected codec. A signature alone accepts truncated skies.
+    const ffmpeg = require('./mediaCompositionService').resolveFfmpegPath();
+    await require('util').promisify(require('child_process').execFile)(ffmpeg,
+      ['-nostdin','-v','error','-xerror','-protocol_whitelist','file','-threads','1','-max_pixels','67108864',
+        '-f','image2','-pattern_type','none','-c:v',ext(file).slice(1),'-i',file,'-frames:v','1','-f','null','-'],
+      {windowsHide:true,timeout:15000,maxBuffer:65536});
+  } catch {
+    throw Error('Studio could not read the environment ' + path.basename(file) +
+      '. Restore a valid HDR or EXR image up to 128 MB and 64 megapixels before opening this handoff.');
+  }
+}
+
 async function prepare(scene,dir,render=false,settings,signal){
   if(scene.stage?.hdri){
     const src=scene.stage.hdri;
@@ -276,6 +293,7 @@ async function portable(folder,args,studio){
     if(stage?.hdri){
       if(!/^[0-9a-f-]{36}[.](hdr|exr)$/i.test(stage.hdri))throw Error('Invalid environment file.');
       stage.hdri=path.join(folder,stage.hdri);await safe(folder,stage.hdri);
+      await validateEnvironment(stage.hdri);
     }
     const scene=require('../shared/studio.cjs').validate({name,objects,camera,light,background,fps,stage});
     // Create only after validating all references and transforms.
@@ -295,3 +313,5 @@ async function portable(folder,args,studio){
   }catch(e){await fs.remove(target);throw e;}
 }
 module.exports={media,prepare,library,portable};
+
+require('./storageOperations').protect(module.exports, ['portable']);

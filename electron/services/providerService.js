@@ -8,6 +8,9 @@ const { redactSensitiveText } = require('./redactionService');
 const { getProviderCatalog, getProviderManifest, initializeProviderRegistry, resolveProviderUrl } = require('./providerRegistry');
 const { PIPELINE_OPERATION_IDS, doesProviderOperationRequireExplicitModel, getProviderModelCapabilities } = require('../shared/pipelineCapabilities.cjs');
 
+const { streamSpeech } = require('./openAiRealtimeSpeech');
+const {openAiSpeechOptions, realtimeSpeechModel, openAiSpeechControls, legacySpeechModel, openAiSpeechNotice, openAiSpeechRetired} = require('../shared/pipelineCapabilities.cjs');
+const waveMetadata = require('./waveMetadata');
 const PROVIDER_SETTINGS_FILE = 'provider-connections.json';
 const PROVIDER_SETTINGS_VERSION = 1;
 const REQUEST_TIMEOUT_MS = 15000;
@@ -48,20 +51,18 @@ async function getProviderSettingsPath() {
   return path.join(root, PROVIDER_SETTINGS_FILE);
 }
 
-async function readProviderSettings() {
+async function readProviderSettings(strict = false) {
   const settingsPath = await getProviderSettingsPath();
-  if (!(await fs.pathExists(settingsPath))) {
-    return createDefaultSettings();
-  }
-
   try {
     const settings = await fs.readJson(settingsPath);
+    if (!settings?.providers || typeof settings.providers !== 'object' || Array.isArray(settings.providers)) throw Error();
     return {
       ...createDefaultSettings(),
       ...(settings || {}),
       providers: settings?.providers && typeof settings.providers === 'object' ? settings.providers : {},
     };
-  } catch {
+  } catch (error) {
+    if (strict && error.code !== 'ENOENT') throw Error('Could not read provider preferences. Check the settings file before saving changes.');
     return createDefaultSettings();
   }
 }
@@ -73,14 +74,26 @@ async function writeProviderSettings(settings) {
     ...(settings || {}),
     providers: settings?.providers && typeof settings.providers === 'object' ? settings.providers : {},
   };
-  await fs.writeJson(settingsPath, nextSettings, { spaces: 2 });
+  const temp = settingsPath + '.' + require('crypto').randomUUID() + '.tmp';
+  try {
+    await fs.writeJson(temp, nextSettings, { spaces: 2, flag:'wx' });
+    await fs.rename(temp, settingsPath);
+  } catch {
+    throw Error('Could not save provider preferences. Check free space and file permissions.');
+  } finally {
+    await fs.unlink(temp).catch(() => {});
+  }
   return nextSettings;
 }
 
-async function updateProviderSettings(mutator) {
-  const currentSettings = await readProviderSettings();
-  const nextSettings = (await mutator(currentSettings)) || currentSettings;
-  return writeProviderSettings(nextSettings);
+let settingsQueue = Promise.resolve();
+function updateProviderSettings(mutator) {
+  const update = settingsQueue.then(async () => {
+    const current = await readProviderSettings(true);
+    return writeProviderSettings((await mutator(current)) || current);
+  });
+  settingsQueue = update.catch(() => {});
+  return update;
 }
 
 function setProviderStateChangeSink(listener) {
@@ -126,6 +139,16 @@ function buildProviderHeaders(provider, apiKey, contentType = 'application/json'
   return headers;
 }
 
+// Also stop waiting if a transport or response reader ignores abort until it settles.
+function awaitTransport(promise, signal) {
+  return new Promise((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    if (signal.aborted) abort();
+    else signal.addEventListener('abort', abort, {once:true});
+    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+  });
+}
+
 async function requestProviderJson(provider, apiKey, endpoint, options = {}) {
   const controller = new AbortController();
   const externalSignal = options.signal || null;
@@ -138,14 +161,15 @@ async function requestProviderJson(provider, apiKey, endpoint, options = {}) {
   const timer = setTimeout(() => controller.abort(), options.timeoutMs || REQUEST_TIMEOUT_MS);
 
   try {
-    const response = await fetch(resolveProviderUrl(provider, endpoint), {
+    controller.signal.throwIfAborted();
+    const response = await awaitTransport(fetch(resolveProviderUrl(provider, endpoint), {
       method: options.method || 'GET',
       headers: buildProviderHeaders(provider, apiKey, options.contentType === null ? null : options.contentType || 'application/json'),
       body: options.body,
       signal: controller.signal,
-    });
+    }), controller.signal);
 
-    const rawText = await response.text();
+    const rawText = await awaitTransport(response.text(), controller.signal);
     let payload = {};
     if (rawText) {
       try {
@@ -171,6 +195,7 @@ async function requestProviderJson(provider, apiKey, endpoint, options = {}) {
       throw providerError;
     }
 
+    controller.signal.throwIfAborted();
     return payload;
   } catch (error) {
     if (error.name === 'AbortError') {
@@ -207,15 +232,16 @@ async function requestProviderBuffer(provider, apiKey, endpoint, options = {}) {
   const timer = setTimeout(() => controller.abort(), options.timeoutMs || PROVIDER_DOWNLOAD_TIMEOUT_MS);
 
   try {
-    const response = await fetch(resolveProviderUrl(provider, endpoint), {
+    controller.signal.throwIfAborted();
+    const response = await awaitTransport(fetch(resolveProviderUrl(provider, endpoint), {
       method: options.method || 'GET',
       headers: buildProviderHeaders(provider, apiKey, options.contentType === null ? null : options.contentType || null),
       body: options.body,
       signal: controller.signal,
-    });
+    }), controller.signal);
 
     if (!response.ok) {
-      const rawText = await response.text();
+      const rawText = await awaitTransport(response.text(), controller.signal);
       let payload = {};
       if (rawText) {
         try {
@@ -235,8 +261,10 @@ async function requestProviderBuffer(provider, apiKey, endpoint, options = {}) {
       throw new Error(redactSensitiveText(String(responseMessage).trim(), { additionalSecrets: [apiKey] }));
     }
 
+    const buffer = Buffer.from(await awaitTransport(response.arrayBuffer(), controller.signal));
+    controller.signal.throwIfAborted();
     return {
-      buffer: Buffer.from(await response.arrayBuffer()),
+      buffer,
       contentType: String(response.headers.get('content-type') || '').trim() || 'application/octet-stream',
     };
   } catch (error) {
@@ -344,7 +372,7 @@ function shouldIncludeProviderModel(provider, modelId, operationId = '') {
     return !blocked || capabilities?.capabilitySource === 'explicit';
   }
 
-  return !blocked;
+  return !blocked && !(provider.id === 'openai' && modelId === realtimeSpeechModel);
 }
 
 function getProviderModelPreferenceRank(provider, modelId) {
@@ -415,6 +443,11 @@ function normalizeGoogleModels(provider, payload) {
         : false,
     }))
     .filter((entry) => entry.id && (entry.supportsGenerateContent || entry.supportsPredictLongRunning));
+}
+
+function hasSavedSpeech(provider, settings) {
+  const model = settings.providers[provider.id]?.selectedModel;
+  return provider.id === 'openai' && (legacySpeechModel.test(model) || model === realtimeSpeechModel);
 }
 
 function selectPreferredModel(provider, models, savedModel) {
@@ -575,6 +608,7 @@ function normalizeProviderSummary(provider, settingsEntry = {}, credential = {})
 
   return {
     ...provider,
+    ...(provider.id === 'openai' ? { speech: openAiSpeechOptions() } : {}),
     kind: 'cloud-provider',
     source: 'cloud',
     cloudBadge: 'Cloud',
@@ -894,6 +928,7 @@ async function sendOpenAICompatibleChat(provider, apiKey, payload) {
     && structuredResponseFormat?.type === 'json_schema'
     && /^(?:openai\/)?gpt-oss-(?:20b|120b)$/i.test(String(payload.model || '').trim());
   const response = await requestProviderJson(provider, apiKey, provider.configuration?.chatEndpoint || '/chat/completions', {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify({
       model: payload.model,
@@ -959,6 +994,7 @@ async function sendAnthropicChat(provider, apiKey, payload) {
   }
 
   const response = await requestProviderJson(provider, apiKey, provider.configuration?.chatEndpoint || '/messages', {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify({
       model: payload.model,
@@ -1007,6 +1043,7 @@ async function sendGoogleChat(provider, apiKey, payload) {
   const modelPath = String(payload.model || '').startsWith('models/') ? payload.model : 'models/' + payload.model;
   const generationConfig = buildGoogleGenerationConfig(provider, payload);
   const response = await requestProviderJson(provider, apiKey, modelPath + ':generateContent', {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify({
       contents,
@@ -1108,6 +1145,7 @@ async function sendGoogleSpeechGeneration(provider, apiKey, payload) {
   const voice = String(payload.voice || payload.voiceName || DEFAULT_GOOGLE_TTS_VOICE).trim() || DEFAULT_GOOGLE_TTS_VOICE;
   const modelPath = model.startsWith('models/') ? model : 'models/' + model;
   const response = await requestProviderJson(provider, apiKey, modelPath + ':generateContent', {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify({
       contents: [{ parts: [{ text: prompt }] }],
@@ -1137,7 +1175,13 @@ async function sendGoogleSpeechGeneration(provider, apiKey, payload) {
   }
 
   const mimeType = String(inlineData?.mimeType || '').trim().toLowerCase();
-  const waveBuffer = mimeType === 'audio/wav' || mimeType === 'audio/x-wav'
+  const [kind,...params] = mimeType.split(';').map(v => v.trim());
+  const pcm = ['audio/l16','audio/pcm'].includes(kind);
+  if (pcm && (audioBuffer.length % 2 || !params.includes('rate=24000') ||
+      params.some(p => !['codec=pcm','channels=1','rate=24000','bits=16'].includes(p)) ||
+      /^(ID3|RIFF|OggS|fLaC)/.test(audioBuffer.toString('latin1',0,4))))
+    throw Error('Expected mono 24 kHz 16-bit PCM speech from Google.');
+  const waveBuffer = !pcm
     ? audioBuffer
     : buildWaveFileBufferFromPcm(audioBuffer, {
         sampleRate: GOOGLE_TTS_WAVE_SAMPLE_RATE,
@@ -1153,13 +1197,18 @@ async function sendGoogleSpeechGeneration(provider, apiKey, payload) {
         buffer: waveBuffer,
         extension: '.wav',
         mimeType: 'audio/wav',
-        sampleRate: GOOGLE_TTS_WAVE_SAMPLE_RATE,
-        channelCount: GOOGLE_TTS_WAVE_CHANNEL_COUNT,
-        bitDepth: GOOGLE_TTS_WAVE_BIT_DEPTH,
+        ...checkSpeechWave(waveBuffer, pcm ? 'audio/wav' : mimeType),
         voice,
       },
     ],
   };
+}
+
+function checkSpeechWave(buffer, type) {
+  const format = waveMetadata(buffer);
+  if (!format || !/^(audio\/(?:wav|x-wav|wave|vnd.wave)|application\/octet-stream)$/i.test(type.split(';')[0].trim()))
+    throw Error('The provider did not return a valid WAV recording. Check its audio format.');
+  return {sampleRate:format.sampleRate, channelCount:format.channels, bitDepth:format.bitDepth};
 }
 
 async function sendOpenAiSpeechGeneration(provider, apiKey, payload) {
@@ -1177,19 +1226,35 @@ async function sendOpenAiSpeechGeneration(provider, apiKey, payload) {
     throw new Error('Choose an OpenAI speech model before generating audio.');
   }
 
+  if (model !== realtimeSpeechModel && (openAiSpeechRetired() || !legacySpeechModel.test(model))) throw Error(openAiSpeechNotice());
   const voice = String(payload.voice || payload.voiceName || DEFAULT_OPENAI_TTS_VOICE).trim() || DEFAULT_OPENAI_TTS_VOICE;
   const instructions = String(payload.instruction || '').trim();
+  const invalid = openAiSpeechControls(model, voice, payload.cloudInference);
+  if (invalid) throw Error(invalid);
+  if (model === realtimeSpeechModel) {
+    if (['speed','format','response_format','temperature','maxOutputTokens','topP'].some(key => payload[key] != null))
+      throw Error('Realtime speech supports voice and delivery instructions only. Output is WAV.');
+    const pcm = await streamSpeech(apiKey, { voice, instructions, spokenText, signal: payload.signal });
+    const buffer = buildWaveFileBufferFromPcm(pcm, { sampleRate: 24000, channelCount: 1, bitDepth: 16 });
+    return {
+      createdAt: new Date().toISOString(), model,
+      audios: [{ buffer, ...checkSpeechWave(buffer, 'audio/wav'), extension: '.wav', mimeType: 'audio/wav',
+        voice, transport: 'realtime-websocket', durationSeconds: pcm.length / 48000 }],
+    };
+  }
   const body = {
-    format: 'wav',
+    response_format: 'wav',
     input: spokenText,
     model,
     voice,
   };
-  if (instructions) {
+  if (instructions && !/^tts-1/i.test(model)) {
     body.instructions = instructions;
   }
 
   const response = await requestProviderBuffer(provider, apiKey, '/audio/speech', {
+    signal: payload.signal,
+    contentType: 'application/json',
     method: 'POST',
     body: JSON.stringify(body),
   });
@@ -1204,6 +1269,7 @@ async function sendOpenAiSpeechGeneration(provider, apiKey, payload) {
     audios: [
       {
         buffer: response.buffer,
+        ...checkSpeechWave(response.buffer, response.contentType),
         extension: '.wav',
         mimeType: 'audio/wav',
         voice,
@@ -1224,6 +1290,8 @@ async function sendXaiSpeechGeneration(provider, apiKey, payload) {
 
   const voice = String(payload.voice || payload.voiceName || DEFAULT_XAI_TTS_VOICE).trim() || DEFAULT_XAI_TTS_VOICE;
   const response = await requestProviderBuffer(provider, apiKey, '/tts', {
+    signal: payload.signal,
+    contentType: 'application/json',
     method: 'POST',
     body: JSON.stringify({
       output_format: {
@@ -1245,9 +1313,9 @@ async function sendXaiSpeechGeneration(provider, apiKey, payload) {
     audios: [
       {
         buffer: response.buffer,
+        ...checkSpeechWave(response.buffer, response.contentType),
         extension: '.wav',
         mimeType: 'audio/wav',
-        sampleRate: 24000,
         voice,
       },
     ],
@@ -1366,7 +1434,7 @@ function getProviderImageSafetyNotes(provider, payload = {}) {
   return [...new Set(notes.map((entry) => String(entry || '').trim()).filter(Boolean))];
 }
 
-async function downloadProviderImageUrl(provider, apiKey, url) {
+async function downloadProviderImageUrl(provider, apiKey, url, signal) {
   const normalizedUrl = String(url || '').trim();
   if (!/^https?:\/\//i.test(normalizedUrl)) {
     return null;
@@ -1375,12 +1443,15 @@ async function downloadProviderImageUrl(provider, apiKey, url) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROVIDER_DOWNLOAD_TIMEOUT_MS);
   try {
-    const response = await fetch(normalizedUrl, { signal: controller.signal });
+    const downloadSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    downloadSignal.throwIfAborted();
+    const response = await awaitTransport(fetch(normalizedUrl, { signal: downloadSignal }), downloadSignal);
     if (!response.ok) {
       throw new Error(provider.name + ' returned an image URL, but Local AI Hub could not download it.');
     }
     const mimeType = normalizeProviderImageMimeType(String(response.headers.get('content-type') || 'image/png'));
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = Buffer.from(await awaitTransport(response.arrayBuffer(), downloadSignal));
+    downloadSignal.throwIfAborted();
     if (!buffer.length) {
       throw new Error(provider.name + ' returned an empty image file.');
     }
@@ -1394,7 +1465,7 @@ async function downloadProviderImageUrl(provider, apiKey, url) {
   }
 }
 
-async function normalizeProviderImageEntry(provider, apiKey, entry, fallbackMimeType = 'image/png') {
+async function normalizeProviderImageEntry(provider, apiKey, entry, fallbackMimeType = 'image/png', signal) {
   const inlineData = parseInlineDataUrl(entry?.url || entry?.image_url || entry?.data || '');
   const base64Data = normalizeProviderImageBase64(entry?.b64_json || entry?.base64Data || entry?.base64 || inlineData?.data || '');
   const mimeType = normalizeProviderImageMimeType(entry?.mimeType || entry?.mime_type || inlineData?.mimeType || fallbackMimeType);
@@ -1409,7 +1480,7 @@ async function normalizeProviderImageEntry(provider, apiKey, entry, fallbackMime
   }
 
   const url = String(entry?.url || entry?.image_url || '').trim();
-  const downloaded = await downloadProviderImageUrl(provider, apiKey, url);
+  const downloaded = await downloadProviderImageUrl(provider, apiKey, url, signal);
   if (downloaded) {
     return {
       ...downloaded,
@@ -1428,7 +1499,7 @@ async function normalizeProviderImageDataResponse(provider, apiKey, response, op
       ? response.images
       : [];
   for (const entry of data) {
-    const image = await normalizeProviderImageEntry(provider, apiKey, entry, options.fallbackMimeType || 'image/png');
+    const image = await normalizeProviderImageEntry(provider, apiKey, entry, options.fallbackMimeType || 'image/png', options.signal);
     if (image?.base64Data) {
       return image;
     }
@@ -1489,16 +1560,18 @@ async function sendOpenAiImageGeneration(provider, apiKey, payload) {
     formData.append('size', normalizeAllowedValue(payload.size, OPENAI_IMAGE_SIZES, '1024x1024'));
 
     const response = await requestProviderJson(provider, apiKey, '/images/edits', {
+      signal: payload.signal,
       method: 'POST',
       body: formData,
       contentType: null,
       timeoutMs: PROVIDER_DOWNLOAD_TIMEOUT_MS,
     });
-    const image = await normalizeProviderImageDataResponse(provider, apiKey, response);
+    const image = await normalizeProviderImageDataResponse(provider, apiKey, response, {signal:payload.signal});
     return buildProviderImageGenerationResult(provider, model, 'imageToImage', image);
   }
 
   const response = await requestProviderJson(provider, apiKey, '/images/generations', {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify({
       background: normalizeAllowedValue(payload.background, OPENAI_IMAGE_BACKGROUNDS, 'auto'),
@@ -1511,7 +1584,7 @@ async function sendOpenAiImageGeneration(provider, apiKey, payload) {
     }),
     timeoutMs: PROVIDER_DOWNLOAD_TIMEOUT_MS,
   });
-  const image = await normalizeProviderImageDataResponse(provider, apiKey, response);
+  const image = await normalizeProviderImageDataResponse(provider, apiKey, response, {signal:payload.signal});
   return buildProviderImageGenerationResult(provider, model, 'textToImage', image);
 }
 
@@ -1544,6 +1617,7 @@ async function sendGoogleImageGeneration(provider, apiKey, payload) {
   }
 
   const response = await requestProviderJson(provider, apiKey, modelPath + ':generateContent', {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify({
       contents: [{ role: 'user', parts }],
@@ -1597,11 +1671,12 @@ async function sendXaiImageGeneration(provider, apiKey, payload) {
   }
 
   const response = await requestProviderJson(provider, apiKey, endpoint, {
+    signal: payload.signal,
     method: 'POST',
     body: JSON.stringify(body),
     timeoutMs: PROVIDER_DOWNLOAD_TIMEOUT_MS,
   });
-  const image = await normalizeProviderImageDataResponse(provider, apiKey, response);
+  const image = await normalizeProviderImageDataResponse(provider, apiKey, response, {signal:payload.signal});
   return buildProviderImageGenerationResult(provider, model, imageReference ? 'imageToImage' : 'textToImage', image);
 }
 
@@ -2209,6 +2284,7 @@ async function sendOpenAiVideoGeneration(provider, apiKey, payload) {
 
   onProgress?.('Submitting the video render request to OpenAI.');
   const started = await requestProviderJson(provider, apiKey, '/videos', {
+    signal: payload.signal,
     method: 'POST',
     body: formData,
     contentType: null,
@@ -2245,8 +2321,9 @@ async function sendOpenAiVideoGeneration(provider, apiKey, payload) {
           ? 'OpenAI is rendering the video now.'
           : 'Waiting for OpenAI to finish the video render.',
     );
-    await waitForProvider(OPENAI_VIDEO_STATUS_POLL_MS);
+    await waitForProvider(OPENAI_VIDEO_STATUS_POLL_MS, payload.signal);
     latestPayload = await requestProviderJson(provider, apiKey, `/videos/${videoId}`, {
+      signal: payload.signal,
       method: 'GET',
       timeoutMs: 60000,
     });
@@ -2255,6 +2332,7 @@ async function sendOpenAiVideoGeneration(provider, apiKey, payload) {
 
   onProgress?.('Downloading the finished video from OpenAI.');
   const content = await requestProviderBuffer(provider, apiKey, `/videos/${videoId}/content`, {
+    signal: payload.signal,
     method: 'GET',
     contentType: null,
     timeoutMs: PROVIDER_DOWNLOAD_TIMEOUT_MS,
@@ -2363,7 +2441,9 @@ async function listProviderModels(request) {
   const settings = await readProviderSettings();
   try {
     const models = await fetchProviderModelsInternal(provider, apiKey, normalizedRequest);
-    const selectedModel = selectPreferredModel(provider, models, settings.providers[provider.id]?.selectedModel || '');
+    const saved = settings.providers[provider.id]?.selectedModel || '';
+    const speechList = provider.id === 'openai' && normalizedRequest.operationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE;
+    const selectedModel = speechList ? (models.some(entry => entry.id === saved) ? saved : '') : selectPreferredModel(provider, models, saved);
 
     await updateProviderSettings((currentSettings) => ({
       ...currentSettings,
@@ -2373,7 +2453,7 @@ async function listProviderModels(request) {
           ...(currentSettings.providers[provider.id] || {}),
           lastAvailableModelId: models[0]?.id || '',
           modelCount: models.length,
-          selectedModel,
+          ...(!speechList && !hasSavedSpeech(provider, currentSettings) ? { selectedModel } : {}),
         },
       },
     }));
@@ -2419,7 +2499,7 @@ async function testProviderConnection(providerId) {
           lastTestSucceeded: true,
           lastTestedAt: new Date().toISOString(),
           modelCount: models.length,
-          selectedModel,
+          ...(!hasSavedSpeech(provider, settings) ? { selectedModel } : {}),
         },
       },
     }));
@@ -2478,6 +2558,18 @@ async function recordProviderUsageSuccess(providerId, model, operationId) {
   });
 }
 
+async function rememberUsage(result, providerId, model, operationId, signal, logger) {
+  signal?.throwIfAborted();
+  try {
+    await recordProviderUsageSuccess(providerId, model, operationId);
+  } catch {
+    const warning = 'Generation succeeded but Hub could not save last-used provider preferences. Your result is available. No retry is needed.';
+    result.warnings = [...(result.warnings || []), warning];
+    try { await logger.warn(warning, {operationId}); } catch { /* Diagnostic storage may also be full. */ }
+  }
+  signal?.throwIfAborted();
+}
+
 async function chatWithProvider(providerId, payload = {}) {
   await initializeProviderRegistry();
   const provider = getProviderManifest(providerId);
@@ -2502,6 +2594,7 @@ async function chatWithProvider(providerId, payload = {}) {
 
   try {
     const chatRequest = {
+      signal: payload.signal,
       messages,
       model,
       timeoutMessage: payload.timeoutMessage,
@@ -2520,14 +2613,14 @@ async function chatWithProvider(providerId, payload = {}) {
       result = await sendOpenAICompatibleChat(provider, apiKey, chatRequest);
     }
 
-    await recordProviderUsageSuccess(provider.id, model, PIPELINE_OPERATION_IDS.LLM_PROMPT);
+    await rememberUsage(result, provider.id, model, PIPELINE_OPERATION_IDS.LLM_PROMPT, payload.signal, logger);
     await logger.info('Provider chat request completed.', {
       finishReason: result?.providerDiagnostics?.finishReason || '',
       outputTruncated: Boolean(result?.providerDiagnostics?.outputTruncated),
       responseChars: String(result?.message?.content || '').length,
       structuredOutputRequested: Boolean(normalizeStructuredResponseFormat(payload.responseFormat)),
       usage: result?.providerDiagnostics?.usage || null,
-    });
+    }).catch(() => {});
 
     return result;
   } catch (error) {
@@ -2584,7 +2677,7 @@ async function runProviderOperation(providerId, payload = {}) {
       throw new Error(provider.name + ' does not support that pipeline operation yet.');
     }
 
-    await recordProviderUsageSuccess(provider.id, result?.model || model, operationId);
+    await rememberUsage(result, provider.id, result?.model || model, operationId, payload.signal, logger);
 
     return result;
   } catch (error) {

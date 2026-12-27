@@ -292,6 +292,8 @@ async function verifyLifecycle(tempRoot) {
   }, { displays: SAMPLE_DISPLAYS });
   assert(metadata.outputPath.startsWith(recordingsRoot + path.sep), 'Renderer-provided output paths must be ignored in favor of the recordings root.');
   assert.strictEqual(graceful.spawnCalls[0].options.shell, false, 'Recording processes must use shell: false.');
+  const active = graceful.service.getActiveRecording();
+  assert.equal((await graceful.service.listRecentRecordings()).find(item=>item.id===active.id)?.status,'recording');
   assert.strictEqual(graceful.service.getActiveRecording().status, 'recording', 'Started metadata should be marked recording.');
   await assert.rejects(
     () => graceful.service.startRecording({ mode: 'screen', fps: 15 }),

@@ -175,7 +175,7 @@ function verifyRendererUx() {
   assert(settingsSource.includes('F11 changes the current session until you save.'), 'Settings should explain that F11 is runtime-only until saved.');
   assert(!/Enter fullscreen|Exit fullscreen/i.test(settingsSource), 'Settings must not use action-style fullscreen labels.');
 
-  assert(appSource.includes("const [activeTab, setActiveTab] = useState('home');"), 'The app should still launch to Home regardless of screen mode.');
+  assert(appSource.includes("const [activeTab, commitActiveTab] = useState('home');"), 'The app should still launch to Home regardless of screen mode.');
   assert(appSource.includes("const SIDEBAR_COLLAPSED_STORAGE_KEY = 'local-ai-hub.sidebar-collapsed.v1';"), 'Sidebar collapse persistence should remain independent.');
   assert(appSource.includes('window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, String(sidebarCollapsed))'), 'Sidebar collapse state should still persist locally.');
   assert(appSource.includes("runAction('settings:save-window-settings'"), 'Renderer should use the unified save action.');

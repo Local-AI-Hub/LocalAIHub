@@ -142,3 +142,5 @@ async function action(args){
   return {revision:scene.revision,chain,hits,unresolved,maxSwing,plan};
 }
 module.exports={action};
+
+require('./storageOperations').protect(module.exports, ['action']);

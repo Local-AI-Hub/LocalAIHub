@@ -1905,21 +1905,7 @@ function buildPostReadyLaunchFailureMessage(toolState, runtimeState) {
   return diagnosis?.id === 'invokeai-missing-web-ui-assets' ? diagnosis.summary : '';
 }
 
-async function probeUrl(url) {
-  if (!url) {
-    return false;
-  }
-
-  try {
-    const safeUrl = assertLoopbackUrl(url, 'tool URL');
-    const response = await fetch(safeUrl, {
-      method: 'GET',
-    });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
+const {probeUrl, waitForReady} = require('./toolReadiness');
 
 async function waitForToolReady(toolState, timeoutMs = OPEN_TIMEOUT_MS, runtimeState = null) {
   if (!toolState?.launchUrl && !toolState?.healthUrl) {
@@ -1927,26 +1913,12 @@ async function waitForToolReady(toolState, timeoutMs = OPEN_TIMEOUT_MS, runtimeS
   }
 
   const baseDeadline = Date.now() + timeoutMs;
-  while (true) {
-    if (runtimeState?.stopping || runtimeState?.exitHandled) {
-      return false;
-    }
-
-    if (await probeUrl(toolState.healthUrl || toolState.launchUrl)) {
-      return true;
-    }
-
-    const downloadDeadline =
-      runtimeState?.startupDownload?.active && Number(runtimeState.startupDownload.lastActivityAt) > 0
-        ? runtimeState.startupDownload.lastActivityAt + STARTUP_DOWNLOAD_ACTIVITY_GRACE_MS
-        : 0;
-    const effectiveDeadline = Math.max(baseDeadline, downloadDeadline);
-    if (Date.now() >= effectiveDeadline) {
-      return false;
-    }
-
-    await sleep(1000);
-  }
+  return waitForReady(toolState.healthUrl || toolState.launchUrl, () => {
+    const download = runtimeState?.startupDownload;
+    return download?.active && Number(download.lastActivityAt) > 0
+      ? Math.max(baseDeadline, Number(download.lastActivityAt) + STARTUP_DOWNLOAD_ACTIVITY_GRACE_MS)
+      : baseDeadline;
+  }, () => runtimeState?.stopping || runtimeState?.exitHandled);
 }
 
 function getStartupTimeoutMs(toolState, fallbackMs = OPEN_TIMEOUT_MS) {
@@ -2882,6 +2854,10 @@ ${runtimeState.stderrLogBuffer || runtimeState.stderrBuffer || ''}`.trim();
       ? { handled: false, recovered: false, userMessage: null }
       : await attemptAutomaticLaunchRecovery(toolState, failureText || runtimeState.stderrLogBuffer || '', {
           logger,
+          stopped: () => {
+            const retry = runtimes.get(toolState.id);
+            return !retry || retry.stopping || retry.exitHandled;
+          },
           retryLaunch: async (nextToolState) => {
             return launchToolInternal(nextToolState, {
               autoRecoveryAttempted: true,
@@ -3505,6 +3481,7 @@ module.exports = {
   stopTool,
   summarizeLaunchRuntimeEnv,
   __testing: {
+    waitForToolReady,
     buildCleanExitBeforeReadyMessage,
     buildConcreteLaunchFailureMessage,
     buildPostReadyLaunchFailureMessage,
@@ -3517,3 +3494,7 @@ module.exports = {
     stopRuntimeProcessTree,
   },
 };
+
+const storageOperations = require('./storageOperations');
+storageOperations.watch(() => getRunningToolIds().size > 0);
+storageOperations.protect(module.exports, ['launchToolFromUserAction', 'stopTool']);

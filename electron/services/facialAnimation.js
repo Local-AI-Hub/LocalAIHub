@@ -168,3 +168,5 @@ async function action(args){
   return {revision:scene.revision,plan:{name,start,end,keys,...(cues?{cues}:{}),curve:action==='blink'?'smooth':'linear'},cues,unmapped:[...missing]};
 }
 module.exports={action,setWhisper:get=>{whisper=get;}};
+
+require('./storageOperations').protect(module.exports, ['action']);

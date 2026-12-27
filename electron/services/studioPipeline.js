@@ -17,6 +17,7 @@ function quality(q={}){
 }
 let working=false,active;
 const pending=[];
+require('./storageOperations').watch(() => working || pending.length > 0);
 async function pump(){
  if(working)return;
  working=true;

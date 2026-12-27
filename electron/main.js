@@ -203,6 +203,8 @@ const systemAudioCaptureAdapter = createSystemAudioCaptureAdapter({
 const systemAudioRecordingService = createSystemAudioRecordingService({ captureAdapter: systemAudioCaptureAdapter });
 setOtherActiveRecording(() => systemAudioRecordingService.getActiveRecording());
 let recordingStartInProgress = null;
+const storageOperations = require('./services/storageOperations');
+storageOperations.watch(() => recordingStartInProgress || getActiveRecording());
 
 function isSystemAudioRecordingRequest(payload = {}) {
   return payload?.systemAudio === true || payload?.mode === 'systemAudio';
@@ -219,6 +221,7 @@ function setRecordingEventSink(sink) {
 
 async function startRecording(payload = {}, context = {}) {
   if (isQuitting) throw new Error('Local AI Hub is closing.');
+  storageOperations.assertWritable();
   if (recordingStartInProgress || getActiveRecording()) {
     throw new Error('A recording is already active. Stop or cancel it before starting another one.');
   }
@@ -290,6 +293,9 @@ try {
 }
 
 const hyperFramesStudioService = createHyperFramesStudioService({ BrowserWindow, session });
+storageOperations.protect(hyperFramesStudioService, ['start', 'stop']);
+storageOperations.watch(() => ['starting', 'running'].includes(hyperFramesStudioService.getStatus().status));
+storageOperations.protect(systemAudioRecordingService, ['stopRecording', 'cancelRecording']);
 
 let mainWindow = null;
 let tray = null;
@@ -2253,7 +2259,9 @@ function registerIpcHandlers() {
 
   ipcMain.handle('settings:run-cleanup', (_event, paths) =>
     withPlainEnglishErrors(async () => {
-      if (!Array.isArray(paths) || !paths.length) throw new Error('Preview the cleanup items before deleting them.');
+      if (!Array.isArray(paths) || !paths.length || paths.some(item => !item?.path)) {
+        throw new Error('Preview the cleanup items before deleting them.');
+      }
       const cleanupSummary = await runCleanup(paths);
       invalidateModelInventoryCache();
       await invalidateStatisticsIndexSections(['storage'], 'storage-cleanup').catch(() => null);
@@ -2263,7 +2271,9 @@ function registerIpcHandlers() {
         ? removedCount
           ? `Cleanup removed ${removedCount} leftover item${removedCount === 1 ? '' : 's'}, but ${failedCount} item${failedCount === 1 ? ' is' : 's are'} still being used by Windows. Close any app or File Explorer window using those folders, then run Cleanup again.`
           : cleanupSummary.failedEntries[0]?.message || 'Cleanup could not remove those leftover files because Windows is still using them.'
-        : 'Cleanup finished.';
+        : cleanupSummary.message || (cleanupSummary.skippedEntries.length
+          ? 'Cleanup skipped ' + cleanupSummary.skippedEntries.length + ' changed items. Preview again.'
+          : 'Cleanup finished.');
       return {
         cleanupSummary,
         message,

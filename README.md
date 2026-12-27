@@ -171,6 +171,18 @@ npm run build
 
 The full package build writes local artifacts to the ignored `release/` directory.
 
+## OpenAI speech compatibility in 0.72.0
+
+[OpenAI lists January 6, 2027 as the shutdown date](https://developers.openai.com/api/docs/deprecations) for `tts-1`, `tts-1-hd`, `gpt-4o-mini-tts` and its dated versions. Local AI Hub warns about these steps and stops sending legacy speech requests at 00:00 UTC that day. This is Hub's cutoff. Saved model, voice and instruction settings remain intact. Choose a replacement explicitly in each affected Model Step or Collection Map.
+
+Before the cutoff, Hub requests [WAV speech](https://developers.openai.com/api/reference/resources/audio/subresources/speech/methods/create). The two tts-1 models ignore voice instructions, so Hub omits those instructions from their requests.
+
+To migrate, use your existing OpenAI connection and select `gpt-realtime-2.1-mini` for audio generation or a text-to-audio map. [Realtime](https://developers.openai.com/api/docs/guides/realtime-conversations) uses a separate authenticated WebSocket per script and different billing. The script is sent to OpenAI. Speech may differ from the input, so review the recording before use. Hub saves mono 24 kHz PCM16 WAV only after a completed response.
+
+Use the instruction field for delivery and leave voice blank for alloy or specify alloy, ash, ballad, coral, echo, sage, shimmer, verse, marin or cedar. [Legacy voices](https://developers.openai.com/api/docs/guides/text-to-speech) fable, nova and onyx require an explicit change. In MCP use providerId `openai`, operationId `audioGenerate`, model, audioVoice and instruction. For Collection Map use mappingId `textToAudio`. There is no automatic fallback or retry.
+
+Cancelling a cloud step stops local waiting. The provider may still complete or charge for work already submitted. A warning about last-used preferences after generation means the result is available and the request need not be repeated.
+
 ## Manual Live Provider Validation
 
 `npm run verify:wizard-live` runs the Pipeline Wizard live provider verifier. This is an opt-in manual check only: it uses saved live provider credentials and may consume quota or hit provider rate limits. Keep normal release, push, npm verify, and CI-style validation on mocked/offline wizard verifiers such as `node scripts/verify-pipeline-wizard.js` and `node scripts/verify-pipeline-wizard-lifecycle.js`.

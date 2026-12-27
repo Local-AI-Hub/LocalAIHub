@@ -40,12 +40,6 @@ const PYTORCH_REPAIR_BUILDS = [
 const RESTART_WAIT_MS = 30000;
 const recoveryLocks = new Set();
 
-function sleep(ms) {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 function parseVersionParts(value) {
   return String(value || '')
     .split('.')
@@ -55,17 +49,6 @@ function parseVersionParts(value) {
 
 function isLegacyNvidiaModel(model) {
   return /\b(gtx|tesla p|quadro p)\b/i.test(String(model || '')) && !/\brtx\b/i.test(String(model || ''));
-}
-
-function probeUrl(url) {
-  if (!url) {
-    return Promise.resolve(false);
-  }
-
-
-  return fetch(url, { method: 'GET' })
-    .then((response) => Boolean(response))
-    .catch(() => false);
 }
 
 function findLastMeaningfulLine(stderrText) {
@@ -782,22 +765,6 @@ async function repairPyTorchCuda(toolState, logger, hardware) {
   throw lastError || new Error('Local AI Hub could not repair the PyTorch CUDA runtime.');
 }
 
-async function waitForToolReady(toolState) {
-  if (!toolState.launchUrl && !toolState.healthUrl) {
-    return true;
-  }
-
-  const deadline = Date.now() + RESTART_WAIT_MS;
-  while (Date.now() < deadline) {
-    if (await probeUrl(toolState.healthUrl || toolState.launchUrl)) {
-      return true;
-    }
-    await sleep(1000);
-  }
-
-  return false;
-}
-
 async function attemptAutomaticLaunchRecovery(toolState, stderrText, options = {}) {
   if (!toolState?.id || recoveryLocks.has(toolState.id)) {
     return {
@@ -896,13 +863,16 @@ async function attemptAutomaticLaunchRecovery(toolState, stderrText, options = {
       healthUrl: refreshedTool.healthUrl || toolState.healthUrl,
     };
     const usesLocalUrl = Boolean(readyTarget.launchUrl || readyTarget.healthUrl);
+    const deadline = Date.now() + RESTART_WAIT_MS;
     const ready = usesLocalUrl
-      ? await waitForToolReady(readyTarget)
+      ? await require('./toolReadiness').waitForReady(readyTarget.healthUrl || readyTarget.launchUrl,
+          () => deadline,
+          () => options.signal?.aborted || options.stopped?.())
       : retryLaunchResult?.status === 'running';
 
     if (!ready) {
       const message = usesLocalUrl
-        ? `${toolState.name} was repaired and retried, but it still did not answer on its local port. Open the logs folder for the full launch output.`
+        ? `${toolState.name} was repaired and retried, but it still did not report a healthy response on its local port. Open the logs folder for the full launch output.`
         : `${toolState.name} was repaired and retried, but it still did not stay running. Open the logs folder for the full launch output.`;
       recordSupportEvent({
         area: 'readiness',

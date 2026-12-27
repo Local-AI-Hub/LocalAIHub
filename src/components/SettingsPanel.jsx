@@ -602,7 +602,7 @@ export default function SettingsPanel({
         title="Safe leftover-file cleanup"
       >
         {cleanupPreview ? (
-          cleanupPreview.totalEntries ? (
+          cleanupPreview.deferred ? <p>{cleanupPreview.message}</p> : cleanupPreview.totalEntries ? (
             <div className="space-y-3">
               <div className="rounded-2xl border border-white/10 bg-slate-950/35 p-3 text-sm text-slate-300">
                 Local AI Hub can remove {cleanupPreview.totalEntries} leftover item{cleanupPreview.totalEntries === 1 ? '' : 's'} and recover about {formatBytes(cleanupPreview.totalBytes)}.

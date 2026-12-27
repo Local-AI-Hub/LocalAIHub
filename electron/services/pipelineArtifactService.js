@@ -449,6 +449,8 @@ function serializeAudioGenerationForUi(generation = null) {
 
   const durationSeconds = roundAudioMetric(generation.durationSeconds);
   const normalized = {
+    ...(generation.spokenText ? { spokenText: String(generation.spokenText) } : {}),
+    ...(generation.transport === 'realtime-websocket' ? { transport: generation.transport, verbatimGuaranteed: false } : {}),
     advancedSettings: serializeAudioGenerationSettings(generation.advancedSettings),
     appendSource: Boolean(generation.appendSource),
     backend: String(generation.backend || '').trim(),
@@ -1657,8 +1659,7 @@ function createCompositionArtifact(spec = {}, options = {}) {
     audioMix: compositionSpec.audioMix && typeof compositionSpec.audioMix === 'object' ? serializeArtifactForUi(compositionSpec.audioMix) : null,
     soundEffects: compositionSpec.soundEffects && typeof compositionSpec.soundEffects === 'object' ? serializeArtifactForUi(compositionSpec.soundEffects) : null,
     exportKind: String(compositionSpec.exportKind || PORT_KIND_VIDEO).trim() || PORT_KIND_VIDEO,
-    recipeId: String(compositionSpec.recipeId || MEDIA_COMPOSITION_RECIPE_ID).trim() || MEDIA_COMPOSITION_RECIPE_ID,
-    recipeLabel: String(compositionSpec.recipeLabel || MEDIA_COMPOSITION_RECIPE_LABEL).trim() || MEDIA_COMPOSITION_RECIPE_LABEL,
+    ...require('./compositionRecipe')(compositionSpec),
     tracks: normalizedTracks,
   };
 
@@ -2002,11 +2003,13 @@ function normalizeBase64Payload(value) {
 async function nextAvailableFilePath(directoryPath, baseName, extension) {
   const safeBaseName = sanitizeSegment(baseName, 'artifact');
   const safeExtension = extension || '.bin';
+  // Sidecars belong to a stem, even if the primary file has a different extension.
+  const occupied = new Set((await fs.readdir(directoryPath)).map(name => name.split('.')[0].toLowerCase()));
   let index = 0;
   while (true) {
     const fileName = index === 0 ? `${safeBaseName}${safeExtension}` : `${safeBaseName}-${index + 1}${safeExtension}`;
     const filePath = path.join(directoryPath, fileName);
-    if (!(await fs.pathExists(filePath))) {
+    if (!occupied.has(fileName.split('.')[0].toLowerCase())) {
       return filePath;
     }
 
@@ -2016,11 +2019,12 @@ async function nextAvailableFilePath(directoryPath, baseName, extension) {
 
 async function nextAvailableDirectoryPath(parentDirectoryPath, baseName) {
   const safeBaseName = sanitizeSegment(baseName, 'collection');
+  const occupied = new Set((await fs.readdir(parentDirectoryPath)).map(name => name.split('.')[0].toLowerCase()));
   let index = 0;
   while (true) {
     const directoryName = index === 0 ? safeBaseName : `${safeBaseName}-${index + 1}`;
     const directoryPath = path.join(parentDirectoryPath, directoryName);
-    if (!(await fs.pathExists(directoryPath))) {
+    if (!occupied.has(directoryName.toLowerCase())) {
       return directoryPath;
     }
 
@@ -2281,25 +2285,8 @@ async function saveArtifactIntoDirectory(directoryPath, artifact, options = {}) 
           : [];
 
   const savedArtifact = await buildFileArtifact(filePath, {
-    audio: artifact.audio,
-    audioGeneration: artifact.audioGeneration,
-    imageGeneration: artifact.imageGeneration,
-    audioExtraction: artifact.audioExtraction,
-    audioNormalization: artifact.audioNormalization,
-    mediaTrim: artifact.mediaTrim,
-    audioTransformation: artifact.audioTransformation,
-    audioStitch: artifact.audioStitch,
-    compositionExport: artifact.compositionExport,
+    ...require('./outputOwnership').provenance(artifact),
     displayName: artifact.displayName || options.baseName || path.basename(filePath),
-    mediaEdit: artifact.mediaEdit,
-    imageTransformation: artifact.imageTransformation,
-    videoFrameExtraction: artifact.videoFrameExtraction,
-    videoGeneration: artifact.videoGeneration,
-    videoNormalization: artifact.videoNormalization,
-    mediaTrim: artifact.mediaTrim,
-    subtitleBurn: artifact.subtitleBurn,
-    subtitleExport: artifact.subtitleExport,
-    videoStitch: artifact.videoStitch,
     kind: artifact.kind,
     role: options.role || artifact.role || 'artifact',
   });
@@ -2383,6 +2370,7 @@ function buildCompositionManifestTrack(track, directoryPath) {
 async function persistCompositionArtifact(runDirectories, artifact, options = {}) {
   const targetRoot = options.target === 'outputs' ? runDirectories.outputsDir : runDirectories.artifactsDir;
   const directoryPath = await nextAvailableDirectoryPath(targetRoot, String(options.baseName || options.title || artifact?.displayName || 'composition') + '-composition');
+  options.allocated?.(directoryPath);
   await fs.ensureDir(directoryPath);
 
   const manifestPath = path.join(directoryPath, 'manifest.json');
@@ -2432,6 +2420,7 @@ async function persistCompositionArtifact(runDirectories, artifact, options = {}
 async function persistArtifactCollection(runDirectories, artifact, options = {}) {
   const targetRoot = options.target === 'outputs' ? runDirectories.outputsDir : runDirectories.artifactsDir;
   const directoryPath = await nextAvailableDirectoryPath(targetRoot, String(options.baseName || options.title || artifact?.displayName || 'collection') + '-collection');
+  options.allocated?.(directoryPath);
   const itemsDirectoryPath = path.join(directoryPath, 'items');
   await fs.ensureDir(directoryPath);
   if (options.copyItems) {
@@ -2529,9 +2518,21 @@ async function persistArtifactCollection(runDirectories, artifact, options = {})
   return savedCollection;
 }
 
+// Serialize allocation through publication, including metadata and collection directories.
+const saving = new Map();
 async function copyArtifactToOutput(artifact, runDirectories, options = {}) {
+  const key = path.resolve(runDirectories.outputsDir).toLowerCase();
+  const task = (saving.get(key) || Promise.resolve()).catch(() => {}).then(() =>
+    saveOutput(artifact, runDirectories, options));
+  saving.set(key, task);
+  try { return await task; }
+  finally { if (saving.get(key) === task) saving.delete(key); }
+}
+
+async function saveOutput(artifact, runDirectories, options = {}) {
   const title = String(options.title || artifact?.displayName || 'result').trim() || 'result';
   const finalOutputOptions = {
+    allocated: options.allocated,
     isFinalOutput: true,
     outputKind: String(options.outputKind || artifact?.kind || '').trim(),
     outputLabel: title,
@@ -2573,6 +2574,7 @@ async function copyArtifactToOutput(artifact, runDirectories, options = {}) {
           ? '.preview.json'
           : '.audit.json';
     const filePath = await nextAvailableFilePath(runDirectories.outputsDir, title, extension);
+    options.allocated?.(filePath);
     const payload = isPlanArtifact(artifact)
       ? artifact.plan || {}
       : isPlanningPacketArtifact(artifact)
@@ -2621,7 +2623,8 @@ async function copyArtifactToOutput(artifact, runDirectories, options = {}) {
 
   if (artifact.kind === PORT_KIND_TEXT) {
     const filePath = await nextAvailableFilePath(runDirectories.outputsDir, title, '.txt');
-    await fs.writeFile(filePath, String(artifact.text || '') + '\n', 'utf8');
+    options.allocated?.(filePath);
+    await fs.writeFile(filePath, String(artifact.text || '') + '\n', { encoding: 'utf8', flag: 'wx' });
     const metadataPaths = await saveTextArtifactMetadata(filePath, artifact);
     const savedArtifact = createTextArtifact(artifact.text || '', {
       displayName: title,
@@ -2643,7 +2646,8 @@ async function copyArtifactToOutput(artifact, runDirectories, options = {}) {
   const sourcePath = path.resolve(String(artifact.filePath || '').trim());
   const extension = path.extname(sourcePath) || KIND_EXTENSIONS[artifact.kind] || '.bin';
   const filePath = await nextAvailableFilePath(runDirectories.outputsDir, title, extension);
-  await fs.copy(sourcePath, filePath, { overwrite: true });
+  options.allocated?.(filePath);
+  await fs.copy(sourcePath, filePath, { overwrite: false, errorOnExist: true });
 
   const metadataPaths = artifact.kind === PORT_KIND_AUDIO
     ? await saveAudioArtifactMetadata(filePath, artifact)
@@ -2656,26 +2660,8 @@ async function copyArtifactToOutput(artifact, runDirectories, options = {}) {
           : [];
 
   const savedArtifact = await buildFileArtifact(filePath, {
-    audio: artifact.audio,
-    audioGeneration: artifact.audioGeneration,
-    imageGeneration: artifact.imageGeneration,
-    audioExtraction: artifact.audioExtraction,
-    audioNormalization: artifact.audioNormalization,
-    mediaTrim: artifact.mediaTrim,
-    audioTransformation: artifact.audioTransformation,
-    audioStitch: artifact.audioStitch,
-    compositionExport: artifact.compositionExport,
+    ...require('./outputOwnership').provenance(artifact),
     displayName: title,
-    hyperFramesRender: artifact.hyperFramesRender,
-    mediaEdit: artifact.mediaEdit,
-    imageTransformation: artifact.imageTransformation,
-    videoFrameExtraction: artifact.videoFrameExtraction,
-    videoGeneration: artifact.videoGeneration,
-    videoNormalization: artifact.videoNormalization,
-    mediaTrim: artifact.mediaTrim,
-    subtitleBurn: artifact.subtitleBurn,
-    subtitleExport: artifact.subtitleExport,
-    videoStitch: artifact.videoStitch,
     kind: artifact.kind,
     role: 'output',
   });
@@ -2985,7 +2971,7 @@ async function describeArtifactForLlm(artifact) {
 module.exports = {
   buildFileArtifact,
   buildTerminalResult,
-  copyArtifactToOutput,
+  copyArtifactToOutput: require('./storageOperations').writer(copyArtifactToOutput),
   createArtifactCollection,
   createCompositionArtifact,
   createPlanArtifact,

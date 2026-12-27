@@ -231,18 +231,9 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
     if(busy){cancelPreview();return;}
 
 
-    if(proxyUrl&&proxyPlayer.current){
-
-      const p=proxyPlayer.current;
-
-      if(!p.paused){p.pause();return;}
-
-      if(f>=total-1)p.currentTime=0;
-
-      await p.play();return;
-
-    }
-
+    const player=proxyUrl && proxyPlayer.current;
+    if(player && !player.paused){player.pause();return;}
+    // Revalidate linked files on every playback request, even at the same revision.
     const job=new AbortController();
     preparation.current=job;
     setMessage('');setBusy(true);
@@ -251,7 +242,11 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
 
       const res=await prepareProxy(quality,job.signal);
 
-      if(!job.signal.aborted&&latest.current===t)setProxy({timeline:t,url:res.url,quality});
+      if(job.signal.aborted || latest.current!==t)return;
+      if(player && proxyUrl===res.url){
+        if(f>=total-1)player.currentTime=0;
+        await player.play();
+      }else setProxy({timeline:t,url:res.url,quality});
 
     }catch(e){if(!job.signal.aborted)setMessage(e.message);}
     finally{if(!job.signal.aborted)setBusy(false);}
@@ -426,7 +421,7 @@ export default function SceneTimeline({recipe,setRecipe,project,prepareProxy,pre
         if(visual.locked){setMessage('Unlock the visual track before importing files.');return;}
         add(visual,false,asset?[asset.filePath]:Array.from(e.dataTransfer.files,file=>file.path));}}>
     {(busy||composited&&!proxyUrl&&(frameImage?.t!==t||frameImage?.f!==f))&&<small role="status" className="preview-state">
-      {busy?'Preparing '+quality+' px playback… ':''}{composited&&!proxyUrl&&(frameImage?.t!==t||frameImage?.f!==f)?frameImage?'Previous frame shown':'Base footage shown':''}
+      {busy?(proxyUrl?'Showing previous preview. ':'')+'Preparing '+quality+' px playback… ':''}{composited&&!proxyUrl&&(frameImage?.t!==t||frameImage?.f!==f)?frameImage?'Previous frame shown':'Base footage shown':''}
     </small>}
     {!length&&<button className="empty-sequence-import" disabled={t.tracks[0].locked} onClick={()=>add(t.tracks[0])}>Import image or video</button>}
 

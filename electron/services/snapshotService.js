@@ -145,3 +145,6 @@ async function restoreSnapshot(tool, fileName) {
 }
 
 module.exports = { listSnapshots, restoreSnapshot, saveSnapshot };
+
+const storageOperations = require('./storageOperations');
+storageOperations.protect(module.exports, ['restoreSnapshot', 'saveSnapshot']);

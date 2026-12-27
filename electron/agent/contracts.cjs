@@ -1,4 +1,7 @@
 const string = { type: 'string', minLength: 1, maxLength: 200 };
+const offset = {type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER};
+const limit = {type:'integer',minimum:1,maximum:250};
+const outputId = {...string,maxLength:65536};
 const definition = { type: 'object', description: 'Complete pipeline definition. Set runSettings.outputFolder to group this run’s final outputs in an existing or new named folder. Discover node defaults and ports with hub_node_types and hub_create_draft first.' };
 function tool(name, description, properties = {}, required = [], mutating = false) {
   return { name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
@@ -64,7 +67,7 @@ const TOOLS = [
   tool('hub_editor_preview', 'Render a project frame. Supply one of frame (zero-based), timecode (HH:MM:SS:FF or HH:MM:SS;FF for drop-frame) or timeSeconds. Timeline settings.fps and delivery.fps accept integer rates and strings 24000/1001, 30000/1001, 60000/1001. Set settings.dropFrame for 29.97 or 59.94. Returns JPEG and actual timing.',{...editorId,revision:editorRevision,frame:{type:'integer',minimum:0},timecode:string,timeSeconds:{type:'number',minimum:0,maximum:7200}},['projectId']),
   tool('hub_editor_export', 'Export the specified revision to pipeline Outputs as a background job. Poll hub_job_status. Reuse requestId on retries.',{...editorId,revision:editorRevision,requestId:string},['projectId','revision','requestId'],true),
   tool('hub_deliver_media', 'Deliver a saved audio/video file: link mode returns expiring playback/download URLs usable on the Hub PC, not uploaded attachments. Audio mode returns audio bytes up to 700 KB; playback depends on client support. Links expire after 30 minutes and are revoked when agent access stops.', { outputId: string, mode: { ...string, enum: ['link', 'audio'] } }, ['outputId']),
-  tool('hub_discovery', 'Discover configured provider capabilities, saved prompt/workflow presets, starter templates, asset library item IDs and HyperFrames project IDs. Does not contact cloud providers.', { section: { ...string, enum: ['providers', 'presets', 'templates', 'assetLibraries', 'hyperframesProjects'] } }, ['section']),
+  tool('hub_discovery', 'Discover configured provider capabilities, saved prompt/workflow presets, starter templates, asset libraries and HyperFrames projects offline. assetLibraries returns grouped small catalogs or, with filters/paging or large catalogs, libraries with total and nextOffset. Use libraryType/libraryId with itemOffset from nextItemOffset for more items.', { libraryType:{...string,enum:['soundEffects','fonts','colorPalettes']},libraryId:string,itemId:string,offset,limit,itemOffset:offset,itemLimit:limit,section: { ...string, enum: ['providers', 'presets', 'templates', 'assetLibraries', 'hyperframesProjects'] } }, ['section']),
   tool('hub_import_hyperframes_project', 'Copy a local folder containing index.html into a new managed HyperFrames project. Returns its project ID for HyperFrames Project Input.', { folderPath: { ...string, maxLength: 2048 }, displayName: string }, ['folderPath'], true),
   tool('hub_inspect_media', 'Inspect saved image, audio or video metadata. Optionally return a JPEG preview of an image or one video frame for visual inspection. No audio playback.', { outputId: string, preview: { type: 'boolean' }, timeSeconds: { type: 'number', minimum: 0, maximum: 86400 } }, ['outputId']),
   tool('hub_diagnostics', 'Get bounded redacted tool output, including active HyperFrames render progress and recent failures. For additional reference findings use nextReferenceOffset.', { toolId: string, referenceOffset: {type:'integer', minimum:0, maximum:10000000}, maxChars: { type: 'integer', minimum: 256, maximum: 16384 } }, ['toolId']),
@@ -97,13 +100,17 @@ const TOOLS = [
   tool('hub_output_folders', 'List named output folders, including empty folders.'),
   tool('hub_create_output_folder', 'Create an empty named output folder or return its existing name.', { folder: string }, ['folder'], true),
   tool('hub_move_output', 'Move a saved output by ID. Omit folder to return it to Unfiled.', { outputId: string, folder: string }, ['outputId'], true),
-  tool('hub_outputs', 'List saved output metadata, optionally for one run. Files remain local.', { runId: string }),
-  tool('hub_read_output', 'Read up to 64 KiB of a saved text output by output ID. Media outputs return metadata and a local path.', { outputId: string }, ['outputId']),
+  tool('hub_outputs', 'List saved outputs newest first by runId or outputId. Small results are arrays. Large results or explicit offset/limit return outputs, total and nextOffset (null at end). For metadataChunked use outputId and metadataOffset 0, follow nextMetadataOffset, concatenate decoded base64 bytes, check sha256 and parse UTF-8 JSON.', { runId: string, outputId,offset,limit,metadataOffset:offset }),
+  tool('hub_read_output', 'Read up to 64 KiB of a saved text output by output ID. Media outputs return metadata and a local path.', { outputId }, ['outputId']),
 ];
 function validateArguments(name, args) {
   const entry = TOOLS.find(t => t.name === name);
   if (!entry) throw Object.assign(new Error('That agent operation is not supported.'), { code: 'UNKNOWN_OPERATION' });
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Tool arguments must be an object.');
+  if (name === 'hub_discovery' && args.section !== 'assetLibraries' && Object.keys(args).some(k=>k!=='section'))
+    throw Error('Library filters and pagination require the assetLibraries section.');
+  if (name === 'hub_outputs' && args.metadataOffset !== undefined && (!args.outputId || args.offset !== undefined || args.limit !== undefined))
+    throw Error('Use metadataOffset with outputId and without list pagination.');
   const { properties, required } = entry.inputSchema;
   for (const key of Object.keys(args)) if (!Object.hasOwn(properties, key)) throw new Error(`Unknown argument: ${key}.`);
   for (const key of required) if (!Object.hasOwn(args, key)) throw new Error(`Missing argument: ${key}.`);

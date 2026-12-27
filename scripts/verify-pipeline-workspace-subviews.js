@@ -19,7 +19,7 @@ function verifySubviewNavigation() {
   }
   assert(pipelineSource.includes("return 'get-started';"), 'Unspecified Pipeline entry targets should default to Get Started.');
   assert(appSource.includes("if (tab === 'pipelines')") && appSource.includes('setPipelineEntryRevision((current) => current + 1)'), 'Each sidebar Pipeline click should issue a fresh subview request.');
-  assert(appSource.includes("const [activeTab, setActiveTab] = useState('home');"), 'The app should still launch to Home.');
+  assert(appSource.includes("const [activeTab, commitActiveTab] = useState('home');"), 'The app should still launch to Home.');
 }
 
 function verifyGetStarted() {

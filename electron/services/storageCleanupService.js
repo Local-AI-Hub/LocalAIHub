@@ -77,8 +77,8 @@ async function pathExists(targetPath) {
 }
 
 async function directoryExists(targetPath) {
-  const stats = await fs.stat(targetPath).catch(() => null);
-  return Boolean(stats?.isDirectory());
+  const stats = await fs.lstat(targetPath).catch(() => null);
+  return Boolean(stats?.isDirectory() && !stats.isSymbolicLink());
 }
 
 async function safeReadDir(targetPath) {
@@ -615,7 +615,19 @@ function categorizeEntries(categoryId, label, entries) {
   };
 }
 
+const operations = require('./storageOperations');
+function deferredPreview() {
+  return { categories: [], totalBytes: 0, totalEntries: 0, deferred: true,
+    message: 'Cleanup deferred. Wait for active jobs or storage maintenance to finish and preview again.' };
+}
+
 async function inspectCleanupTargets() {
+  if (operations.busy()) return deferredPreview();
+  const result = await scan();
+  return operations.busy() ? deferredPreview() : result;
+}
+
+async function scan() {
   await initializeToolRegistry();
   const [paths, config] = await Promise.all([ensureStorage(), readConfig()]);
   const manifests = getToolDefinitions();
@@ -677,6 +689,22 @@ async function inspectCleanupTargets() {
     categorizeEntries('windows-uninstall', 'Broken Windows uninstall entries', staleWindowsEntries),
   ].filter((category) => category.entries.length > 0);
 
+  const linked = Object.values(config.tools || {}).filter(tool => !isCleanupScopedToolState(tool))
+    .flatMap(tool => [tool?.installDir, tool?.appDir]).filter(Boolean);
+  const protectedFolders = [...linked, paths.projectsRoot, paths.librariesRoot, paths.recordingsRoot,
+    paths.snapshotsRoot, paths.runtimesRoot].filter(Boolean);
+  for (const category of categories) {
+    category.entries = category.entries.filter(entry => ['registry', 'shortcut'].includes(entry.kind)
+      || !protectedFolders.some(root => isPathInside(root, entry.path) || isPathInside(entry.path, root)));
+    for (const entry of category.entries) {
+      if (entry.kind !== 'filesystem') continue;
+      const stat = await fs.lstat(entry.path).catch(() => null);
+      if (!stat || stat.isSymbolicLink()) continue;
+      entry.signature = [category.id,stat.dev,stat.ino,stat.birthtimeMs,stat.mtimeMs,entry.sizeBytes].join('|');
+    }
+    category.entries = category.entries.filter(entry => entry.kind !== 'filesystem' || entry.signature);
+    category.totalBytes = category.entries.reduce((sum, entry) => sum + entry.sizeBytes, 0);
+  }
   return {
     allowedRoots,
     allowedShortcutRoots,
@@ -705,14 +733,17 @@ function assertShortcutPathAllowed(targetPath, allowedShortcutRoots = []) {
 }
 
 async function runCleanup(confirmedPaths) {
-  const confirmed = confirmedPaths === undefined ? null : new Set(confirmedPaths);
-  const preview = await inspectCleanupTargets();
+  const confirmed = new Map((confirmedPaths || []).map(item => typeof item === 'string'
+    ? [item, null] : [item.path, item.signature]));
+  const preview = await scan();
   const removedEntries = [];
   const failedEntries = [];
 
   for (const category of preview.categories) {
     for (const entry of category.entries) {
-      if (confirmed && !confirmed.has(entry.path)) continue;
+      if (!confirmed.has(entry.path)) continue;
+      const expected = confirmed.get(entry.path);
+      if (expected !== null && expected !== entry.signature) continue;
       try {
         if (entry.kind === 'registry') {
           if (!entry.registryKeyPath) {
@@ -740,6 +771,8 @@ async function runCleanup(confirmedPaths) {
           continue;
         }
 
+        await require('./pathSafetyService').assertNoReparsePointTraversal(path.parse(safePath).root, safePath,
+          'Cleanup skipped a linked folder.');
         await removePathWithRetries(safePath, null, 'cleanup-preview');
         removedEntries.push(entry);
       } catch (error) {
@@ -756,6 +789,9 @@ async function runCleanup(confirmedPaths) {
       ...category,
       removedEntries: category.entries.filter((entry) => removedEntries.some((removed) => normalizePathKey(removed.path) === normalizePathKey(entry.path))),
     })),
+    skippedEntries: [...confirmed.keys()].filter(value =>
+      !removedEntries.some(e => e.path === value) && !failedEntries.some(e => e.path === value))
+      .map(path => ({ path, message: 'Item changed or is no longer eligible. Preview cleanup again.' })),
     failedEntries,
     removedBytes: removedEntries.reduce((total, entry) => total + Number(entry.sizeBytes || 0), 0),
     removedEntries,
@@ -764,6 +800,9 @@ async function runCleanup(confirmedPaths) {
 
 module.exports = {
   inspectCleanupTargets,
-  runCleanup,
+  runCleanup: paths => operations.exclusive(() => runCleanup(paths), () => ({
+    ...deferredPreview(), removedBytes: 0, removedEntries: [], failedEntries: [],
+    skippedEntries: (paths || []).map(item => ({ path: typeof item === 'string' ? item : item.path, message: deferredPreview().message })),
+  })),
 };
 

@@ -31,7 +31,7 @@ function verifyModelManagerLifecycle() {
   assert(modelManagerSource.includes("window.localAIHub.cancelModelBrowse(ipcRequestId).catch(() => null);"), 'Leaving Model Manager should cancel its active catalog request.');
   assert(modelManagerSource.includes('if (!activeRef.current || requestView !== viewRef.current || requestId !== browseRequestIdRef.current)'), 'Stale Model Manager responses should be ignored.');
   assert(modelManagerSource.includes('if (result?.canceled)'), 'Normal Model Manager cancellation should be handled separately from errors.');
-  assert(modelManagerSource.includes('[isActive, selectedTool, selectedToolId, selectedSource, modelType, sort, taskType]'), 'Returning to Model Manager should trigger a fresh catalog request.');
+  assert(modelManagerSource.includes('[isActive, selectedTool, selectedToolId, selectedSource, modelType, sort, taskType, includeIncompatible]'), 'Returning to Model Manager should trigger a fresh catalog request.');
   assert(modelManagerSource.includes('requestId: ipcRequestId'), 'Catalog requests should carry scoped request IDs.');
   assert(modelManagerSource.includes('const localIpcRequestIdRef = useRef(null);'), 'Downloaded-model inventory should track its own cancellable request.');
   assert(modelManagerSource.includes('window.localAIHub.listLocalModels({ requestId: ipcRequestId, toolId, forceRefresh: true })'), 'Downloaded-model inventory should use the scoped Model Manager request boundary.');

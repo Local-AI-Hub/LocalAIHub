@@ -1525,7 +1525,7 @@ export default function App() {
       return;
     }
 
-    const cleaned = await runAction('settings:run-cleanup', () => window.localAIHub.runCleanup(preview.categories.flatMap(category => category.entries.map(entry => entry.path))));
+    const cleaned = await runAction('settings:run-cleanup', () => window.localAIHub.runCleanup(preview.categories.flatMap(category => category.entries.map(({ path, signature }) => ({ path, signature })))));
     if (cleaned) {
       setCleanupPreview(null);
       await previewCleanup({ silent: true });

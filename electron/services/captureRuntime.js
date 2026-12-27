@@ -169,3 +169,7 @@ async function setup({action,variant,environment}){
   return {job};
 }
 module.exports={setup,resolve,configure};
+
+const storageOperations = require('./storageOperations');
+storageOperations.watch(() => job.state === 'running');
+storageOperations.protect(module.exports, ['setup']);

@@ -1,4 +1,5 @@
 const path = require('path');
+const references = require('./storageReferences');
 const fs = require('fs-extra');
 
 const {
@@ -59,7 +60,7 @@ async function calculatePathSize(targetPath, options = {}) {
 }
 
 async function directoryHasChildren(targetPath) {
-  const entries = await fs.readdir(targetPath).catch(() => []);
+  const entries = await fs.readdir(targetPath);
   return entries.length > 0;
 }
 
@@ -102,7 +103,7 @@ async function buildMigrationEntries(sourceRoot, targetRoot, directoryName) {
   }
 
   if (directoryName === 'tools') {
-    const entries = await fs.readdir(sourcePath, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.readdir(sourcePath, { withFileTypes: true });
     const trackedInstallMap = await buildTrackedToolMap();
     const trackedInstallEntries = Object.values(trackedInstallMap || {});
     const results = [];
@@ -115,7 +116,6 @@ async function buildMigrationEntries(sourceRoot, targetRoot, directoryName) {
       const entryPath = path.join(sourcePath, entry.name);
       const trackedTool =
         trackedInstallEntries.find((candidate) => candidate.installKey === normalizePathKey(entryPath))
-        || trackedInstallMap[String(entry.name || '').trim().toLowerCase()]
         || null;
       if (!trackedTool?.manifest || !trackedTool?.toolState || !isDirectManagedTool(trackedTool.toolState, trackedTool.manifest)) {
         continue;
@@ -247,9 +247,19 @@ async function setManagedDataRoot(targetRoot, options = {}) {
   }
 
   if (migrationSourceRoot && !pathsMatch(migrationSourceRoot, normalizedTargetRoot)) {
+    const known = [paths.managedRoot, paths.defaultManagedRoot, paths.root, paths.localRoot, paths.appInstallDir];
+    if (!known.some(root => pathsMatch(root, migrationSourceRoot))) {
+      throw Error('The selected source is no longer a Hub storage location. Refresh Settings before migrating.');
+    }
     assertNonOverlappingRoots(migrationSourceRoot, normalizedTargetRoot);
   }
 
+  const linked = Object.values((await readConfig()).tools || {})
+    .filter(tool => tool?.source !== 'managed' && !tool?.installedByLocalAIHub)
+    .flatMap(tool => [tool?.installDir, tool?.appDir]).filter(Boolean);
+  if (linked.some(root => isPathInside(root, normalizedTargetRoot))) {
+    throw Error('Choose storage outside linked tool installations.');
+  }
   await fs.ensureDir(normalizedTargetRoot);
   const nextManagedPaths = buildManagedSubdirectoryPaths(normalizedTargetRoot);
   await Promise.all([
@@ -274,29 +284,53 @@ async function setManagedDataRoot(targetRoot, options = {}) {
   const moves = [];
   const mergedDirectories = [];
   const pathMappings = [];
+  const documents = [];
+  const backups = [];
   for (const category of migration.categories) {
     for (const entry of category.entries) {
+      if (linked.some(root => isPathInside(entry.sourcePath, root) || isPathInside(root, entry.sourcePath)
+        || isPathInside(root, entry.targetPath) || isPathInside(entry.targetPath, root))) {
+        throw Error('A linked installation overlaps the storage folders. Choose a separate location.');
+      }
       const sourceParent = await fs.realpath(path.dirname(entry.sourcePath));
       const targetParent = await fs.realpath(path.dirname(entry.targetPath));
       if (!isPathInside(realSource, sourceParent) || !isPathInside(realTarget, targetParent)) {
         throw new Error('Storage migration stopped because a data folder points outside the selected location.');
       }
+      if ((await fs.lstat(entry.sourcePath)).isSymbolicLink()) throw Error('Storage migration cannot move a linked folder.');
+      await references.collectDocuments(entry, documents);
       await planMigrationMoves(entry.sourcePath, entry.targetPath, moves, mergedDirectories);
       pathMappings.push({ from: entry.sourcePath, to: entry.targetPath });
     }
   }
+  if (paths.configRoot && pathMappings.length) {
+    const pipelines = path.join(paths.configRoot, 'pipelines');
+    await references.collectDocuments({ sourcePath: pipelines, targetPath: pipelines, categoryId: 'pipelines' }, documents);
+  }
   const completed = [];
-  let config;
+  let config, committedError;
   try {
     for (const move of moves) {
       await fs.move(move.source, move.target, { overwrite: false });
       completed.push(move);
     }
-    config = await persistManagedRoot(normalizedTargetRoot, { migrationSourceRoot, pathMappings });
+    for (const file of documents) {
+      try { await references.rewriteDocument(file, pathMappings, backups); }
+      catch { throw Error('Storage migration could not update ' + file + '. Check that the document is readable and writable.'); }
+    }
+    try {
+      config = await persistManagedRoot(normalizedTargetRoot, { migrationSourceRoot, pathMappings });
+    } catch (error) {
+      // Uninstall metadata is written after config.json. Finish the transaction
+      // before reporting a post-commit failure.
+      if (pathsMatch(paths.managedRoot, normalizedTargetRoot) || !pathsMatch(getAppPaths().managedRoot, normalizedTargetRoot)) throw error;
+      committedError = error;
+    }
   } catch (error) {
-    // Uninstall metadata is written after config.json. Keep the moved files if the new root was committed.
-    if (!pathsMatch(paths.managedRoot, normalizedTargetRoot) && pathsMatch(getAppPaths().managedRoot, normalizedTargetRoot)) throw error;
     let rollbackFailed = false;
+    for (const { file, backup } of backups.reverse()) {
+      try { await fs.rename(backup, file); } catch { rollbackFailed = true; }
+    }
     for (const move of completed.reverse()) {
       try { await fs.move(move.target, move.source, { overwrite: false }); }
       catch { rollbackFailed = true; }
@@ -304,10 +338,13 @@ async function setManagedDataRoot(targetRoot, options = {}) {
     if (rollbackFailed) throw new Error('Storage migration stopped. Some files remain in each location. Check both folders before retrying.');
     throw error;
   }
+  references.committed(pathMappings);
+  for (const { backup } of backups) await fs.unlink(backup).catch(() => {});
   for (const directory of mergedDirectories) {
     // Only remove empty directories. Another process may have added files during migration.
     await fs.rmdir(directory).catch(() => {});
   }
+  if (committedError) throw committedError;
   return config;
 }
 
@@ -386,5 +423,5 @@ module.exports = {
   getStorageOverview,
   inspectManagedDataMigration,
   normalizePathKey,
-  setManagedDataRoot,
+  setManagedDataRoot: (...args) => require('./storageOperations').exclusive(() => setManagedDataRoot(...args)),
 };

@@ -78,6 +78,9 @@ function remember(stack, document) {
 
 function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>require('./toolStateService').getResolvedToolState(id),cameraDeps) {
   const pristine=new Map();
+  if (paths === getAppPaths) require('./storageReferences').onMigration(rewrite => {
+    for (const draft of pristine.values()) rewrite(draft);
+  });
   const composite=require('./photoCompositeService');
   async function linked(id){
     const p=await read(id);
@@ -287,7 +290,14 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     if(pristine.has(id))return structuredClone(pristine.get(id));
     const file = await fileFor(id);
     if (!await exists(file)) throw new Error('That editor project could not be found.');
-    const p = await fs.readJson(file);
+    const p = await fs.readJson(file).catch(() => null);
+    const validDoc = doc => typeof doc?.asset?.filePath === 'string' && doc.asset.filePath &&
+      (doc.type==='photoEditor' ? Array.isArray(doc.layers) && doc.layers.length :
+        doc.type==='sceneEditor' && Array.isArray(doc.sequence?.tracks) && doc.sequence.tracks.length);
+    if (!p || !validDoc(p.working) || !validDoc(p.saved) ||
+        p.working.type!==p.saved.type || typeof p.working.name !== 'string' ||
+        typeof p.updatedAt !== 'string' || !Array.isArray(p.undo) || !Array.isArray(p.redo))
+      throw Error('Cannot read this editor project. Check permissions or restore the project JSON from backup.');
     if (p.version !== 1 || p.id !== id) throw new Error('This editor project uses an unsupported format.');
     // Older projects could store a different clip ID for an explicit path to
     // the project source. Resolve both snapshots before comparing dirty state.
@@ -653,8 +663,13 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     for (const f of files) {
       const id=path.basename(f,'.json');
       if (!uuid.test(id) || f!==id+'.json') continue;
-      const p=await read(id);
-      result.push({id,draft:!!p.draft,name:p.working.name,type:p.working.type,updatedAt:p.updatedAt});
+      try {
+        const p=await read(id);
+        result.push({id,draft:!!p.draft,name:p.working.name,type:p.working.type,updatedAt:p.updatedAt});
+      } catch {
+        const warning = 'Cannot read '+f+'. Check permissions or restore this project from backup.';
+        result.push({id,name:'Unreadable project',type:null,updatedAt:'',warning});
+      }
     }
     return result.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
   }
@@ -721,14 +736,32 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     await fs.ensureDir(dir);
     const size=args.size??640;
     if(![360,640,720,960].includes(size))throw Error('Choose a supported preview size.');
-    const luts=[...new Set(t.tracks.flatMap(tr=>tr.clips.map(c=>c.grade?.lut?.filePath).filter(Boolean)))];
-    const stamps=await Promise.all(luts.map(async file=>{
-      const stat=await fs.stat(file).catch(()=>null);
-      if(!stat?.isFile())throw Error('Relink the missing grade LUT before previewing.');
-      return [file,stat.size,stat.mtimeMs];
-    }));
-    const key=luts.length?'-'+require('crypto').createHash('sha256').update(JSON.stringify(stamps)).digest('hex').slice(0,16):'';
-    const out=path.join(dir,p.revision+'-'+size+'-studio3'+key+'.mp4');
+    const files=new Set([doc.asset.filePath]);
+    function dependencies(node) {
+      if (!node || typeof node!=='object') return;
+      for (const [key,value] of Object.entries(node)) {
+        if (typeof value==='string' && /^(filePath|proxyPath|lutPath|audioPath|sourcePath)$/.test(key) && value) files.add(value);
+        else if (typeof value==='object') dependencies(value);
+      }
+    }
+    dependencies(t);
+    async function fingerprint() {
+      signal?.throwIfAborted();
+      const stamps=await Promise.all([...files].sort().map(async file=>{
+        const stat=await fs.stat(file,{bigint:true}).catch(()=>null);
+        if(!stat?.isFile())throw Error('Relink missing timeline media or grade LUT before previewing.');
+        return [file,stat.dev,stat.ino,stat.size,stat.mtimeNs,stat.ctimeNs].map(String);
+      }));
+      return require('crypto').createHash('sha256').update(JSON.stringify(stamps)).digest('hex').slice(0,24);
+    }
+    const key=await fingerprint();
+    const name=p.revision+'-'+size+'-studio4-'+key+'.mp4';
+    const out=path.join(dir,name);
+    async function checkCurrent() {
+      if ((await read(p.id)).revision!==p.revision || await fingerprint()!==key)
+        throw Error('Timeline or media changed while preparing playback. Try previewing again.');
+      signal?.throwIfAborted();
+    }
     if(!await exists(out)){
       const temp=path.join(dir,randomUUID()+'.mp4');
       try{
@@ -736,11 +769,18 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
         const probe=await require('./mediaCompositionService').probeVideoFile(doc.asset.filePath);
         signal?.throwIfAborted();
         await require('./editorSequenceRender').renderSequence(t,doc.asset,probe,temp,{proxy:true,proxySize:size,signal});
-        signal?.throwIfAborted();
+        await checkCurrent();
         await fs.rename(temp,out);
       }finally{await fs.remove(temp);}
     }
-    for(const f of await fs.readdir(dir))if(/^\d+(?:-\d+)?(?:-studio3?(?:-[a-f0-9]{16})?)?\.mp4$/.test(f)&&parseInt(f,10)<p.revision)await fs.remove(path.join(dir,f)).catch(()=>{});
+    await checkCurrent();
+    for(const f of await fs.readdir(dir)){
+      signal?.throwIfAborted();
+      const old=/^(\d+)(?:-(\d+))?(?:-studio[34]?(?:-[a-f0-9]{16,24})?)?\.mp4$/.exec(f);
+      if(old && f!==name && (+old[1]<p.revision || (+old[1]===p.revision && +old[2]===size)))
+        await fs.remove(path.join(dir,f)).catch(()=>{});
+    }
+    signal?.throwIfAborted();
     return {url:pathToFileURL(out).href};
   }
   async function sampleColor({projectId,revision,x,y}){
@@ -828,7 +868,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
   }
   const api={ sharedPhoto:args=>serialize(()=>sharedPhoto(args)), interview,glyphs:require("./photoGlyphs").glyphs,proofCmyk:args=>photoTask({...args,action:'proofCmyk'},true), exportVideo,exportDocument,handoffStatus,compositeView,captureFilterMask,exportOra,installCutout:()=>require('./photoCutoutService').install(paths()),analyze,presets:args=>serialize(()=>require('./editorFinishing').presets(paths().projectsRoot,args)),grading,audition,photoThumbnail,sampleColor,proxy,clipInfo:args=>require('./editorClipInfo').clipInfo(args,paths), create:args=>serialize(()=>create(args)), open:async id=>view(await read(id)),
     inpaintStatus,repairSelection,change:args=>args.action==='dialogue'||(args.action==='footage'&&args.footage?.mode!=='insert')?change(args):Object.hasOwn(videoHandoff.formats,args.action)?exportVideo(args):['developRaw','useCameraVersion','proofCmyk'].includes(args.action)?photoTask(args):Object.hasOwn(handoff.formats,args.action)?exportDocument(args):args.action==='exportOra'?exportOra(args):args.action==='repair'?repair(args):serialize(()=>args.action==='makeLinked'?makeLinked(args):change(args)), list, preview:args=>render(args,true), export:args=>render(args,false) };
-  return Object.fromEntries(Object.entries(api).map(([key,fn])=>[key,(...args)=>composite.withProjects(linked,()=>fn(...args))]));
+  return Object.fromEntries(Object.entries(api).map(([key,fn])=>[key,require("./storageOperations").writer((...args)=>composite.withProjects(linked,()=>fn(...args)))]));
 }
 module.exports = {...createEditorProjectService(),createEditorProjectService};
 

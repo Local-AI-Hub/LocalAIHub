@@ -74,6 +74,26 @@ async function test(root) {
   const {humanizeError} = require('../electron/services/configService');
   const {redactSensitiveText,redactDiagnosticValue} = require('../electron/services/redactionService');
   const id = require('node:crypto').randomUUID();
+  for (const ext of ['hdr','exr']) {
+    const hdri=id+'.'+ext, file=path.join(folderPath,hdri);
+    await fs.writeJson(manifest,{...data,stage:{hdri}});
+    const checkedOpen=()=>require('../electron/services/studioMedia').portable(folderPath,{mode:'open'},
+      ()=>{throw Error('Unexpected project creation');});
+    await assert.rejects(checkedOpen(),/environment/);
+    await fs.writeFile(file,'invalid');
+    await assert.rejects(checkedOpen(),/environment/);
+    await fs.unlink(file);
+    if(ext==='hdr') {
+      await fs.writeFile(file,Buffer.concat([Buffer.from('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n'),Buffer.alloc(16,128)]));
+    } else {
+      require('child_process').execFileSync(require('../electron/services/mediaCompositionService').resolveFfmpegPath(),
+        ['-v','error','-f','lavfi','-i','color=s=16x16','-frames:v','1',file],{windowsHide:true});
+    }
+    assert.equal((await reopen()).stage.hdri,file);
+    const texture=id+'.png';
+    await fs.writeJson(manifest,{...data,objects:[{texture}]});
+    await assert.rejects(checkedOpen(),/asset is missing/);
+  }
   for (const ext of ['gltf','png','jpg','jpeg','webp']) {
     const filename = id + '.' + ext;
     await fs.writeJson(manifest,{...data,objects:[{source:filename}]});
@@ -100,16 +120,17 @@ async function test(root) {
   stub('configService',{getAppPaths:()=>({configRoot:root})});
   stub('cameraPhoto',{discover:discover('darktable')});
   stub('audacity',{discover:discover('audacity')});
+  stub('humanoit',{action:async()=>editors.has('humanoit')?{bin:root,configured:true}: {}});
   stub('studioActions',{blenderTool:async()=>editors.has('blender') ?
     {id:'blender',name:'Blender',installed:true,status:'ready',capabilities:{headless:true}} : null});
   const install = id => async () => { editors.add(id); return {bin:root}; };
-  stub('installerService',{installAudacity:install('audacity'),installBlender:install('blender'),installDarktable:install('darktable')});
+  stub('installerService',{installAudacity:install('audacity'),installBlender:install('blender'),installDarktable:install('darktable'),installHumanoit:install('humanoit')});
   const call = createOperations({editorInventory,maintainTool,humanizeError:e=>e.message,
     catalog:async()=>catalog([],[]).store,listTools:async()=>[]}).dispatch;
   const list = () => call('hub_tools',{catalog:true});
   assert.deepEqual((await call('hub_tools',{})).map(t=>t.id),['darktable']);
   assert.equal((await list()).length,editorIds.length);
-  for(const id of ['blender','audacity']) {
+  for(const id of ['blender','audacity','humanoit']) {
     assert.deepEqual((await list()).find(t=>t.id===id).lifecycleActions,['install']);
     const job = await call('hub_tool_action',{action:'install',toolId:id,requestId:'install-'+id});
     await new Promise(resolve=>setImmediate(resolve));
@@ -117,7 +138,7 @@ async function test(root) {
     assert.equal(done.status,'completed');
     assert.equal(done.percent,100);
   }
-  assert((await list()).every(t=>t.installed && !t.lifecycleActions.length));
+  assert((await list()).every(t=>t.installed && (t.id==='humanoit' ? t.lifecycleActions.join(',')==='launch,stop' : !t.lifecycleActions.length)));
   assert((await list()).find(t=>t.id==='blender').capabilities.headless);
   await assert.rejects(call('hub_tool_action',{action:'uninstall',toolId:'darktable',confirmUninstall:'darktable',requestId:'remove-editor'}),/install only/);
   await assert.rejects(maintainTool({action:'install',toolId:'darktable'},{}),/already available/);

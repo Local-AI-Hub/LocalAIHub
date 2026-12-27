@@ -1559,12 +1559,19 @@ function getModelStepOperationLabel(node) {
                 : 'Text response';
 }
 
+function OpenAiSpeechModels() {
+  return <datalist id="openai-speech-models">
+    {pipelineShared.openAiSpeechOptions().models.map(model => <option key={model} value={model} />)}
+  </datalist>;
+}
+
 function getCloudAudioModelPlaceholder(providerId) {
   const normalizedProviderId = String(providerId || '').trim().toLowerCase();
   if (normalizedProviderId === 'xai') {
     return 'Optional for xAI text-to-speech beta';
   }
 
+  if (normalizedProviderId === 'openai') return pipelineShared.realtimeSpeechModel;
   return 'Enter or pick a speech model';
 }
 
@@ -1592,7 +1599,7 @@ function getCloudAudioModelHelp(providerId) {
   }
 
   if (normalizedProviderId === 'openai') {
-    return 'OpenAI speech uses dedicated TTS models such as gpt-4o-mini-tts, tts-1, or tts-1-hd.';
+    return pipelineShared.openAiSpeechNotice();
   }
 
   if (normalizedProviderId === 'xai') {
@@ -1662,7 +1669,7 @@ function getCloudAudioVoicePlaceholder(providerId) {
 function getCloudAudioVoiceHelp(providerId) {
   const normalizedProviderId = String(providerId || '').trim().toLowerCase();
   if (normalizedProviderId === 'openai') {
-    return "OpenAI speech models save generated audio locally and keep it pipeline-usable. Leave voice blank to let Local AI Hub use OpenAI's default voice.";
+    return 'Blank uses alloy. Realtime voices include ' + pipelineShared.openAiSpeechOptions().realtime.audioVoice.join(', ') + '. Realtime may not read input verbatim.';
   }
 
   if (normalizedProviderId === 'xai') {
@@ -2602,12 +2609,12 @@ function PipelineOutputRow({ folders, onEdit, onMove, busy, onDelete, onOpenPath
           {artifact?.kind ? <span className="rounded-full border border-white/10 bg-slate-950/40 px-3 py-1 text-[10px] uppercase tracking-[0.18em] text-slate-300">{formatArtifactKindLabel(artifact.kind, artifact.itemKind)}</span> : null}
         </div>
       </div>
-      <label className="mt-3 block text-sm">Output folder
+      {output.folderWarning ? <p role="alert">{output.folderWarning}</p> : <label className="mt-3 block text-sm">Output folder
         <select className="store-input" disabled={busy} value={output.outputFolder || ''} onChange={event => onMove(output,event.target.value)}>
           <option value="">Unfiled</option>
           {folders.map(folder => <option key={folder} value={folder}>{folder}</option>)}
         </select>
-      </label>
+      </label>}
       <ArtifactFacts artifact={artifact} className="mt-4" />
       <div className="mt-4">
         <ArtifactPreview artifact={artifact} compact />
@@ -2626,7 +2633,7 @@ function PipelineOutputRow({ folders, onEdit, onMove, busy, onDelete, onOpenPath
         <button className="ghost-button px-3 py-1.5 text-xs" onClick={() => onRevealPath(outputPath)} type="button">
           Show in folder
         </button>
-        <button className="ghost-button px-3 py-1.5 text-xs text-rose-100" disabled={busy} onClick={() => onDelete(output)} type="button">
+        <button className="ghost-button px-3 py-1.5 text-xs text-rose-100" disabled={busy || !!output.folderWarning} onClick={() => onDelete(output)} type="button">
           {busy ? 'Deleting...' : 'Delete'}
         </button>
       </div>
@@ -2638,7 +2645,7 @@ function PipelineOutputsPanel({ folders, onEdit, onMove, onCreateFolder, onDelet
   const [view, setView] = useState('*');
   const [newName, setNewName] = useState('');
   const selected = view.startsWith('folder:') ? view.slice(7) : '';
-  const visibleOutputs = outputs.filter(output => view === '*' || (output.outputFolder || '') === selected);
+  const visibleOutputs = outputs.filter(output => view === '*' || (!output.folderWarning && (output.outputFolder || '') === selected));
   const outputCount = visibleOutputs.length;
   const outputCountLabel = `${outputCount} saved output${outputCount === 1 ? '' : 's'}`;
 
@@ -3706,6 +3713,7 @@ function ModelTargetFields({ allowLocalTool = false, connectedProviders, localAu
         <input
           className="store-input mt-3"
           id={`${node.id}-model`}
+          list={executionMode === 'cloud' && selectedCloudProviderId === 'openai' && selectedOperationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE ? 'openai-speech-models' : undefined}
           onChange={(event) =>
             onUpdateNode(node.id, (currentNode) => ({
               ...currentNode,
@@ -3718,6 +3726,7 @@ function ModelTargetFields({ allowLocalTool = false, connectedProviders, localAu
           placeholder={isLocalTranscriptionMode ? 'base' : isLocalAudioMode ? (isLocalChatterboxAudioMode ? 'Managed Chatterbox-Turbo model' : 'Blank for default, or pick a downloaded AudioCraft snapshot') : isLocalAudioTransformMode ? 'Enter or pick an RVC voice model file' : isLocalImageAnalysisMode ? 'clip or deepdanbooru' : isLocalImageTransformMode ? 'Optional Upscayl paired model set' : isLocalVideoMode ? 'Optional Wan model folder name such as Wan2.1-T2V-1.3B' : executionMode === 'localTool' ? 'Enter or pick a checkpoint file name' : selectedOperationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE ? getCloudAudioModelPlaceholder(selectedCloudProviderId) : selectedOperationId === PIPELINE_OPERATION_IDS.VIDEO_GENERATE ? getCloudVideoModelPlaceholder(selectedCloudProviderId) : 'Enter or pick a model'}
           value={node.config?.model || ''}
         />
+        {executionMode === 'cloud' && selectedCloudProviderId === 'openai' && selectedOperationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE ? <OpenAiSpeechModels /> : null}
         {isLocalAudiocraftAudioMode ? (
           <div className="mt-3 space-y-3">
             <p className="text-xs leading-5 text-slate-500">
@@ -5562,6 +5571,7 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
         ? 'localTool'
         : 'cloud';
     let models = [];
+    let explicitSpeech = false;
     if (executionMode === 'ollama') {
       const result = await window.localAIHub.listOllamaModels({ includeCapabilities: true, preferLocalLibrary: true });
       if (!result?.ok) {
@@ -5649,7 +5659,9 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
     } else {
       const providerId = String(node.config?.[modelConfig.providerIdKey] || '').trim();
       if (!providerId) { setModelsBusyNodeId(''); onToast('Choose a connected cloud provider before refreshing models for this step.', 'error'); return; }
-      const modelRequest = node.type === 'llmPrompt'
+      explicitSpeech = providerId === 'openai' && ((node.type === 'llmPrompt' && getSelectedModelStepOperationId(node) === PIPELINE_OPERATION_IDS.AUDIO_GENERATE)
+        || (node.type === 'collectionMap' && node.config?.mappingId === 'textToAudio'));
+      const modelRequest = explicitSpeech ? {providerId, operationId: PIPELINE_OPERATION_IDS.AUDIO_GENERATE} : node.type === 'llmPrompt'
         ? { operationId: getSelectedModelStepOperationId(node), providerId }
         : node.type === 'planner'
           ? { operationId: PIPELINE_OPERATION_IDS.LLM_PROMPT, providerId }
@@ -5660,13 +5672,13 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
       if (node.type === 'llmPrompt' && getSelectedModelStepOperationId(node) === PIPELINE_OPERATION_IDS.AUDIO_GENERATE && providerId === 'xai' && !models.length) {
         onToast('xAI text-to-speech currently runs through a provider-managed speech runtime in this step. Leave Model blank and choose a voice if you want to use xAI.', 'info');
       }
-      if (!String(node.config?.model || '').trim() && result.data?.selectedModel) {
+      if (!explicitSpeech && !String(node.config?.model || '').trim() && result.data?.selectedModel) {
         updateNode(node.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, model: result.data.selectedModel } }));
       }
     }
 
     setModelOptionsByNodeId((current) => ({ ...current, [node.id]: models }));
-    const shouldAutoSelectModel = !(executionMode === 'localTool' && node.type === 'llmPrompt' && getSelectedModelStepOperationId(node) === PIPELINE_OPERATION_IDS.IMAGE_GENERATE);
+    const shouldAutoSelectModel = !explicitSpeech && !(executionMode === 'localTool' && node.type === 'llmPrompt' && getSelectedModelStepOperationId(node) === PIPELINE_OPERATION_IDS.IMAGE_GENERATE);
     if (shouldAutoSelectModel && !String(node.config?.model || '').trim() && models[0]?.id) {
       updateNode(node.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, model: models[0].id } }));
     }
@@ -7993,7 +8005,10 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                         {showCollectionMapLocalImageGenerationFields ? <><div className="grid gap-3 sm:grid-cols-2"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-width">Width</label><input className="store-input mt-3" id="collection-map-width" min="256" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, width: Number(event.target.value || 0) || 0 } }))} type="number" value={selectedNode.config?.width || 832} /></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-height">Height</label><input className="store-input mt-3" id="collection-map-height" min="256" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, height: Number(event.target.value || 0) || 0 } }))} type="number" value={selectedNode.config?.height || 832} /></div></div><div className="grid gap-3 sm:grid-cols-3"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-steps">Steps</label><input className="store-input mt-3" id="collection-map-steps" min="1" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, steps: Number(event.target.value || 0) || 0 } }))} type="number" value={selectedNode.config?.steps || 24} /></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-cfg">CFG scale</label><input className="store-input mt-3" id="collection-map-cfg" min="1" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, cfgScale: Number(event.target.value || 0) || 0 } }))} step="0.5" type="number" value={selectedNode.config?.cfgScale || 7} /></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-seed">Seed</label><input className="store-input mt-3" id="collection-map-seed" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, seed: Number(event.target.value || -1) } }))} type="number" value={selectedNode.config?.seed ?? -1} /></div></div></> : null}
                       </div>
                     ) : (
-                      <div className="space-y-4"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-provider">Provider</label><select className="store-input mt-3" id="collection-map-provider" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, providerId: event.target.value, model: '', videoItemMode: supportsCollectionMapCloudVideoChaining(event.target.value) ? currentNode.config?.videoItemMode : 'independent' } }))} value={selectedNode.config?.providerId || ''}><option value="">Choose provider</option>{getCloudProvidersForOperation(connectedProviders, collectionMapOperationId).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></div>{showCollectionMapCloudModelField ? <div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-model">Model</label><input className="store-input mt-3" id="collection-map-model" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, model: event.target.value } }))} placeholder={showCollectionMapAudioGenerationFields ? 'Provider audio model' : showCollectionMapVideoGenerationFields ? getCloudVideoModelPlaceholder(selectedNode.config?.providerId) : showCollectionMapImageAnalysisFields ? 'Provider vision model' : 'Provider image model'} value={selectedNode.config?.model || ''} /></div> : null}{showCollectionMapCloudImageGenerationFields ? <div className="grid gap-3 sm:grid-cols-3"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-size">Image size</label><select className="store-input mt-3" id="collection-map-size" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, imageSize: event.target.value } }))} value={selectedNode.config?.imageSize || '1024x1024'}><option value="1024x1024">1024 x 1024</option><option value="1536x1024">1536 x 1024</option><option value="1024x1536">1024 x 1536</option><option value="auto">Auto</option></select></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-quality">Quality</label><select className="store-input mt-3" id="collection-map-quality" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, imageQuality: event.target.value } }))} value={selectedNode.config?.imageQuality || 'auto'}><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-background">Background</label><select className="store-input mt-3" id="collection-map-background" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, imageBackground: event.target.value } }))} value={selectedNode.config?.imageBackground || 'auto'}><option value="auto">Auto</option><option value="opaque">Opaque</option><option value="transparent">Transparent</option></select></div></div> : null}{showCollectionMapAudioGenerationFields ? <div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-voice">Voice</label><input className="store-input mt-3" id="collection-map-voice" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, audioVoice: event.target.value } }))} placeholder="Provider voice" value={selectedNode.config?.audioVoice || ''} /></div> : null}</div>
+                      <div className="space-y-4"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-provider">Provider</label><select className="store-input mt-3" id="collection-map-provider" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, providerId: event.target.value, model: '', videoItemMode: supportsCollectionMapCloudVideoChaining(event.target.value) ? currentNode.config?.videoItemMode : 'independent' } }))} value={selectedNode.config?.providerId || ''}><option value="">Choose provider</option>{getCloudProvidersForOperation(connectedProviders, collectionMapOperationId).map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}</select></div>{showCollectionMapCloudModelField ? <div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-model">Model</label><input className="store-input mt-3" id="collection-map-model" list={showCollectionMapAudioGenerationFields && selectedNode.config?.providerId === 'openai' ? 'openai-speech-models' : undefined} onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, model: event.target.value } }))} placeholder={showCollectionMapAudioGenerationFields ? getCloudAudioModelPlaceholder(selectedNode.config?.providerId) : showCollectionMapVideoGenerationFields ? getCloudVideoModelPlaceholder(selectedNode.config?.providerId) : showCollectionMapImageAnalysisFields ? 'Provider vision model' : 'Provider image model'} value={selectedNode.config?.model || ''} /></div> : null}{showCollectionMapCloudImageGenerationFields ? <div className="grid gap-3 sm:grid-cols-3"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-size">Image size</label><select className="store-input mt-3" id="collection-map-size" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, imageSize: event.target.value } }))} value={selectedNode.config?.imageSize || '1024x1024'}><option value="1024x1024">1024 x 1024</option><option value="1536x1024">1536 x 1024</option><option value="1024x1536">1024 x 1536</option><option value="auto">Auto</option></select></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-quality">Quality</label><select className="store-input mt-3" id="collection-map-quality" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, imageQuality: event.target.value } }))} value={selectedNode.config?.imageQuality || 'auto'}><option value="auto">Auto</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-background">Background</label><select className="store-input mt-3" id="collection-map-background" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, imageBackground: event.target.value } }))} value={selectedNode.config?.imageBackground || 'auto'}><option value="auto">Auto</option><option value="opaque">Opaque</option><option value="transparent">Transparent</option></select></div></div> : null}{showCollectionMapAudioGenerationFields ? <div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-voice">Voice</label><input className="store-input mt-3" id="collection-map-voice" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, audioVoice: event.target.value } }))} placeholder="Provider voice" value={selectedNode.config?.audioVoice || ''} />
+                        {selectedNode.config?.providerId === 'openai' ? <OpenAiSpeechModels /> : null}
+                        <p className="mt-2 text-xs text-slate-400">{getCloudAudioModelHelp(selectedNode.config?.providerId)} {getCloudAudioVoiceHelp(selectedNode.config?.providerId)}</p>
+                      </div> : null}</div>
                     )}
                     {showCollectionMapCloudVideoGenerationFields ? <div className="space-y-3"><div className="grid gap-3 sm:grid-cols-3"><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-cloud-video-aspect">Aspect ratio</label><select className="store-input mt-3" id="collection-map-cloud-video-aspect" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, videoAspectRatio: event.target.value, videoSize: event.target.value === '9:16' ? '720x1280' : '1280x720' } }))} value={selectedNode.config?.videoAspectRatio || (selectedNode.config?.videoSize === '720x1280' ? '9:16' : '16:9')}><option value="16:9">16:9 landscape</option><option value="9:16">9:16 portrait</option></select></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-cloud-video-duration">Duration seconds</label><input className="store-input mt-3" id="collection-map-cloud-video-duration" min="1" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, durationSeconds: Number(event.target.value || 0) || 0 } }))} type="number" value={selectedNode.config?.durationSeconds || 8} /></div><div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-cloud-video-resolution">Resolution</label><select className="store-input mt-3" id="collection-map-cloud-video-resolution" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, videoResolution: event.target.value } }))} value={getCloudVideoResolutionOptions(selectedNode.config?.providerId).some((option) => option.id === selectedNode.config?.videoResolution) ? selectedNode.config?.videoResolution : '720p'}>{getCloudVideoResolutionOptions(selectedNode.config?.providerId).map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></div></div>{showCollectionMapCloudVideoChainToggle ? <div className="rounded-[18px] border border-cyan-300/20 bg-cyan-300/10 px-4 py-3"><label className="flex items-center gap-3 text-sm font-medium text-white" htmlFor="collection-map-cloud-video-chain"><input checked={collectionMapVideoItemMode === 'sequentialLastFrame'} className="h-4 w-4 accent-cyan-300" id="collection-map-cloud-video-chain" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, videoItemMode: event.target.checked ? 'sequentialLastFrame' : 'independent' } }))} type="checkbox" />Chain from previous video's last frame</label>{showCollectionMapCloudVideoChainFields ? <p className="mt-2 text-xs leading-5 text-cyan-100/80">{selectedCollectionMapProviderId === 'xai' ? 'xAI Grok Imagine receives the previous generated clip last frame as the next starting image. Current text items still provide the prompt; image items keep their source lineage.' : 'Google Veo receives the previous generated clip last frame as the next starting image. Current text items still provide the prompt; image items keep their source lineage.'}</p> : null}</div> : null}</div> : null}
                     {showCollectionMapInstructionField ? <div><label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="collection-map-instruction">{getCollectionMapInstructionLabel(collectionMapOperationId, collectionMapExecutionMode, selectedCollectionMapMapping)}</label><textarea className="store-input mt-3 min-h-[120px] resize-none" id="collection-map-instruction" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, instruction: event.target.value } }))} placeholder={getCollectionMapInstructionPlaceholder(collectionMapOperationId, collectionMapExecutionMode, selectedCollectionMapMapping)} value={collectionMapInstructionValue} /></div> : null}

@@ -61,7 +61,8 @@ async function main() {
   }
 
   if (args.has('--apply')) {
-    const result = await runCleanup();
+    const preview = await inspectCleanupTargets();
+    const result = await runCleanup(preview.categories.flatMap(category => category.entries));
     if (args.has('--json')) {
       console.log(JSON.stringify(result, null, 2));
       return;

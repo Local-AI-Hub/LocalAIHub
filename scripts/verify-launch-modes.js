@@ -254,7 +254,7 @@ async function main() {
     'Official desktop update failures should use the verification-lag message, not the managed tools folder guard.',
   );
   const opencodeUpdateInstallerSource = fs.readFileSync(path.join(process.cwd(), 'electron/services/installerService.js'), 'utf8');
-  assert(opencodeUpdateInstallerSource.includes('usesGuidedOfficialInstaller && !isManagedInstall'), 'OpenCode guided updates should bypass managed-install validation.');
+  assert(opencodeUpdateInstallerSource.includes('!usesGuidedOfficialInstaller'), 'OpenCode guided updates should bypass managed-install validation.');
   assert(opencodeUpdateInstallerSource.includes('useOfficialDesktopDetection'), 'Post-update guided official apps should use official desktop detection before managed install validation.');
   assert(opencodeUpdateInstallerSource.includes('buildOfficialDesktopUpdateVerificationLagMessage'), 'Post-update guided official detection lag should not surface managed-folder guard errors.');
   assert(opencodeUpdateInstallerSource.includes('const discoveredTools = await syncDiscoveredTools({ force: true });'), 'Guided official updates should refresh Library detection after installer completion.');

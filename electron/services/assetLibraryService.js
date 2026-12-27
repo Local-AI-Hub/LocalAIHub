@@ -209,9 +209,9 @@ function normalizeItemRecord(type, item, options = {}) {
     managedPath: managedPath || (managedFilename ? `items/${managedFilename}` : ''),
     extension: String(item?.extension || path.extname(managedFilename)).toLowerCase(),
     type: String(item?.type || type),
-    durationSeconds: Number.isFinite(Number(item?.durationSeconds)) ? Number(item.durationSeconds) : null,
-    sampleRate: Number.isFinite(Number(item?.sampleRate)) ? Number(item.sampleRate) : null,
-    channels: Number.isFinite(Number(item?.channels)) ? Number(item.channels) : null,
+    durationSeconds: item?.durationSeconds != null && Number.isFinite(Number(item?.durationSeconds)) ? Number(item.durationSeconds) : null,
+    sampleRate: item?.sampleRate != null && Number.isFinite(Number(item?.sampleRate)) ? Number(item.sampleRate) : null,
+    channels: item?.channels != null && Number.isFinite(Number(item?.channels)) ? Number(item.channels) : null,
     fontFamily: item?.fontFamily ? sanitizeName(item.fontFamily, '') : null,
     createdAt,
     updatedAt,
@@ -245,6 +245,14 @@ function normalizeManifest(raw, type, libraryId, options = {}) {
   });
 }
 
+// Only known status codes may enter diagnostics shared with agents.
+function manifestDiagnostic(status) {
+  if (status === 'ok') return '';
+  if (!['missing','inconsistent','corrupt'].includes(status)) return 'Check the library manifest before editing.';
+  return 'The library manifest is ' + status +
+      '. Check for invalid entries, missing or unlisted files and restore a matching backup before editing. Existing files are preserved.';
+}
+
 async function readManifest(type, libraryId, options = {}) {
   const normalizedType = normalizeLibraryType(type);
   const safeLibraryId = sanitizeId(libraryId, 'library');
@@ -252,25 +260,43 @@ async function readManifest(type, libraryId, options = {}) {
   const manifestPath = getManifestPath(libraryDir);
   const fallbackName = options.fallbackName || safeLibraryId;
 
-  if (!(await fs.pathExists(manifestPath))) {
-    return normalizeManifest(
-      { id: safeLibraryId, name: fallbackName, items: [] },
-      normalizedType,
-      safeLibraryId,
-      { manifestStatus: 'missing', manifestMessage: 'This library is missing its manifest. Local AI Hub can still manage the folder.', fallbackName },
-    );
-  }
-
+  let status = 'corrupt';
+  let raw;
   try {
-    const raw = await fs.readJson(manifestPath);
-    return normalizeManifest(raw, normalizedType, safeLibraryId);
-  } catch {
-    return normalizeManifest(
-      { id: safeLibraryId, name: fallbackName, items: [] },
-      normalizedType,
-      safeLibraryId,
-      { manifestStatus: 'corrupt', manifestMessage: 'This library manifest could not be read. Local AI Hub will rebuild it when you save changes.', fallbackName },
-    );
+    raw = await fs.readJson(manifestPath);
+    if (raw?.version !== MANIFEST_VERSION || raw.id !== safeLibraryId || raw.type !== normalizedType ||
+        typeof raw.name !== 'string' || !raw.name.trim() || !Array.isArray(raw.items)) throw Error();
+    const ids = new Set(), files = new Set();
+    const root = getItemsRoot(normalizedType, libraryDir);
+    for (const entry of raw.items) {
+      if (!entry?.id || ids.has(sanitizeId(entry.id))) throw Error();
+      const item = normalizeItemRecord(normalizedType,entry);
+      ids.add(item.id);
+      if (!root) continue;
+      const filename = item.managedFilename;
+      if (!filename || item.managedPath !== 'items/' + filename || files.has(filename.toLowerCase()) ||
+          (entry.managedFilename && entry.managedFilename !== filename)) throw Error();
+      if (item.extension !== validateImportExtension(normalizedType, filename)) throw Error();
+      files.add(filename.toLowerCase());
+    }
+    if (root) {
+      const entries = await fs.readdir(root,{withFileTypes:true});
+      if (entries.length !== files.size || entries.some(e => !e.isFile() || !files.has(e.name.toLowerCase()))) {
+        status = 'inconsistent';
+        throw Error();
+      }
+      // Refresh old duration estimates without rewriting a user's manifest.
+      for (const entry of raw.items) {
+        const filename = normalizeItemRecord(normalizedType,entry).managedFilename;
+        if (options.fallbackName && /\.wav$/i.test(filename)) Object.assign(entry,readWaveMetadata(path.join(root,filename)));
+      }
+    }
+    return normalizeManifest(raw,normalizedType,safeLibraryId);
+  } catch (error) {
+    if (!raw && error.code === 'ENOENT') status = 'missing';
+    const manifestMessage = manifestDiagnostic(status);
+    if (!options.fallbackName) throw Error(manifestMessage);
+    return normalizeManifest({},normalizedType,safeLibraryId,{manifestStatus:status,manifestMessage,fallbackName});
   }
 }
 
@@ -297,12 +323,16 @@ async function writeManifest(type, manifest) {
   delete normalizedManifest.manifestMessage;
 
   const tempPath = `${getManifestPath(libraryDir)}.${process.pid}.${Date.now()}.tmp`;
-  await fs.writeJson(tempPath, normalizedManifest, { spaces: 2 });
-  await fs.move(tempPath, getManifestPath(libraryDir), { overwrite: true });
+  try {
+    await fs.writeJson(tempPath, normalizedManifest, { spaces: 2, flag: 'wx' });
+    await fs.rename(tempPath, getManifestPath(libraryDir));
+  } finally {
+    await fs.unlink(tempPath).catch(() => {});
+  }
   return { ...normalizedManifest, manifestStatus: 'ok', manifestMessage: '' };
 }
 
-async function listAssetLibrariesDirect(type) {
+async function listAssetLibrariesDirect(type, libraryId) {
   await ensureStorage();
   const normalizedType = normalizeLibraryType(type);
   const typeRoot = getTypeRoot(normalizedType);
@@ -310,6 +340,7 @@ async function listAssetLibrariesDirect(type) {
   const entries = await fs.readdir(typeRoot, { withFileTypes: true }).catch(() => []);
   const libraries = [];
   for (const entry of entries) {
+    if (libraryId && entry.name !== libraryId) continue;
     if (!entry.isDirectory() || !SAFE_ID_PATTERN.test(entry.name)) {
       continue;
     }
@@ -318,12 +349,12 @@ async function listAssetLibrariesDirect(type) {
   return libraries.sort((left, right) => String(left.name || '').localeCompare(String(right.name || ''), undefined, { sensitivity: 'base' }));
 }
 
-async function listAssetLibraries(type) {
+async function listAssetLibraries(type, {libraryId} = {}) {
   if(type==='production'){
     const result=await require('./productionAssets').manage(null,{production:{mode:'list'}},getAppPaths());
     return result.entries;
   }
-  return queueOperation(() => listAssetLibrariesDirect(type));
+  return queueOperation(() => listAssetLibrariesDirect(type, libraryId));
 }
 
 async function createAssetLibrary(type, name) {
@@ -334,7 +365,7 @@ async function createAssetLibrary(type, name) {
     const libraryName = uniqueName(name, existing.map((library) => library.name));
     const libraryId = sanitizeId(createStableId(libraryName), 'library');
     const libraryDir = resolveLibraryDir(normalizedType, libraryId);
-    await fs.ensureDir(libraryDir);
+    await fs.mkdir(libraryDir);
     if (LIBRARY_TYPES[normalizedType].itemDirectoryName) {
       await fs.ensureDir(getItemsRoot(normalizedType, libraryDir));
     }
@@ -371,6 +402,7 @@ async function deleteAssetLibrary(type, libraryId) {
     const typeRoot = path.resolve(getTypeRoot(normalizedType));
     const libraryDir = resolveLibraryDir(normalizedType, libraryId);
     assertPathInside(typeRoot, libraryDir, 'Local AI Hub refused to delete a folder outside the managed asset library area.');
+    await readManifest(normalizedType, libraryId);
     await fs.remove(libraryDir);
     return { message: `${LIBRARY_TYPES[normalizedType].label} library deleted.`, libraries: await listAssetLibrariesDirect(normalizedType) };
   });
@@ -401,27 +433,7 @@ function buildManagedFilename(itemId, sourcePath) {
 }
 
 function readWaveMetadata(filePath) {
-  try {
-    const header = Buffer.alloc(44);
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      fs.readSync(fd, header, 0, 44, 0);
-    } finally {
-      fs.closeSync(fd);
-    }
-    if (header.toString('ascii', 0, 4) !== 'RIFF' || header.toString('ascii', 8, 12) !== 'WAVE') {
-      return {};
-    }
-    const channels = header.readUInt16LE(22);
-    const sampleRate = header.readUInt32LE(24);
-    const bitsPerSample = header.readUInt16LE(34);
-    const dataSize = header.readUInt32LE(40);
-    const bytesPerSecond = sampleRate * channels * (bitsPerSample / 8);
-    const durationSeconds = bytesPerSecond > 0 ? Number((dataSize / bytesPerSecond).toFixed(3)) : null;
-    return { channels, sampleRate, durationSeconds };
-  } catch {
-    return {};
-  }
+  return require('./waveMetadata')(filePath) || {channels:null, sampleRate:null, durationSeconds:null};
 }
 
 function decodeFontName(buffer, platformId, encodingId, offset, length) {
@@ -517,6 +529,7 @@ async function importAssetLibraryItems(type, libraryId, files = []) {
     await fs.ensureDir(itemsRoot);
     const nextItems = [...(library.items || [])];
 
+    const copies = [];
     for (const sourceFile of sourceFiles) {
       const sourcePath = path.resolve(String(sourceFile || '').trim());
       const extension = validateImportExtension(normalizedType, sourcePath);
@@ -531,7 +544,7 @@ async function importAssetLibraryItems(type, libraryId, files = []) {
       const itemId = sanitizeId(createStableId(path.basename(sourcePath, extension), 'item'), 'item');
       const managedFilename = buildManagedFilename(itemId, sourcePath);
       const targetPath = assertPathInside(itemsRoot, path.join(itemsRoot, managedFilename), 'Local AI Hub refused to copy that file outside the managed library folder.');
-      await fs.copy(sourcePath, targetPath, { overwrite: false, errorOnExist: true });
+      copies.push({sourcePath,targetPath});
       const metadata = readItemMetadata(normalizedType, sourcePath);
       const timestamp = nowIso();
       nextItems.push(normalizeItemRecord(normalizedType, {
@@ -548,7 +561,20 @@ async function importAssetLibraryItems(type, libraryId, files = []) {
       }));
     }
 
-    const updatedLibrary = await writeManifest(normalizedType, { ...library, items: nextItems });
+    const created = [];
+    let updatedLibrary;
+    try {
+      for (const {sourcePath,targetPath} of copies) {
+        await fs.copyFile(sourcePath,targetPath,fs.constants.COPYFILE_EXCL);
+        created.push(targetPath);
+      }
+      updatedLibrary = await writeManifest(normalizedType, { ...library, items: nextItems });
+    } catch (error) {
+      const cleanup = await Promise.allSettled(created.map(file => fs.unlink(file)));
+      if (cleanup.some(result => result.status === 'rejected'))
+        throw Error('Import failed and some new files could not be removed. Check the library folder.');
+      throw error;
+    }
     return { library: updatedLibrary, libraries: await listAssetLibrariesDirect(normalizedType) };
   });
 }
@@ -564,7 +590,8 @@ async function removeAssetLibraryItem(type, libraryId, itemId) {
       throw new Error('Local AI Hub could not find that library item.');
     }
 
-    let nextItems = (library.items || []).filter((entry) => entry.id !== safeItemId);
+    let removal;
+    const nextItems = (library.items || []).filter((entry) => entry.id !== safeItemId);
     if (normalizedType !== 'colorPalettes') {
       const libraryDir = resolveLibraryDir(normalizedType, library.id);
       const itemsRoot = getItemsRoot(normalizedType, libraryDir);
@@ -574,10 +601,13 @@ async function removeAssetLibraryItem(type, libraryId, itemId) {
       if (!isPathInside(itemsRoot, targetPath)) {
         throw new Error('Local AI Hub refused to remove a file outside the managed asset library folder.');
       }
-      await fs.remove(targetPath);
+      removal = targetPath;
     }
 
     const updatedLibrary = await writeManifest(normalizedType, { ...library, items: nextItems });
+    if (removal) await fs.unlink(removal).catch(() => {
+      throw Error('The entry was removed but its file remains in the library folder. Check file permissions.');
+    });
     return { library: updatedLibrary, libraries: await listAssetLibrariesDirect(normalizedType) };
   });
 }
@@ -740,6 +770,7 @@ async function updateColorPaletteItem(libraryId, item = {}) {
 }
 
 module.exports = {
+  manifestDiagnostic,
   LIBRARY_TYPES,
   createAssetLibrary,
   PREVIEW_URL_SCHEME,
@@ -760,3 +791,6 @@ module.exports = {
   updateColorPaletteItem,
   validateImportExtension,
 };
+
+const storageOperations = require('./storageOperations');
+storageOperations.protect(module.exports, ['createAssetLibrary', 'deleteAssetLibrary', 'importAssetLibraryItems', 'removeAssetLibraryItem', 'renameAssetLibrary', 'updateColorPaletteItem']);

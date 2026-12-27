@@ -19,6 +19,10 @@ let active=false;
 function createSession(outputRoot){
 let job={status:'idle'},controller;
 const completed=new Map();
+if (!outputRoot) require('./storageReferences').onMigration(rewrite => {
+  rewrite(job);
+  for (const record of completed.values()) rewrite(record);
+});
 async function checkpoint(){
   for(const file of [path.join(root(),'model.ckpt'),cache()]){
     if(!await fs.pathExists(file))continue;
@@ -370,3 +374,7 @@ async function generateForRun(args,dir,signal,progress){
   return result;
 }
 module.exports={action,generateForRun,busy:()=>active};
+
+const storageOperations = require('./storageOperations');
+storageOperations.watch(() => active);
+storageOperations.protect(module.exports, ['action', 'generateForRun']);

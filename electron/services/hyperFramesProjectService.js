@@ -1492,3 +1492,10 @@ module.exports = {
   validateProjectCreationSource,
   validateTemplate,
 };
+
+const storageOperations = require('./storageOperations');
+for (const name of Object.keys(module.exports)) {
+  if (/^(create|delete|duplicate|import|rename|save)HyperFramesProject/.test(name)) {
+    module.exports[name] = storageOperations.writer(module.exports[name]);
+  }
+}

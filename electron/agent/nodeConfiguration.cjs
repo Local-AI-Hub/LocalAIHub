@@ -128,6 +128,10 @@ function describeNode(schema, entry, config) {
     choices.operations = [...operationIds].map(operationId => ({
       operationId, toolIds: getOperationDrivenToolIdsForPipelineOperation(operationId), providerIds: getProviderIdsForPipelineOperation(operationId),
     })).filter(option => option.toolIds.length || option.providerIds.length);
+    choices.openAiSpeech = schema.openAiSpeechNotice();
+    const speech = schema.openAiSpeechOptions();
+    choices.openAiSpeechModels = speech.models;
+    choices.openAiRealtimeSpeech = speech.realtime;
     choices.audioModes = Object.fromEntries(schema.AUDIO_WORKFLOW_TOOL_IDS.map(id => [id, schema.getAudioModeOptionsForLocalTool(id)]));
     choices.imageTransforms = Object.fromEntries(schema.IMAGE_TRANSFORM_TOOL_IDS.map(id => [id, schema.getImageTransformSubtypeOptions(id)]));
     choices.whisperModels = schema.WHISPER_MODELS;

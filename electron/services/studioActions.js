@@ -92,3 +92,7 @@ async function blender(args){
   return jobs.start(app,{selectionId,scene,camera,start,end,format,draft});
 }
 module.exports={busy:()=>!!jobs?.busy(),settings,action,blender,blenderTool,setJobs:value=>{jobs=value;}};
+
+const storageOperations = require('./storageOperations');
+storageOperations.watch(() => jobs?.busy());
+storageOperations.protect(module.exports, ['action', 'blender']);

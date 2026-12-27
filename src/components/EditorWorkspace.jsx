@@ -178,7 +178,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
   function picker(){
     return <label>Open project<select className="store-input" disabled={leaving} value={navigation.rows.some(p=>p.id===project?.id)?project.id:''} onFocus={navigation.refresh}
       onChange={e=>{closeMenu();const id=e.target.value;if(id)leave(()=>navigation.select(type,id));}}>
-      <option value="">Choose a project</option>{navigation.rows.filter(p=>p.type===type).map(p=><option key={p.id} value={p.id}>{p.name}{p.draft?' (draft)':''}</option>)}
+      <option value="">Choose a project</option>{navigation.rows.filter(p=>p.warning).map(p=><option disabled key={p.id}>{p.warning}</option>)}{navigation.rows.filter(p=>p.type===type).map(p=><option key={p.id} value={p.id}>{p.name}{p.draft?' (draft)':''}</option>)}
     </select></label>;
   }
   return <Frame ref={dialog} className="editor-frame" data-properties={details?'shown':'hidden'} aria-label="Editor workspace"

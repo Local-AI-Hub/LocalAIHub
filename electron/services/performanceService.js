@@ -211,3 +211,5 @@ async function action(args){
   return commit({op:'scene',patch:{reference:next}});
 }
 module.exports={action,plan,stamp,link,motion,review:(scene,o,start,end,observe)=>motion(scene,{action:'check',objectId:o.id,frame:start,end},null,observe)};
+
+require('./storageOperations').protect(module.exports, ['action']);

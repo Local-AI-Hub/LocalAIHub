@@ -148,3 +148,5 @@ async function action(args){
   return {revision:scene.revision,missing,plan};
 }
 module.exports={action,track,suggest};
+
+require('./storageOperations').protect(module.exports, ['action']);

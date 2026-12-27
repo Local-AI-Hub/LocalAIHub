@@ -107,11 +107,11 @@ function createStudio(root){
     }
     return {...record.scene,id,revision:record.revision,missing,canUndo:!!record.past.length,canRedo:!!record.future.length};
   }
-  return args=>{
+  return require("./storageOperations").writer(args=>{
     const result=queue.then(()=>run(args));
     queue=result.catch(()=>{});
     return result;
-  };
+  });
 }
 let service,location;
 function studio(args){

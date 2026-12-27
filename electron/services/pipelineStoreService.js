@@ -162,3 +162,5 @@ module.exports = {
   savePipeline,
 };
 
+const storageOperations = require('./storageOperations');
+storageOperations.protect(module.exports, ['deletePipeline', 'savePipeline']);

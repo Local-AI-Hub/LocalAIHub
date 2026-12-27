@@ -6328,3 +6328,6 @@ module.exports = {
     isGuidedOfficialInstallerManifest,
   },
 };
+
+const storageOperations = require('./storageOperations');
+storageOperations.protect(module.exports, ['installHumanoit', 'installBlender', 'installAudacity', 'installDarktable', 'installTool', 'repairToolInstallation', 'uninstallTool', 'updateToolInstallation']);

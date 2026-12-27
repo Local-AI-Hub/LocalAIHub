@@ -1,3 +1,4 @@
+const catalog = require('./catalogPages.cjs');
 const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
@@ -100,7 +101,7 @@ function createOperations(deps) {
       }
       case 'hub_studio_edit': return deps.studio(args);
       case 'hub_import_hyperframes_project': return deps.importHyperFramesProject(args);
-      case 'hub_discovery': return deps.discover(args.section);
+      case 'hub_discovery': return deps.discover(args.section,args);
       case 'hub_deliver_media': {
         const output = (await deps.listOutputs()).find(o => o.id === args.outputId);
         if (!output) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
@@ -299,8 +300,8 @@ function createOperations(deps) {
       case 'hub_recordings': {
         if (args.unfiled && args.folder) throw fault('INVALID_ARGUMENT', 'Choose either a named folder or Unfiled.');
         const rows = await deps.recordings.listRecentRecordings({...args, folder: args.unfiled ? '' : args.folder});
-        return rows.map(({id, fileName, startedAt, mode, status, outputFolder = '', outputPath}) =>
-          ({id, fileName, startedAt, mode, status, outputFolder, outputPath}));
+        return rows.map(({id, fileName, startedAt, mode, status, outputFolder = '', outputPath, sizeBytes, durationSeconds, recoverable, errorSummary}) =>
+          ({id, fileName, startedAt, mode, status, outputFolder, outputPath, sizeBytes, durationSeconds, recoverable, errorSummary}));
       }
       case 'hub_recording_folders': return deps.recordings.listRecordingFolders();
       case 'hub_create_recording_folder': return { folder: await deps.recordings.createRecordingFolder(args.folder) };
@@ -312,10 +313,11 @@ function createOperations(deps) {
         if (!output) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
         return deps.moveOutput(output.outputPath, args.folder || '');
       }
-      case 'hub_outputs': return (await deps.listOutputs()).filter(o => !args.runId || o.runId === args.runId);
+      case 'hub_outputs': return catalog.outputs(await deps.listOutputs(args.runId,args.outputId),args);
       case 'hub_read_output': {
-        const output = (await deps.listOutputs()).find(o => o.id === args.outputId);
-        if (!output) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
+        const record = (await deps.listOutputs(undefined,args.outputId)).find(o => o.id === args.outputId);
+        if (!record) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
+        const output = catalog.boundedOutput(record);
         const extension = path.extname(output.outputPath).toLowerCase();
         if (output.isDirectory || !['.txt', '.md', '.json', '.srt', '.vtt', '.csv'].includes(extension)) return { output, message: 'This output is available at its local path.' };
         const root = await fs.realpath(deps.runsRoot());

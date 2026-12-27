@@ -10,13 +10,15 @@ const {
   createPlanningPacketArtifact,
   createPreviewArtifact,
   createTextArtifact,
+  inferKindFromPath,
   serializeArtifactForUi,
   summarizeArtifact,
 } = require('./pipelineArtifactService');
 
 const folders = require('./pipelineOutputFolders');
 const TEXT_FILE_EXTENSIONS = new Set(['.txt', '.md', '.json', '.yaml', '.yml', '.csv', '.log', '.html', '.xml', '.ini', '.rtf']);
-const METADATA_SUFFIXES = ['.audio.json', '.image.json', '.transcription.json', '.composition-export.json', '.video.json', '.image-analysis.json', '.subtitle.json'];
+const ownership = require('./outputOwnership');
+const { isMetadataSidecar, companions: getAdjacentMetadataSidecarPaths } = ownership;
 const TEXT_MIME_TYPES = {
   '.csv': 'text/csv',
   '.html': 'text/html',
@@ -41,11 +43,6 @@ function isPathInside(parentPath, candidatePath) {
   const parentKey = normalizedParent.toLowerCase();
   const candidateKey = normalizedCandidate.toLowerCase();
   return candidateKey === parentKey || candidateKey.startsWith(parentKey + path.sep.toLowerCase());
-}
-
-function isMetadataSidecar(fileName) {
-  const normalizedFileName = String(fileName || '').trim().toLowerCase();
-  return METADATA_SUFFIXES.some((suffix) => normalizedFileName.endsWith(suffix));
 }
 
 async function readJsonIfExists(filePath) {
@@ -109,7 +106,8 @@ function buildOutputRecord(recordPath, artifact, stat, context = {}) {
     outputKind: String(artifact?.outputKind || artifact?.kind || '').trim(),
     outputLabel: String(artifact?.outputLabel || artifact?.displayName || artifact?.fileName || path.basename(outputPath)).trim() || path.basename(outputPath),
     outputPath,
-    outputFolder: context.outputFolder || '',
+    outputFolder: context.folderWarning ? null : context.outputFolder || '',
+    ...(context.folderWarning ? {folderWarning:context.folderWarning} : {}),
     outputsDirectory: context.outputsDirectory || '',
     runDirectory: context.runDirectory || '',
     runId: context.runId || '',
@@ -192,12 +190,41 @@ async function buildDiscoveredTypedJsonArtifact(filePath, stat) {
 }
 
 
-async function buildDiscoveredFileArtifact(filePath) {
+function hasSibling(filePath, entries) {
+  const name = path.basename(filePath).toLowerCase();
+  const stem = path.parse(name).name;
+  return entries.some(entry => entry.toLowerCase() !== name && !isMetadataSidecar(entry)
+    && path.parse(entry).name.toLowerCase() === stem);
+}
+
+function outputKind(file) {
+  return TEXT_FILE_EXTENSIONS.has(path.extname(file).toLowerCase()) ? 'text' : inferKindFromPath(file);
+}
+
+function metadataKey(file) {
+  return outputKind(file) + ':' + path.parse(file).name.toLowerCase();
+}
+
+async function buildDiscoveredFileArtifact(filePath, owners) {
   const normalizedFilePath = normalizePath(filePath);
   const stat = await fs.stat(normalizedFilePath);
   const extension = path.extname(normalizedFilePath).toLowerCase();
   const basePath = path.join(path.dirname(normalizedFilePath), path.basename(normalizedFilePath, extension));
   const metadataPaths = [];
+  const kind = outputKind(filePath);
+  const ambiguous = owners.get(metadataKey(filePath)) > 1;
+  async function readMetadata(suffix) {
+    if (ambiguous) return null;
+    const file = basePath + suffix;
+    const stat = await fs.lstat(file).catch(() => null);
+    if (!stat?.isFile()) return null;
+    const record = await readJsonIfExists(file);
+    if (!record || typeof record !== 'object' || Array.isArray(record) || !Object.keys(record).length) return null;
+    if (suffix === '.transcription.json' && !('segments' in record || 'model' in record || 'text' in record || 'backend' in record)) return null;
+    if (suffix === '.image-analysis.json' && !('sourceImage' in record || 'model' in record || 'backend' in record || 'operationId' in record)) return null;
+    metadataPaths.push(file);
+    return record;
+  }
   const typedJsonArtifact = await buildDiscoveredTypedJsonArtifact(normalizedFilePath, stat);
   if (typedJsonArtifact) {
     return typedJsonArtifact;
@@ -205,56 +232,49 @@ async function buildDiscoveredFileArtifact(filePath) {
 
   if (TEXT_FILE_EXTENSIONS.has(extension)) {
     const text = await fs.readFile(normalizedFilePath, 'utf8').catch(() => '');
-    const transcriptionPath = `${basePath}.transcription.json`;
-    const transcription = await readJsonIfExists(transcriptionPath);
-    if (transcription) {
-      metadataPaths.push(transcriptionPath);
-    }
-
+    const transcription = await readMetadata('.transcription.json');
+    const imageAnalysis = await readMetadata('.image-analysis.json');
     const artifact = createTextArtifact(text, {
       displayName: path.basename(normalizedFilePath),
       metadataPaths,
       role: 'output',
+      imageAnalysis,
       transcription,
     });
     return attachTextFileDetails(artifact, normalizedFilePath, stat, extension, transcription, metadataPaths);
   }
 
-  const audioMetadataPath = `${basePath}.audio.json`;
-  const imageMetadataPath = `${basePath}.image.json`;
-  const compositionExportMetadataPath = `${basePath}.composition-export.json`;
-  const videoMetadataPath = `${basePath}.video.json`;
-
-  const audioMetadata = await readJsonIfExists(audioMetadataPath);
-  const imageMetadata = await readJsonIfExists(imageMetadataPath);
-  const compositionExportMetadata = await readJsonIfExists(compositionExportMetadataPath);
-  const videoMetadata = await readJsonIfExists(videoMetadataPath);
-
-  if (audioMetadata) {
-    metadataPaths.push(audioMetadataPath);
+  // Only pass saved provenance to the artifact builder. Identity, paths and file
+  // properties always come from the discovered primary file.
+  const provenance = {};
+  async function restore(suffix) {
+    const record = await readMetadata(suffix);
+    if (!record) return;
+    const values = ownership.provenance(record, suffix);
+    if (!Object.keys(values).length) metadataPaths.pop();
+    Object.assign(provenance, values);
   }
-  if (imageMetadata) {
-    metadataPaths.push(imageMetadataPath);
+  if (kind === 'audio') await restore('.audio.json');
+  if (kind === 'image') await restore('.image.json');
+  if (kind === 'video') {
+    await restore('.composition-export.json');
+    await restore('.video.json');
   }
-  if (compositionExportMetadata) {
-    metadataPaths.push(compositionExportMetadataPath);
+  if (['.srt','.vtt'].includes(extension)) await restore('.subtitle.json');
+  const identity = {displayName: path.basename(normalizedFilePath), role: 'output'};
+  let artifact;
+  try {
+    artifact = await buildFileArtifact(normalizedFilePath, {...provenance, ...identity});
+  } catch (error) {
+    if (!metadataPaths.length) throw error;
+    // A damaged optional record must not hide the underlying playable file.
+    artifact = await buildFileArtifact(normalizedFilePath, identity);
+    metadataPaths.length = 0;
+    for (const key of Object.keys(provenance)) delete provenance[key];
   }
-  if (videoMetadata) {
-    metadataPaths.push(videoMetadataPath);
-  }
-
-  const artifact = await buildFileArtifact(normalizedFilePath, {
-    audio: audioMetadata?.audio,
-    audioGeneration: audioMetadata?.audioGeneration,
-    audioTransformation: audioMetadata?.audioTransformation,
-    compositionExport: compositionExportMetadata?.compositionExport,
-    displayName: path.basename(normalizedFilePath),
-    mediaEdit: imageMetadata?.mediaEdit || videoMetadata?.mediaEdit,
-    imageTransformation: imageMetadata?.imageTransformation,
-    videoGeneration: videoMetadata?.videoGeneration,
-    subtitleBurn: videoMetadata?.subtitleBurn,
-    role: 'output',
-  });
+  // Legacy records can be partial. Do not synthesize missing fields such as a seed.
+  if (provenance.audio) provenance.audio = {...artifact.audio, ...provenance.audio};
+  Object.assign(artifact, provenance);
 
   artifact.destinationPath = normalizedFilePath;
   if (metadataPaths.length) {
@@ -264,9 +284,30 @@ async function buildDiscoveredFileArtifact(filePath) {
   return artifact;
 }
 
+// Copied items are self-contained. Prefer bounded relative entries for old
+// collections that were already relocated. Never follow ../ to an external source.
+function collectionItem(directory, entry) {
+  const artifact = serializeArtifactForUi(entry?.artifact || null);
+  const local = relative => {
+    if (!relative || typeof relative !== 'string' || path.isAbsolute(relative)) return '';
+    const file = path.resolve(directory, relative);
+    return isPathInside(path.join(directory, 'items'), file) ? file : '';
+  };
+  const file = local(entry?.relativeArtifactPath);
+  if (!file || !artifact) return artifact;
+  if (artifact.destinationPath === artifact.filePath) artifact.destinationPath = file;
+  artifact.filePath = file;
+  artifact.fileUrl = pathToFileURL(file).href;
+  if (Array.isArray(entry.relativeMetadataPaths) && entry.relativeMetadataPaths.length) {
+    const files = entry.relativeMetadataPaths.map(local);
+    if (files.every(Boolean)) artifact.metadataPaths = files;
+  }
+  return artifact;
+}
+
 function buildCollectionArtifactFromManifest(directoryPath, manifestPath, manifest) {
   const items = (Array.isArray(manifest?.items) ? manifest.items : []).map((entry, index) => ({
-    artifact: serializeArtifactForUi(entry?.artifact || null),
+    artifact: collectionItem(directoryPath, entry),
     index: Number(entry?.index || index) || index,
     itemId: String(entry?.itemId || '').trim(),
     lineage: serializeArtifactForUi(entry?.lineage || null),
@@ -305,12 +346,14 @@ function buildCollectionArtifactFromManifest(directoryPath, manifestPath, manife
 
 function buildCompositionArtifactFromManifest(directoryPath, manifestPath, manifest) {
   const composition = serializeArtifactForUi(manifest?.composition) || {
+    compositionMode: manifest?.compositionMode || 'imageSlideshow',
     exportKind: String(manifest?.exportKind || 'video').trim() || 'video',
     recipeId: String(manifest?.recipeId || '').trim(),
     recipeLabel: String(manifest?.recipeLabel || '').trim(),
     tracks: serializeArtifactForUi(manifest?.tracks || []),
   };
 
+  Object.assign(composition, require("./compositionRecipe")({...manifest,...composition}));
   const artifact = {
     artifactRole: String(manifest?.artifactRole || '').trim(),
     composition,
@@ -356,7 +399,7 @@ async function buildDiscoveredDirectoryArtifact(directoryPath) {
   return null;
 }
 
-async function listPipelineOutputs() {
+async function listPipelineOutputs({runId,outputId} = {}) {
   await ensureStorage();
   const pipelineRunsRoot = path.join(getAppPaths().runtimesRoot, 'pipeline-runs');
   if (!(await fs.pathExists(pipelineRunsRoot))) {
@@ -367,6 +410,9 @@ async function listPipelineOutputs() {
   const records = [];
 
   for (const runEntry of runEntries) {
+    if (runId && runEntry !== runId) continue;
+    // Match existing entries only. Never use caller-supplied IDs to build paths.
+    if (outputId && !outputId.startsWith(runEntry + ':')) continue;
     const runDirectory = path.join(pipelineRunsRoot, runEntry);
     let runStat = null;
     try {
@@ -384,14 +430,23 @@ async function listPipelineOutputs() {
       continue;
     }
 
-    const membership = await folders.readMembership(runDirectory);
+    let membership, folderWarning;
+    try { membership = await folders.readMembership(runDirectory); }
+    catch (error) { folderWarning = error.message; }
     const outputEntries = await fs.readdir(outputsDirectory).catch(() => []);
+    const owners = new Map();
+    for (const name of outputEntries) {
+      if (isMetadataSidecar(name)) continue;
+      const key = metadataKey(name);
+      owners.set(key, (owners.get(key) || 0) + 1);
+    }
     for (const outputEntry of outputEntries) {
       if (isMetadataSidecar(outputEntry)) {
         continue;
       }
 
       const recordPath = path.join(outputsDirectory, outputEntry);
+      if (ownership.publishing(recordPath)) continue;
       let stat = null;
       try {
         stat = await fs.stat(recordPath);
@@ -407,19 +462,22 @@ async function listPipelineOutputs() {
       if (stat.isDirectory()) {
         artifact = await buildDiscoveredDirectoryArtifact(recordPath);
       } else if (stat.isFile()) {
-        artifact = await buildDiscoveredFileArtifact(recordPath);
+        artifact = await buildDiscoveredFileArtifact(recordPath, owners);
       }
 
       if (!artifact || !isDiscoverableFinalOutputArtifact(artifact)) {
         continue;
       }
 
-      records.push(buildOutputRecord(recordPath, artifact, stat, {
-        outputFolder: folders.folderFor(membership,outputEntry),
+      const record = buildOutputRecord(recordPath, artifact, stat, {
+        folderWarning,
+        outputFolder: membership ? folders.folderFor(membership,outputEntry) : null,
         outputsDirectory,
         runDirectory,
         runId: path.basename(runDirectory),
-      }));
+      });
+      if (outputId && record.id === outputId) return [record];
+      if (!outputId) records.push(record);
     }
   }
 
@@ -463,11 +521,6 @@ function resolvePipelineOutputContext(targetPath, pipelineRunsRoot) {
 
 function resolvePipelineOutputRoot(targetPath, pipelineRunsRoot) {
   return resolvePipelineOutputContext(targetPath, pipelineRunsRoot)?.outputsRoot || '';
-}
-
-function getAdjacentMetadataSidecarPaths(filePath) {
-  const basePath = path.join(path.dirname(filePath), path.basename(filePath, path.extname(filePath)));
-  return METADATA_SUFFIXES.map((suffix) => `${basePath}${suffix}`);
 }
 
 async function assertPathHasNoLinks(rootPath, candidatePath) {
@@ -539,8 +592,9 @@ function assertDeletablePipelineOutputPath(candidatePath, outputsRoot) {
   return normalizedCandidate;
 }
 
-async function buildPipelineOutputDeletionSet(targetPath, outputsRoot, runDirectory = path.dirname(outputsRoot)) {
+async function buildPipelineOutputDeletionSet(targetPath, outputsRoot, runDirectory = path.dirname(outputsRoot), preserved = []) {
   const normalizedTargetPath = assertDeletablePipelineOutputPath(targetPath, outputsRoot);
+  if (ownership.publishing(normalizedTargetPath)) throw Error('Wait for the output to finish saving.');
   await assertPathHasNoLinks(runDirectory, normalizedTargetPath);
   let stat = null;
   try {
@@ -559,6 +613,10 @@ async function buildPipelineOutputDeletionSet(targetPath, outputsRoot, runDirect
     throw new Error('Choose a saved pipeline output file or folder to delete.');
   }
 
+  if (isMetadataSidecar(path.basename(normalizedTargetPath))) {
+    throw Error('Select the saved output instead of its metadata.');
+  }
+  const ambiguous = hasSibling(normalizedTargetPath, await fs.readdir(path.dirname(normalizedTargetPath)));
   const deletionSet = [];
   for (const sidecarPath of getAdjacentMetadataSidecarPaths(normalizedTargetPath)) {
     const normalizedSidecarPath = assertDeletablePipelineOutputPath(sidecarPath, outputsRoot);
@@ -568,7 +626,7 @@ async function buildPipelineOutputDeletionSet(targetPath, outputsRoot, runDirect
 
     if (await fs.pathExists(normalizedSidecarPath)) {
       await assertPathHasNoLinks(runDirectory, normalizedSidecarPath);
-      deletionSet.push(normalizedSidecarPath);
+      (ambiguous ? preserved : deletionSet).push(normalizedSidecarPath);
     }
   }
   deletionSet.push(normalizedTargetPath);
@@ -616,7 +674,9 @@ async function buildPipelineOutputDeletionPreview(outputPath, options = {}) {
     throw new Error('Local AI Hub can only delete files from known pipeline output folders.');
   }
 
-  const selectedPaths = await buildPipelineOutputDeletionSet(targetPath, context.outputsRoot, context.runDirectory);
+  await folders.readMembership(context.runDirectory);
+  const preservedMetadata = [];
+  const selectedPaths = await buildPipelineOutputDeletionSet(targetPath, context.outputsRoot, context.runDirectory, preservedMetadata);
   const selectedSummary = combinePathSummaries(await Promise.all(selectedPaths.map((entry) => inspectDeletionPath(entry, context.runDirectory))));
   const artifactsExist = await fs.pathExists(context.artifactsRoot);
   let artifactSummary = { bytes: 0, directories: 0, files: 0 };
@@ -648,6 +708,7 @@ async function buildPipelineOutputDeletionPreview(outputPath, options = {}) {
     runDirectory: context.runDirectory,
     runId: context.runId,
     selectedPaths,
+    preservedMetadata,
     selectedSummary,
   };
 }
@@ -722,12 +783,13 @@ async function deletePipelineOutput(outputPath, options = {}) {
   }
 
   const label = path.basename(plan.outputPath);
-  const cleanupLabel = plan.includeIntermediates && plan.artifactsExist
+  const cleanupLabel = (plan.preservedMetadata?.length ? ' Shared metadata was kept because another output has the same name.' : '') + (plan.includeIntermediates && plan.artifactsExist
     ? plan.deletesWholeRun
       ? ' The now-empty pipeline run and its generated intermediate files were removed too.'
       : ' Generated intermediate files from the same run were removed too.'
-    : '';
+    : '');
   return {
+    preservedMetadata: plan.preservedMetadata,
     deletedPath: plan.outputPath,
     deletedPaths: completedPaths,
     deletionMode: plan.deletionMode,
@@ -771,6 +833,7 @@ async function deleteOutputFolder(value, options) {
   await assertPathHasNoLinks(runtime,runs);
   const entries = await fs.pathExists(runs) ? await fs.readdir(runs,{withFileTypes:true}) : [];
   const members = [];
+  const preservedMetadata = new Set();
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const run = path.join(runs,entry.name);
@@ -787,8 +850,13 @@ async function deleteOutputFolder(value, options) {
       else {
         const retainedSidecars = new Set(retained.flatMap(name => getAdjacentMetadataSidecarPaths(path.join(outputs,name)).map(p => p.toLowerCase())));
         for (const name of files.filter(name => matches(folders.folderFor(record,name)))) {
-          for (const file of await buildPipelineOutputDeletionSet(path.join(outputs,name),outputs,run)) {
+          const preserved = [];
+          for (const file of await buildPipelineOutputDeletionSet(path.join(outputs,name),outputs,run,preserved)) {
             if (!retainedSidecars.has(file.toLowerCase())) paths.add(file);
+          }
+          for (const file of preserved) {
+            if (retainedSidecars.has(file.toLowerCase())) preservedMetadata.add(file);
+            else paths.add(file);
           }
         }
       }
@@ -803,7 +871,8 @@ async function deleteOutputFolder(value, options) {
     await folders.saveMembership(run,record);
   }
   await fs.rmdir(directory);
-  return {message:'Deleted output folder ' + folder + '.', runCount:members.length};
+  const warning = preservedMetadata.size ? ' Shared metadata was kept for other outputs.' : '';
+  return {message:'Deleted output folder ' + folder + '.' + warning, runCount:members.length, preservedMetadata:[...preservedMetadata]};
 }
 
 module.exports = {
@@ -825,3 +894,6 @@ module.exports = {
     resolvePipelineOutputRoot,
   },
 };
+
+const storageOperations = require('./storageOperations');
+storageOperations.protect(module.exports, ['deletePipelineOutput', 'deleteOutputFolder', 'moveOutputToFolder']);

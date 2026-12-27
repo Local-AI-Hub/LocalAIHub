@@ -43,6 +43,7 @@ function createArtifactServiceStub() {
   });
 
   return {
+    inferKindFromPath: require('../electron/services/pipelineArtifactService').inferKindFromPath,
     buildFileArtifact: async (filePath, options = {}) => ({
       kind: options.kind || (path.extname(filePath).toLowerCase() === '.png' ? 'image' : 'file'),
       displayName: options.displayName || path.basename(filePath),

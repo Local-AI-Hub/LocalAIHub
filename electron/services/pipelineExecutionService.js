@@ -156,6 +156,17 @@ class PipelineCancelledError extends Error {
 let pipelineEventSink = null;
 let activeRun = null;
 let activeRunAbortController = null;
+
+async function requestCloudStep(request, providerId, payload) {
+  const signal = activeRunAbortController?.signal;
+  if (signal?.aborted) throw new PipelineCancelledError('Pipeline run cancelled.');
+  const result = await request(providerId, {...payload, signal});
+  if (signal?.aborted) throw new PipelineCancelledError('Pipeline run cancelled.');
+  if (activeRun && result?.warnings?.length) {
+    activeRun.warnings = [...new Set([...(activeRun.warnings || []), ...result.warnings])];
+  }
+  return result;
+}
 let pendingValidationControl = null;
 let pendingRecordInputControl = null;
 let pipelineRecordingController = null;
@@ -3624,7 +3635,7 @@ async function executePlannerNode(node, graph, run, contextMaps, reportProgress)
       requestOptions.statusMessage || (retry ? 'Retrying the planner with stricter JSON-only guidance in ' + providerLabel + '.' : 'Sending the planning packet to ' + providerLabel + ' for structured planning.'),
       'Running ' + node.label + ' with ' + providerLabel + '...',
     );
-    const result = await chatWithProvider(providerId, {
+    const result = await requestCloudStep(chatWithProvider, providerId, {
       cloudInference: node.config?.cloudInference,
       messages,
       model,
@@ -4051,7 +4062,7 @@ async function generateMappedImageArtifact(node, inputArtifact, options = {}) {
     size: node.config?.imageSize,
   };
   reportProgress?.('Sending ' + itemLabel + ' to ' + provider.name + (imageRequest.operation === 'imageToImage' ? ' for cloud image editing.' : ' for cloud image generation.'), 'Running ' + node.label + '...');
-  const result = await runProviderOperation(providerId, {
+  const result = await requestCloudStep(runProviderOperation, providerId, {
     background: node.config?.imageBackground,
     imageReference: imageRequest.imageReference,
     model,
@@ -5180,7 +5191,7 @@ async function generateMappedVideoArtifact(node, inputArtifact, options = {}) {
   }
 
   reportProgress?.('Sending ' + itemLabel + ' to ' + provider.name + ' for video generation.', 'Running ' + node.label + '...');
-  const result = await runProviderOperation(providerId, {
+  const result = await requestCloudStep(runProviderOperation, providerId, {
     aspectRatio: operationNode.config?.videoAspectRatio,
     durationSeconds: operationNode.config?.durationSeconds,
     imageReference: videoRequest.referenceImage,
@@ -5440,7 +5451,7 @@ async function executeMappedCollectionItemArtifact(node, inputArtifact, options 
   if (operationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE) {
     const audioRequest = await buildCloudAudioGenerationRequest(operationNode, inputArtifact, contextMaps);
     reportProgress?.('Sending ' + itemLabel + ' to ' + provider.name + ' for speech generation.', 'Running ' + node.label + '...');
-    const result = await runProviderOperation(providerId, {
+    const result = await requestCloudStep(runProviderOperation, providerId, {
       instruction: audioRequest.instruction,
       model,
       operationId,
@@ -5469,6 +5480,7 @@ async function executeMappedCollectionItemArtifact(node, inputArtifact, options 
         prompt: audioRequest.prompt,
         promptStyle: audioRequest.promptStyle,
         spokenText: audioRequest.spokenText,
+        ...(generatedAudio.transport ? { transport: generatedAudio.transport, durationSeconds: generatedAudio.durationSeconds, sampleRate: generatedAudio.sampleRate } : {}),
         voice: generatedAudio.voice || audioRequest.voice,
       },
       baseName: node.label + '-item-' + String(itemIndex + 1).padStart(3, '0') + '-' + Date.now(),
@@ -5482,7 +5494,7 @@ async function executeMappedCollectionItemArtifact(node, inputArtifact, options 
   if (operationId === PIPELINE_OPERATION_IDS.IMAGE_ANALYZE) {
     const messages = await buildLlmMessages(operationNode, inputArtifact);
     reportProgress?.('Sending ' + itemLabel + ' to ' + provider.name + ' for image analysis.', 'Running ' + node.label + '...');
-    const result = await runProviderOperation(providerId, {
+    const result = await requestCloudStep(runProviderOperation, providerId, {
       cloudInference: node.config?.cloudInference,
       messages,
       model,
@@ -7252,7 +7264,7 @@ async function executeLlmValidationReview(node, artifact, contextMaps, reportPro
     }
 
     reportProgress?.(options.progressMessage || `Sending the content to ${provider.name} for validation.`, options.progressTitle || `Running ${node.label} with ${provider.name}...`);
-    const result = await chatWithProvider(providerId, {
+    const result = await requestCloudStep(chatWithProvider, providerId, {
       cloudInference: node.config?.cloudInference,
       messages,
       model,
@@ -9245,8 +9257,6 @@ async function executeMediaCompositionNode(node, graph, run) {
     soundEffects: soundEffectsPlan,
     displayName: node.label,
     exportKind: PORT_KIND_VIDEO,
-    recipeId: compositionMode === MEDIA_COMPOSITION_MODES.IMAGE_SLIDESHOW ? 'image-sequence-optional-audio-bed' : compositionMode === MEDIA_COMPOSITION_MODES.VIDEO_SEQUENCE ? 'video-sequence-optional-audio-bed' : 'single-video-audio-mix',
-    recipeLabel: compositionMode === MEDIA_COMPOSITION_MODES.IMAGE_SLIDESHOW ? 'Image sequence with optional narration, background music, and sound effects' : compositionMode === MEDIA_COMPOSITION_MODES.VIDEO_SEQUENCE ? 'Video sequence with optional narration, background music, and sound effects' : 'Single video with optional narration, background music, and sound effects',
     tracks: [
       {
         id: 'visual-track',
@@ -9524,6 +9534,7 @@ async function executeOutputNode(node, inputPortId, graph, run) {
   }
 
   const savedArtifact = await copyArtifactToOutput(artifact, run.directories, {
+    allocated: target => ownership.begin(run, target),
     outputKind: artifact.kind,
     outputNodeId: node.id,
     outputPortId: inputPortId,
@@ -9922,7 +9933,7 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
     if (operationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE) {
       const audioRequest = await buildCloudAudioGenerationRequest(node, promptArtifact, contextMaps);
       reportProgress?.('Sending the text to ' + provider.name + ' for speech generation.', 'Running ' + node.label + ' with ' + provider.name + '...');
-      const result = await runProviderOperation(providerId, {
+      const result = await requestCloudStep(runProviderOperation, providerId, {
         instruction: audioRequest.instruction,
         model,
         operationId,
@@ -9952,6 +9963,7 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
           prompt: audioRequest.prompt,
           promptStyle: audioRequest.promptStyle,
           spokenText: audioRequest.spokenText,
+          ...(generatedAudio.transport ? { transport: generatedAudio.transport, durationSeconds: generatedAudio.durationSeconds, sampleRate: generatedAudio.sampleRate } : {}),
           voice: generatedAudio.voice || audioRequest.voice,
         },
         baseName: node.label + '-' + Date.now(),
@@ -9984,7 +9996,7 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
           : 'Sending the prompt to ' + provider.name + ' for cloud image generation.',
         'Running ' + node.label + ' with ' + provider.name + '...',
       );
-      const result = await runProviderOperation(providerId, {
+      const result = await requestCloudStep(runProviderOperation, providerId, {
         background: node.config?.imageBackground,
         imageReference: imageRequest.imageReference,
         model,
@@ -10038,7 +10050,7 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
     if (operationId === PIPELINE_OPERATION_IDS.VIDEO_GENERATE) {
       const videoRequest = await buildVideoGenerationRequest(node, promptArtifact, contextMaps);
       reportProgress?.('Sending the prompt to ' + provider.name + ' for video generation.', 'Running ' + node.label + ' with ' + provider.name + '...');
-      const result = await runProviderOperation(providerId, {
+      const result = await requestCloudStep(runProviderOperation, providerId, {
         aspectRatio: node.config?.videoAspectRatio,
         durationSeconds: node.config?.durationSeconds,
         imageReference: videoRequest.referenceImage,
@@ -10105,7 +10117,7 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
     const messages = await buildLlmMessages(node, promptArtifact);
     const inputLabel = promptArtifact.kind === PORT_KIND_IMAGE ? 'image' : 'prompt';
     reportProgress?.('Sending the ' + inputLabel + ' to ' + provider.name + '.', 'Running ' + node.label + ' with ' + provider.name + '...');
-    const result = await runProviderOperation(providerId, {
+    const result = await requestCloudStep(runProviderOperation, providerId, {
       cloudInference: node.config?.cloudInference,
       messages,
       model,
@@ -10312,6 +10324,24 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
   throw new Error(`Local AI Hub does not support the ${node.type} node type in pipeline runs yet.`);
 }
 
+// A node commits synchronously after tool release. Preserve an interrupted save
+// under artifacts so discovery cannot mistake it for a completed output.
+const ownership = require('./outputOwnership');
+async function retainInterruptedOutput(run) {
+  const target = ownership.target(run);
+  if (!target) return;
+  try {
+    const dir = await fs.mkdtemp(path.join(run.directories.artifactsDir, 'interrupted-'));
+    for (const file of [target, ...ownership.companions(target)]) {
+      if (await fs.pathExists(file)) await fs.rename(file, path.join(dir, path.basename(file)));
+    }
+  } finally { ownership.finish(run); }
+}
+
+function checkCancellation(run) {
+  if (run.cancelRequested) throw new PipelineCancelledError('Pipeline run cancelled.');
+}
+
 async function executeActiveRun(graph, context) {
   const orchestrator = createPipelineToolOrchestrator(context);
   let orchestratorDisposed = false;
@@ -10371,6 +10401,7 @@ async function executeActiveRun(graph, context) {
 
       if (nodeIsHeavyLocal && completedHeavyLocalStep) {
         await waitForHeavyStepCooldown(activeRun, node.id, node.label);
+        checkCancellation(activeRun);
       }
 
       nodeState.status = 'running';
@@ -10392,8 +10423,12 @@ async function executeActiveRun(graph, context) {
 
       const progressReporter = createProgressReporter(activeRun, node.id);
       await orchestrator.ensureToolForNode(node, progressReporter);
+      checkCancellation(activeRun);
       const result = await executeNode(node, graph, activeRun, context, progressReporter);
+      checkCancellation(activeRun);
       await orchestrator.releaseToolForNode(node, nextNode, progressReporter);
+      checkCancellation(activeRun);
+      ownership.finish(activeRun);
 
       activeRun.resultsByNodeId[nodeId] = {
         outputs: Object.fromEntries(
@@ -10446,12 +10481,13 @@ async function executeActiveRun(graph, context) {
     }
 
     const cleanupError = await disposeOrchestrator('', 'this finished pipeline run');
+    checkCancellation(activeRun);
     if (cleanupError) {
       throw cleanupError;
     }
 
     activeRun.status = 'completed';
-    activeRun.message = `${activeRun.pipelineName} finished successfully.`;
+    activeRun.message = [activeRun.pipelineName + ' finished successfully.', ...(activeRun.warnings || [])].join(' ');
     activeRun.finishedAt = new Date().toISOString();
     activeRunAbortController = null;
     emitPipelineEvent();
@@ -10464,6 +10500,7 @@ async function executeActiveRun(graph, context) {
       activeRun.currentNodeId || '',
       activeRun.cancelRequested ? 'this cancelled pipeline run' : 'this pipeline run',
     );
+    const retained = await retainInterruptedOutput(activeRun).then(() => true, () => false);
     const finalError = cleanupError && !error ? cleanupError : error;
     const isCancelled = finalError instanceof PipelineCancelledError || activeRun.cancelRequested;
     const failedNodeId = activeRun.currentNodeId;
@@ -10480,6 +10517,7 @@ async function executeActiveRun(graph, context) {
     markRemainingNodes(activeRun, graph, isCancelled ? 'cancelled' : 'skipped', isCancelled ? 'Cancelled before this step started.' : 'Skipped because an earlier step failed.');
     activeRun.status = isCancelled ? 'cancelled' : 'failed';
     activeRun.message = isCancelled ? 'Pipeline run cancelled.' : finalError.message || 'Pipeline run failed.';
+    if (!retained) activeRun.message += ' An unfinished output may still be in the output folder.';
     activeRun.finishedAt = new Date().toISOString();
     activeRun.currentNodeId = null;
     activeRunAbortController = null;
@@ -10622,3 +10660,6 @@ module.exports = {
   stopPipelineRecordInput,
 };
 
+const storageOperations = require('./storageOperations');
+storageOperations.watch(() => pipelineStartPending || ['running', 'paused'].includes(activeRun?.status));
+storageOperations.protect(module.exports, ['runPipeline', 'withIdlePipelineForToolAction']);

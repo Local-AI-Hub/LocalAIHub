@@ -52,6 +52,7 @@ function create({paths,worker,ffmpeg}){
     return true;
   }
   function start(app,request){
+    require('./storageOperations').assertWritable();
     if(active||require('./studioDynamics').busy()||require('./studioGeneration').busy())throw Error('Finish or cancel the current Blender job first.');
     const studio=request.studio;
     const inspect=!!request.source;

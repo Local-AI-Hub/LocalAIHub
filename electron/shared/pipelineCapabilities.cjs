@@ -1,3 +1,34 @@
+const legacySpeechModel = /^(gpt-4o-mini-tts(?:-\d{4}-\d{2}-\d{2})?|tts-1(?:-hd)?(?:-\d{4})?)$/i;
+function openAiSpeechRetired() { return Date.now() >= Date.UTC(2027, 0, 6); }
+const realtimeSpeechModel = 'gpt-realtime-2.1-mini';
+const realtimeVoices = Object.freeze(['alloy','ash','ballad','coral','echo','sage','shimmer','verse','marin','cedar']);
+const realtimeNotice = realtimeSpeechModel + ' uses paid Realtime audio with different pricing and may not read input verbatim. Review the recording.';
+function openAiSpeechOptions() {
+  return {
+    models: [realtimeSpeechModel, ...(openAiSpeechRetired() ? [] : ['gpt-4o-mini-tts','tts-1','tts-1-hd'])],
+    realtime: {
+      model: realtimeSpeechModel, audioVoice: [...realtimeVoices], defaultVoice: 'alloy',
+      controls: ['audioVoice', 'instruction'], output: 'WAV PCM16 mono 24000 Hz', verbatimGuaranteed: false,
+      notice: realtimeNotice,
+    },
+  };
+}
+function openAiSpeechControls(model, voice, inference) {
+  const selected = String(voice || '').trim() || 'alloy';
+  const voices = model === realtimeSpeechModel ? realtimeVoices :
+    /^tts-1/i.test(model) ? ['alloy','ash','coral','echo','fable','onyx','nova','sage','shimmer'] :
+      [...realtimeVoices,'fable','nova','onyx'];
+  if (!voices.includes(selected)) return 'Choose a supported speech voice for this model. Options include ' + voices.join(', ') + '. Blank uses alloy.';
+  if (model === realtimeSpeechModel && Object.keys(inference || {}).length)
+    return 'Clear cloud inference settings for Realtime speech. Only voice and delivery instructions are supported.';
+  return '';
+}
+function openAiSpeechNotice() {
+  return 'OpenAI legacy speech (gpt-4o-mini-tts, tts-1 and tts-1-hd) is deprecated. ' +
+    (openAiSpeechRetired() ? 'Disabled since January 6, 2027.' : 'Hub will disable it on January 6, 2027 (UTC).') +
+    ' Saved settings are retained. Select a replacement explicitly. ' + realtimeNotice;
+}
+
 const MODALITY_TEXT = 'text';
 const MODALITY_IMAGE = 'image';
 const MODALITY_AUDIO = 'audio';
@@ -296,7 +327,7 @@ const PROVIDER_PIPELINE_CAPABILITIES = Object.freeze({
       }),
       [PIPELINE_OPERATION_IDS.AUDIO_GENERATE]: Object.freeze({
         inputKinds: Object.freeze([MODALITY_TEXT]),
-        notes: 'Speech generation uses a dedicated OpenAI text-to-speech model such as gpt-4o-mini-tts, tts-1, or tts-1-hd.',
+        notes: openAiSpeechNotice(),
         outputKinds: Object.freeze([MODALITY_AUDIO]),
       }),
     }),
@@ -450,17 +481,29 @@ const PROVIDER_PIPELINE_CAPABILITIES = Object.freeze({
 const PROVIDER_MODEL_CAPABILITY_RULES = Object.freeze({
   openai: Object.freeze([
     Object.freeze({
-      capabilityLabels: Object.freeze(['Speech generation']),
+      pattern: /^gpt-realtime-2\.1-mini$/,
+      exclusive: true,
+      capabilitySource: 'explicit',
+      capabilityLabels: Object.freeze(['Realtime speech (24 kHz WAV)']),
+      operations: Object.freeze({
+        [PIPELINE_OPERATION_IDS.AUDIO_GENERATE]: Object.freeze({
+          inputKinds: Object.freeze([MODALITY_TEXT]), outputKinds: Object.freeze([MODALITY_AUDIO]),
+          notes: realtimeNotice,
+        }),
+      }),
+    }),
+    Object.freeze({
+      capabilityLabels: Object.freeze(['Legacy speech (retires January 6, 2027)']),
       capabilitySource: 'explicit',
       exclusive: true,
       operations: Object.freeze({
         [PIPELINE_OPERATION_IDS.AUDIO_GENERATE]: Object.freeze({
           inputKinds: Object.freeze([MODALITY_TEXT]),
-          notes: 'Creates speech audio from text through the OpenAI speech endpoint.',
+          notes: openAiSpeechNotice(),
           outputKinds: Object.freeze([MODALITY_AUDIO]),
         }),
       }),
-      pattern: /^(gpt-4o-mini-tts|tts-1(?:-hd)?)$/i,
+      pattern: legacySpeechModel,
     }),
     Object.freeze({
       capabilityLabels: Object.freeze(['Image generation', 'Image editing']),
@@ -624,7 +667,9 @@ function getToolPipelineCapabilities(toolId) {
 }
 
 function getProviderPipelineCapabilities(providerId) {
-  return cloneCapabilityRecord(PROVIDER_PIPELINE_CAPABILITIES[normalizeId(providerId)] || null);
+  const id = normalizeId(providerId);
+  const record = cloneCapabilityRecord(PROVIDER_PIPELINE_CAPABILITIES[id] || null);
+  return record;
 }
 
 function getToolPipelineStrategy(toolId) {
@@ -662,6 +707,9 @@ function getProviderModelCapabilities(providerId, modelId) {
   const normalizedProviderId = normalizeId(providerId);
   const providerRecord = PROVIDER_PIPELINE_CAPABILITIES[normalizedProviderId] || null;
   const rule = getMatchingProviderModelRule(providerId, modelId);
+  if (normalizedProviderId === 'openai' && openAiSpeechRetired() && legacySpeechModel.test(String(modelId || '').trim())) {
+    return cloneCapabilityRecord({operations:{},capabilityLabels:[openAiSpeechNotice()],capabilitySource:'explicit'});
+  }
   const fallbackOperations = getProviderModelFallbackOperations(normalizedProviderId);
   if (!rule) {
     return cloneCapabilityRecord(
@@ -719,7 +767,7 @@ function getToolIdsForPipelineOperation(operationId) {
 
 function getProviderIdsForPipelineOperation(operationId) {
   return Object.entries(PROVIDER_PIPELINE_CAPABILITIES)
-    .filter(([, record]) => Boolean(record?.operations?.[operationId]))
+    .filter(([providerId]) => Boolean(getProviderPipelineOperation(providerId, operationId)))
     .map(([providerId]) => providerId);
 }
 
@@ -779,6 +827,7 @@ function studioReadiness(node,state){
   return missing.length?'Before running, '+missing.join(', ')+'.':'Local requirements found.';
 }
 module.exports = {
+  openAiSpeechOptions, realtimeSpeechModel, realtimeVoices, realtimeNotice, openAiSpeechControls, legacySpeechModel, openAiSpeechNotice, openAiSpeechRetired,
   studioReadiness,
   MODALITY_AUDIO,
   MODALITY_FILE,

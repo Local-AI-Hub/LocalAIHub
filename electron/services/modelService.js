@@ -5575,7 +5575,7 @@ async function streamDownloadToFile(downloadUrl, destinationPath, options = {}) 
   await fs.ensureDir(path.dirname(destinationPath));
   const safeRoot = options.safeRoot ? path.resolve(options.safeRoot) : path.dirname(destinationPath);
   await assertSafeModelOperationPath(safeRoot, destinationPath, 'Local AI Hub refused to save a model through a symlink, junction, or path outside the approved model folder.');
-  const tempPath = `${destinationPath}.download`;
+  const tempPath = destinationPath + (options.exclusive ? '.' + crypto.randomUUID() : '') + '.download';
   if (options.safeRoot) {
     await removeSafeModelPath(safeRoot, tempPath, 'Local AI Hub refused to clean up a model download through a symlink or junction.').catch(() => null);
   } else {
@@ -5627,7 +5627,10 @@ async function streamDownloadToFile(downloadUrl, destinationPath, options = {}) 
     throwIfModelDownloadCancelled(options.cancelSignal);
     await assertSafeModelOperationPath(safeRoot, destinationPath, 'Local AI Hub refused to finalize a model download through a symlink, junction, or path outside the approved model folder.');
     throwIfModelDownloadCancelled(options.cancelSignal);
-    await fs.move(tempPath, destinationPath, { overwrite: true });
+    if (options.exclusive) {
+      await fs.copyFile(tempPath, destinationPath, fs.constants.COPYFILE_EXCL);
+      await fs.unlink(tempPath);
+    } else await fs.move(tempPath, destinationPath, { overwrite: true });
     moved = true;
     return {
       downloadedBytes,
@@ -5862,6 +5865,8 @@ function buildOptionalCompanionPayload(tool, payload = {}, companion = {}, desti
   const sourceArtifactPath = String(companion.path || companion.sourceArtifactPath || companion.fileName || '').trim();
   return {
     ...payload,
+    packageIdentity: null,
+    sha256: companion.sha256 || null,
     artifactKind: companion.artifactKind || 'rvc-index',
     artifactLabel: companion.artifactLabel || 'RVC index',
     downloadPlan: null,
@@ -5875,6 +5880,7 @@ function buildOptionalCompanionPayload(tool, payload = {}, companion = {}, desti
     toolId: tool?.id || payload.toolId,
   };
 }
+const companionWrites = new Map();
 async function downloadOptionalCompanionFiles(tool, payload, headers, logger, options = {}) {
   const companions = (payload?.downloadPlan?.optionalArtifacts || []).filter((companion) => isRvcIndexCompanion(tool, companion));
   const installed = [];
@@ -5888,11 +5894,27 @@ async function downloadOptionalCompanionFiles(tool, payload, headers, logger, op
       failed.push(companion.fileName || companion.path || 'RVC index');
       continue;
     }
+    const key = destination.destinationPath.toLowerCase();
+    const previous = companionWrites.get(key);
+    let release;
+    const done = new Promise(resolve => { release = resolve; });
+    companionWrites.set(key,done);
     try {
+      await previous;
+      throwIfModelDownloadCancelled(options.cancelSignal);
+      const appRoot = path.resolve(tool.appDir || tool.installDir);
+      await assertSafeModelOperationPath(appRoot, destination.destinationPath, 'Check the RVC index folder for symbolic links.');
       if (await fs.pathExists(destination.destinationPath)) {
+        const stat = await fs.stat(destination.destinationPath);
+        if (!stat.isFile() || !stat.size || (companionPayload.sizeBytes && stat.size !== companionPayload.sizeBytes))
+          throw Error('The existing RVC index cannot be verified.');
         const existingMetadata = await readModelMetadata(destination.destinationPath);
-        if (!existingMetadata?.downloadIdentity) {
-          await writeModelMetadata(destination.destinationPath, buildDownloadMetadata(tool, companionPayload, destination)).catch(() => null);
+        const expected = buildDownloadMetadata(tool, companionPayload, destination);
+        if (!expected.downloadIdentity || existingMetadata?.downloadIdentity !== expected.downloadIdentity ||
+            existingMetadata.catalogRepositoryId !== expected.catalogRepositoryId ||
+            existingMetadata.sourceArtifactPath !== expected.sourceArtifactPath ||
+            existingMetadata.catalogVersionId !== expected.catalogVersionId) {
+          throw Error('A different or unverified RVC index already occupies this path. Match the correct index manually.');
         }
         installed.push(destination.fileName);
         continue;
@@ -5903,6 +5925,7 @@ async function downloadOptionalCompanionFiles(tool, payload, headers, logger, op
         sourceArtifactPath: companionPayload.sourceArtifactPath,
       });
       await streamDownloadToFile(companionUrl, destination.destinationPath, {
+        exclusive: true,
         safeRoot: path.resolve(String(tool?.appDir || tool?.installDir || '')),
         downloadId: payload.id,
         displayName: companionPayload.fileName,
@@ -5914,7 +5937,7 @@ async function downloadOptionalCompanionFiles(tool, payload, headers, logger, op
         onProgress: options.onProgress,
         progressMessage: 'Downloading optional RVC index companion.',
       });
-      await writeModelMetadata(destination.destinationPath, buildDownloadMetadata(tool, companionPayload, destination)).catch(() => null);
+      await writeModelMetadata(destination.destinationPath, buildDownloadMetadata(tool, companionPayload, destination));
       installed.push(destination.fileName);
     } catch (error) {
       if (isModelDownloadCancellationError(error) || options.cancelSignal?.aborted) {
@@ -5924,9 +5947,10 @@ async function downloadOptionalCompanionFiles(tool, payload, headers, logger, op
         error,
         sourceArtifactPath: companion.path,
       });
-      await removeSafeModelPath(path.resolve(String(tool?.appDir || tool?.installDir || '')), destination.destinationPath, 'Local AI Hub refused to clean up an RVC companion through a symlink or junction.').catch(() => null);
-      await removeSafeModelPath(path.resolve(String(tool?.appDir || tool?.installDir || '')), destination.destinationPath + '.download', 'Local AI Hub refused to clean up an RVC companion download through a symlink or junction.').catch(() => null);
       failed.push(companion.fileName || companion.path || 'RVC index');
+    } finally {
+      release();
+      if (companionWrites.get(key) === done) companionWrites.delete(key);
     }
   }
   return { failed, installed };
@@ -6314,6 +6338,11 @@ async function installRvcZip(tool, payload, options, destination, headers) {
     await removeSafeModelPath(targetDirectory, stage);
   }
 }
+function companionMessage(companions) {
+  return (companions.installed.length ? ' Optional companion installed: ' + companions.installed.join(', ') + '.' : '') +
+    (companions.failed.length ? ' Could not install or verify the optional index: ' + companions.failed.join(', ') +
+          '. Existing indexes were preserved. Match the correct index manually.' : '');
+}
 async function downloadRemoteModel(tool, payload, options = {}) {
   if (isPackageDownloadPayload(payload)) {
     return downloadPackageModel(tool, payload, options);
@@ -6334,11 +6363,12 @@ async function downloadRemoteModel(tool, payload, options = {}) {
     await assertSafeModelOperationPath(targetDirectory, destinationPath, 'Local AI Hub refused to read an existing model through a symlink, junction, or path outside the approved model folder.');
     const existingMetadata = await readModelMetadata(destinationPath);
     assertExistingModelFileMatchesRequest(tool, payload, { destinationPath, fileName, installRelativePath, targetDirectory }, existingMetadata);
+    const companions = await downloadOptionalCompanionFiles(tool, payload, headers, logger, options);
     return {
       destinationPath,
       fileName,
       alreadyPresent: true,
-      message: `${fileName} is already in ${tool.name}.`,
+      message: `${fileName} is already in ${tool.name}.` + companionMessage(companions),
     };
   }
   await ensureDiskHasCapacity(tool, payload);
@@ -6385,16 +6415,11 @@ async function downloadRemoteModel(tool, payload, options = {}) {
       throwIfModelDownloadCancelled(options.cancelSignal);
       await writeModelMetadata(destinationPath, buildDownloadMetadata(tool, payload, { destinationPath, fileName, installRelativePath, targetDirectory })).catch(() => null);
       const companions = await downloadOptionalCompanionFiles(tool, payload, headers, logger, options);
-      const companionMessage = companions.installed.length
-        ? ' Optional companion installed: ' + companions.installed.join(', ') + '.'
-        : companions.failed.length
-          ? ' The voice weight was installed, but its optional index companion could not be downloaded. Add it manually if you need retrieval-index quality.'
-          : '';
       return {
         destinationPath,
         fileName,
         alreadyPresent: false,
-        message: `${payload.name} was added to ${tool.name}.` + companionMessage,
+        message: `${payload.name} was added to ${tool.name}.` + companionMessage(companions),
       };
     } catch (error) {
       if (isModelDownloadCancellationError(error) || options.cancelSignal?.aborted || error?.name === 'AbortError') {
@@ -6981,3 +7006,6 @@ module.exports = {
     writeModelMetadata,
   }
 };
+
+const storageOperations = require('./storageOperations');
+storageOperations.protect(module.exports, ['downloadModel', 'deleteModel']);

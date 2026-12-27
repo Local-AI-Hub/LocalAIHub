@@ -212,7 +212,8 @@ async function verifyPathSafetyAndManifestRecovery() {
   const manifest = readJson(manifestPath);
   manifest.items = [{ id: 'unsafe-item', displayName: 'Unsafe', managedFilename: '..\\..\\outside-keep.txt', managedPath: '..\\..\\outside-keep.txt', extension: '.wav' }];
   writeJson(manifestPath, manifest);
-  await removeAssetLibraryItem('soundEffects', soundLibrary.library.id, 'unsafe-item');
+  await assertRejectsPlainly(() => removeAssetLibraryItem('soundEffects', soundLibrary.library.id, 'unsafe-item'), /manifest is corrupt/i, 'Unsafe removal');
+  assert.deepStrictEqual(readJson(manifestPath),manifest);
   assert(fs.existsSync(outsideFile), 'Item removal traversal attempt should not remove outside files.');
 
   const fontLibrary = await createAssetLibrary('fonts', 'Runtime Safety');
@@ -223,7 +224,7 @@ async function verifyPathSafetyAndManifestRecovery() {
   writeJson(fontManifestPath, fontManifest);
   await assertRejectsPlainly(
     () => resolveAssetLibraryFontForUse(fontLibrary.library.id, 'unsafe-font'),
-    /outside the managed asset library folder|could not find/i,
+    /manifest is corrupt/i,
     'Runtime font traversal resolve',
   );
   assert(fs.existsSync(outsideFile), 'Runtime font traversal attempt should not touch outside files.');

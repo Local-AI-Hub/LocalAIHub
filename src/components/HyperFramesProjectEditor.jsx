@@ -81,6 +81,10 @@ export default function HyperFramesProjectEditor({ project, onClose, onProjectsC
   const scaffoldFiles = useMemo(() => (Array.isArray(state?.authoringScaffold?.files) ? state.authoringScaffold.files : []), [state]);
   const scaffoldFile = useMemo(() => scaffoldFiles.find((file) => file.relativePath === scaffoldPath) || scaffoldFiles[0] || null, [scaffoldFiles, scaffoldPath]);
   const scaffoldGuidance = Array.isArray(state?.authoringScaffold?.guidance) ? state.authoringScaffold.guidance : [];
+  const prompt = state?.authoringScaffold?.externalAiPrompt;
+  const externalAiPrompt = typeof prompt === 'string' && prompt.trim() ? prompt : '';
+  const authoringRuntime = typeof state?.authoringRuntime?.relativePath === 'string' &&
+    state.authoringRuntime.relativePath.trim() ? state.authoringRuntime : null;
   const dirty = content !== savedContent;
 
   useEffect(() => {
@@ -275,7 +279,7 @@ export default function HyperFramesProjectEditor({ project, onClose, onProjectsC
     }
     const reference = result.data?.reference || asset.reference || asset.relativePath;
     try {
-      await navigator.clipboard?.writeText(reference);
+      await navigator.clipboard.writeText(reference);
       setStatus(`Copied ${reference}`);
       onToast?.('Asset reference copied.', 'success');
     } catch {
@@ -485,8 +489,8 @@ export default function HyperFramesProjectEditor({ project, onClose, onProjectsC
                 <button className="ghost-button px-3 py-1.5 text-xs" disabled={!externalAiPrompt} onClick={copyExternalAiPrompt} type="button">Copy External-AI Prompt</button>
                 <button className="ghost-button px-3 py-1.5 text-xs" disabled={!scaffoldFiles.length} onClick={copyVerifiedScaffold} type="button">Copy Verified Scaffold</button>
                 <button className="ghost-button px-3 py-1.5 text-xs" disabled={!scaffoldFile} onClick={() => copyScaffoldFile()} type="button">Copy File</button>
-                <button className="ghost-button px-3 py-1.5 text-xs" disabled={!authoringRuntime || busy === 'authoring-runtime'} onClick={() => ensureAuthoringRuntime()} type="button">Add Local Runtime</button>
-                <button className="primary-button px-3 py-1.5 text-xs" disabled={!scaffoldFiles.length || Boolean(busy)} onClick={insertVerifiedScaffoldProject} type="button">Insert Verified Scaffold</button>
+                <button className="ghost-button px-3 py-1.5 text-xs" disabled={!authoringRuntime || Boolean(busy)} onClick={() => ensureAuthoringRuntime()} type="button">Add Local Runtime</button>
+                <button className="primary-button px-3 py-1.5 text-xs" disabled={!authoringRuntime || !scaffoldFiles.length || Boolean(busy)} onClick={insertVerifiedScaffoldProject} type="button">Insert Verified Scaffold</button>
                 <button className="ghost-button px-3 py-1.5 text-xs" disabled={!scaffoldFile || selectedFile !== scaffoldFile.relativePath} onClick={insertScaffoldIntoEditor} type="button">Insert Into Editor</button>
               </div>
             </div>

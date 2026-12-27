@@ -254,23 +254,25 @@ function assertPlanBlocked(plan, pattern, label) {
 
 function verifyPytorchClassification() {
   const forge = { id: 'forge', name: 'Forge' };
-  let plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'arbitrary_weights.pt', sizeBytes: 1000 }] });
+  const tiny = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'RealESRGAN_x4plus.pth', sizeBytes: 1000 }] });
+  assert.strictEqual(tiny.runnable, false, 'Tiny files cannot be used as upscalers.');
+  let plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'arbitrary_weights.pt', sizeBytes: 1000000 }] });
   assertPlanBlocked(plan, /not clearly labeled.*arbitrary PyTorch weight files as upscalers/i, 'Ambiguous .pt');
 
-  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'arbitrary_weights.pth', sizeBytes: 1000 }] });
+  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'arbitrary_weights.pth', sizeBytes: 1000000 }] });
   assertPlanBlocked(plan, /not clearly labeled.*arbitrary PyTorch weight files as upscalers/i, 'Ambiguous .pth');
 
-  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'arbitrary_weights.pt', sizeBytes: 1000, modelType: 'Upscaler' }] });
+  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'arbitrary_weights.pt', sizeBytes: 1000000, modelType: 'Upscaler' }] });
   assert.strictEqual(plan.runnable, true, 'Explicit upscaler .pt should remain supported.');
   assert.strictEqual(plan.modelType, 'Upscaler');
 
-  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'RealESRGAN_x4plus.pth', sizeBytes: 1000 }] });
+  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'upscaler', artifacts: [{ rfilename: 'RealESRGAN_x4plus.pth', sizeBytes: 1000000 }] });
   assert.strictEqual(plan.runnable, true, 'Strong filename/context upscaler .pth should remain supported.');
   assert.strictEqual(plan.modelType, 'Upscaler');
 
-  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'checkpoint', artifacts: [{ rfilename: 'model.safetensors', sizeBytes: 1000 }] });
+  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'checkpoint', artifacts: [{ rfilename: 'model.safetensors', sizeBytes: 2100000000 }] });
   assert.strictEqual(plan.runnable, true, 'Supported safetensors checkpoint should remain green.');
-  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'lora', artifacts: [{ rfilename: 'loras/detail-lora.safetensors', sizeBytes: 1000 }] });
+  plan = createModelDownloadPlan({ tool: forge, source: 'huggingface', selectedType: 'lora', artifacts: [{ rfilename: 'loras/detail-lora.safetensors', sizeBytes: 20000000 }] });
   assert.strictEqual(plan.runnable, true, 'Supported LoRA safetensors should remain green.');
 }
 

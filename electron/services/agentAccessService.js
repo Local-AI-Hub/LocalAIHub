@@ -50,7 +50,7 @@ function getOperations() {
     inspectMedia,
     deliverMedia,
     toolCapabilities: id => require('../shared/pipelineCapabilities.cjs').getToolPipelineCapabilities(id),
-    discover: section => require('./agentCapabilityService').discover(section),
+    discover: (section,args) => require('./agentCapabilityService').discover(section,args),
     diagnostics: (...args) => require('./agentCapabilityService').diagnostics(...args),
     async catalog() {
       const registry = require('./toolRegistry');
@@ -71,7 +71,7 @@ function getOperations() {
     createOutputFolder: name => require('./pipelineOutputFolders').createOutputFolder(name),
     moveOutput: (file, folder) => require('./pipelineExecutionService').withIdlePipelineForToolAction(() =>
       require('./pipelineOutputStoreService').moveOutputToFolder(file, folder)),
-    listOutputs: () => require('./pipelineOutputStoreService').listPipelineOutputs(),
+    listOutputs: (runId,outputId) => require('./pipelineOutputStoreService').listPipelineOutputs({runId,outputId}),
     runsRoot: () => path.join(config.getAppPaths().runtimesRoot, 'pipeline-runs'),
   });
   return operations;

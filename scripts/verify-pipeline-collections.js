@@ -3,7 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const Module = require('module');
 
-const TEST_STORAGE_ROOT = path.join(process.cwd(), 'temp', 'verify-pipeline-collections');
+const TEST_STORAGE_ROOT = fs.mkdtempSync(path.join(require('os').tmpdir(), 'hub-collections-'));
+process.env.APPDATA = path.join(TEST_STORAGE_ROOT, 'roaming');
+process.env.LOCALAPPDATA = path.join(TEST_STORAGE_ROOT, 'local');
+process.on('exit', () => fs.rmSync(TEST_STORAGE_ROOT, { recursive: true, force: true }));
 const providerCalls = [];
 
 function flattenProviderText(value) {
