@@ -1,5 +1,7 @@
 # Reconstruction and skeletons
 
+For a fitted human with a body rig, facial controls and a portable package, see [Human reconstruction](human-reconstruction.md).
+
 Open **Characters, image to 3D and mesh cleanup** and check local setup. Through MCP, call `hub_studio_generation` with `action` set to `discover`. Select a compatible environment. All image methods use the local Python environment and Blender. Only TripoSR requires its reconstruction checkpoint. Mesh cleanup and skeleton binding only need Blender.
 
 ## Capture and reconstruction

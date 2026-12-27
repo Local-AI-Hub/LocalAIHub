@@ -6,13 +6,14 @@ const {plan}=require('./studioStage');
 const {validate}=require('../shared/studio.cjs');
 const delay=()=>new Promise(r=>setTimeout(r,500));
 function quality(q={}){
- fields(q,['device','engine','threads','denoise','noise','blur','transparent','textureLimit','lod','passes','qc','correct','bounces']);
+ fields(q,['device','engine','threads','denoise','noise','blur','transparent','textureLimit','lod','passes','qc','correct','bounces','subject']);
  check(['cpu','auto','cuda','optix','hip','oneapi','metal'].includes(q.device??'cpu'),'Choose a supported Cycles device.');
  check(['cycles','eevee'].includes(q.engine??'cycles'),'Choose Cycles or Eevee.');
  for(const k of ['denoise','blur','transparent','passes','qc','correct'])check(q[k]===undefined||typeof q[k]==='boolean');
  number(q.threads??4,1,64,true);number(q.bounces??6,0,32,true);number(q.noise??.04,.001,1);
  number(q.lod??1,.01,1);number(q.textureLimit??2048,64,8192,true);
- return {...q,qc:q.qc||q.correct||false};
+ check(q.subject===undefined||typeof q.subject==='string'&&q.subject.length<=128,'Choose a subject for framing review.');
+ return {...q,qc:q.qc||q.correct||!!q.subject};
 }
 let working=false,active;
 const pending=[];
@@ -140,7 +141,7 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
   for(const o of scene.objects)if(!row.snapshot.objects.some(x=>x.id===o.id))changes.push({id:o.id,name:o.name,keys:['added']});
   return {changes,sceneChanges:['stage','camera','background','light','fps','reference'].filter(k=>JSON.stringify(scene[k])!==JSON.stringify(row.snapshot[k]))};
  }
- if(!['save','queue','resume','rerender'].includes(task)){
+ if(!['save','queue','resume','rerender','repairFrames'].includes(task)){
   const operations=plan(scene,p);
   const next=await studio({action:'update',projectId:scene.id,revision:scene.revision,operations});
   return {revision:next.revision,added:operations.filter(o=>o.op==='add').map(o=>o.id)};
@@ -149,13 +150,37 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
  let row={key:randomUUID(),name:String(p.name||scene.name).slice(0,120),snapshot,projectId:id,revision,created:Date.now()};
  if(task==='save'){row.status='saved';await write(row);return summary(row);}
  let redo;
- if(task==='resume'||task==='rerender'){
+ if(task==='resume'||task==='rerender'||task==='repairFrames'){
   row=await read(p.key,true);
   check(row.options&&active?.key!==row.key&&!pending.some(x=>x.key===row.key),'Choose an inactive render.');
-  if(task==='rerender')redo=[number(p.start,row.options.start,row.options.end,true),number(p.end,p.start,row.options.end,true)];
+  if(task==='repairFrames'){
+   check(row.review&&row.status==='completed'&&row.options.quality?.qc,'Choose a completed render with frame checks.');
+   const reports=[],cache=path.join(root,row.key);
+   for(let i=0;i<=row.options.end-row.options.start;i++){
+    const file=path.join(cache,'review-'+String(i).padStart(6,'0')+'.json');
+    await safe(root,file);
+    check(await fs.pathExists(file),'The review cache is incomplete. Resume the render first.');
+    const entry=await fs.readJson(file);
+    check(entry.frame===row.options.start+i,'Review data does not match this render.');
+    reports.push(entry);
+   }
+   const flagged=require('./studioQuality').detect(reports,row.snapshot.stage?.shots);
+   const frames=flagged.map(x=>x.frame);
+   check(frames.length,'No frames were flagged in this render.');
+   // Only isolated flashes get a luminance target. Never interpolate across a cut.
+   const exposure={};
+   for(const r of flagged)if(r.flags.includes('flash')){
+    const i=r.frame-row.options.start;
+    exposure[r.frame]=(reports[i-1].after.mean+reports[i+1].after.mean)/2;
+   }
+   redo={frames,exposure};
+   row.options.quality.correct=true;
+   row.previousIssues=frames.length;
+  }else if(task==='rerender')redo=[number(p.start,row.options.start,row.options.end,true),number(p.end,p.start,row.options.end,true)];
   else redo=row.redo;
  }else{
   check(!missing.length,'Relink media first.');
+  if(p.quality?.subject)check(scene.objects.some(o=>o.id===p.quality.subject&&!['camera','light'].includes(o.type)),'Choose an existing scene subject.');
   row.options=settings(scene,{...p,mode:p.mode||'sequence'});
  }
  validate(row.snapshot);
@@ -186,7 +211,14 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
   let result;
   do{await delay();result=jobs.status();check(result.id===item.jobId,'Render status changed. Resume the saved frames.');}while(jobs.busy()||['running','canceling','publishing'].includes(result.status));
   Object.assign(row,{status:result.status,message:result.message,filePath:result.filePath,folder:result.folder,review:result.review,device:result.device});
-  if(result.status==='completed')delete row.redo;
+  if(result.status==='completed'){
+   if(redo?.frames&&row.review){
+    row.review.requested=redo.frames.length;
+    row.review.previousIssues=row.previousIssues;
+    row.message='Reviewed '+row.review.checked+' frames after repair. '+row.review.issues+' still flagged.';
+   }
+   delete row.redo;delete row.previousIssues;
+  }
   await write(row);
  }};
  pending.push(item);const result=summary(row);pump();return result;

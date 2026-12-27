@@ -1,4 +1,5 @@
 // Shared by the graph validator, MCP discovery and the inspector.
+const refinement=require('./assetRefinement.cjs');
 const definitions={};
 const kinds=['mesh','character','scene3d','motion','renderset'];
 const port=(id,kind=id,required=true,label=id)=>({
@@ -15,12 +16,17 @@ function define(type,label,description,inputPorts,outputPorts,configDefaults={})
 const reconstruction={engine:'triposr',environment:'triposr',mode:'lowVram',resolution:96,isolation:'auto',threshold:0,depth:.4,single:false,...extras};
 const render={mode:'still',size:720,samples:4,start:0,end:23,engine:'cycles',device:'cpu',textureLimit:1024,lod:1,denoise:true,qc:true,correct:false,passes:false,...extras};
 const target={objectId:'actor',start:0,end:23,...extras};
+define('humanoitCharacter','Humanoit Character','Fit a local Humanoit body from measurements and export a 52-joint Mixamo GLB with optional expressions. Requires completed official setup in Library.',[],[port('character'),report],
+ {heightCm:175,shouldersCm:33.2,muscularity:.2,pose:'a',color:'#929aa8',face:true});
+define('photogrammetry','Photo Reconstruction','Register 8–48 overlapping, matching JPEG or PNG photos of one textured rigid object. Requires linked CPU COLMAP and OpenMVS. Enter a centered pinhole focal length in pixels or 0 to estimate it.',[images],[mesh,report],{focalPx:0});
+define('depthShot','Depth Camera Shot','Animate a photo with optional white-near depth or linked Depth Anything Small. Travel is a percentage, limited to 2%. Flat renders a control. Size is the longest edge.',[port('image'),port('depth','image',false)],[port('video'),port('depthMap','image'),port('blend','file'),report],
+ {travelX:1.5,travelY:0,frames:48,fps:24,size:720,flat:false});
 define('meshInput','Mesh Input','Read a local GLB or glTF and bundle its dependencies.',[],[mesh,report],{filePath:''});
-define('imageTo3D','Image to 3D','Reconstruct one image with local TripoSR, rounded silhouette or brightness relief.',[port('image')],[mesh,port('mask','image'),report],reconstruction);
-define('batchImageTo3D','Batch Image to 3D','Convert an ordered collection independently, one local job at a time.',[images],[port('models','collection:file'),report],reconstruction);
+define('imageTo3D','Image to 3D','Reconstruct one image with local TripoSR, rounded silhouette or brightness relief. Optional 1K TripoSR field bake with vertex fallback.',[port('image')],[mesh,port('mask','image'),report],{...reconstruction,...refinement.defaults,bake:false});
+define('batchImageTo3D','Batch Image to 3D','Convert an ordered collection independently, one local job at a time. Optional 1K TripoSR field bake.',[images],[port('models','collection:file'),report],{...reconstruction,...refinement.defaults,bake:false});
 define('multiView3D','Multi-view Reconstruction','Build one visual hull from two to sixteen ordered photographs. Angles are in degrees.',[images],[mesh,port('mask','image'),report],{...reconstruction,engine:'hull',angles:[]});
 define('turntable3D','Turntable Reconstruction','Extract one full revolution from a video in seconds.',[port('video')],[mesh,port('mask','image'),report],{...reconstruction,engine:'hull',count:8,start:0,duration:2,reverse:false});
-define('meshCleanup','Mesh Cleanup','Weld, simplify, repair holes and unwrap a static model.',[mesh],[mesh,report],{weld:.0001,ratio:1,holes:0,smoothing:0,uv:false,normalize:false,largest:false,...extras});
+define('meshCleanup','Mesh Cleanup','Clean a static mesh or refine it with photo views, triangle target, high-to-low transfer and estimated material maps.',[mesh],[mesh,report],{weld:.0001,ratio:1,holes:0,smoothing:0,uv:false,normalize:false,largest:false,...refinement.defaults,...extras});
 define('meshOutput','Mesh Output','Save a self-contained model in Outputs.',[model],[],{title:'Model'});
 define('studioFile','3D Artifact to File','Expose a model, scene reference, motion or render manifest as a general file.',[port('asset',kinds)],[port('file')]);
 define('characterPreparation','Character Preparation','Fit a biped, build a skeleton or package a skinned model. Review deformation warnings per model.',[model],[port('character'),report],{method:'packageCharacter',pose:'auto',skeleton:'chain',rigid:false,...extras});
@@ -67,11 +73,15 @@ const renderRules={
  options:{properties:{threads:integer(1,64),noise:range(.001,1),bounces:integer(0,32),
   transparent:{type:'boolean'},blur:{type:'boolean'}}}
 };
+const surface={frameSpan:range(.5,10),target:integer(0,200000),views:{maxItems:6,items:{type:'object'}},preset:choice(...refinement.presets),delight:range(0,1)};
 const rules={
- imageTo3D:reconstructionRules,batchImageTo3D:reconstructionRules,
+ photogrammetry:{focalPx:range(0,100000)},
+ depthShot:{travelX:range(-100,100),travelY:range(-100,100),frames:integer(2,240),fps:integer(1,60),size:integer(256,1280)},
+ humanoitCharacter:{heightCm:range(135,220),shouldersCm:range(22,54),muscularity:range(0,1),pose:choice('a','relaxed')},
+ imageTo3D:{...reconstructionRules,...surface},batchImageTo3D:{...reconstructionRules,...surface},
  multiView3D:{...hull,angles:{maxItems:16,items:range(-3600,3600)}},
  turntable3D:{...hull,count:integer(3,16),start:{minimum:0},duration:{exclusiveMinimum:0,maximum:600}},
- meshCleanup:{holes:integer(0,100),smoothing:integer(0,10),...meshLimits,
+ meshCleanup:{...surface,holes:integer(0,100),smoothing:integer(0,10),...meshLimits,
   options:{properties:{...materialOptions,smooth:{type:'boolean'}}}},
  characterPreparation:{options:{properties:{segments:integer(2,32)}},method:choice('packageCharacter','fit','skeleton'),pose:choice('auto','A','T'),
   skeleton:choice('chain','quadruped','creature','mechanical','custom')},
@@ -121,6 +131,16 @@ function validate(node){
    if(error)return error;
   }
  }
+ if(node.type==='humanoitCharacter'&&!/^#[a-f0-9]{6}$/i.test(c.color))return 'Use a six-digit hex material color such as #929aa8.';
+ if('project' in defaults){
+  const o=Object.fromEntries(Object.keys(refinement.defaults).map(k=>[k,c[k]]));
+  const error=refinement.validate(o,node.type!=='meshCleanup');
+  if(error)return error;
+  if(node.type==='batchImageTo3D'&&o.views.length)return 'Project each batch input separately. Leave the additional views empty.';
+  if(refinement.enabled(o)&&(c.ratio??c.options?.ratio??1)!==1)return 'Use the triangle target with a cleanup ratio of 1.';
+  if(c.engine&&c.engine!=='triposr'&&(o.project||o.views.length||o.preset!=='none'&&!o.transfer))return 'Choose TripoSR for automatic UV texture baking.';
+ }
+ if(c.bake&&(c.engine!=='triposr'||(c.options?.material||'vertex')!=='vertex'))return 'Baking requires TripoSR with vertex colors as fallback.';
  const length=c.end-c.start+1;
  if(node.type==='studioPhysics'){
   const max={rigid:600,cloth:120,collisions:300}[c.task];

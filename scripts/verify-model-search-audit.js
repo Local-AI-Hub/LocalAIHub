@@ -62,15 +62,24 @@ async function verifyFollowupFixes() {
  const hardware={vramMb:6144,systemRamMb:16312};
  const fit=item=>t.buildHardwareFit(item,tool,hardware);
  for(const name of ['realisticVisionV51_v51VAE.safetensors','Realistic_Vision_V5.1_noVAE.safetensors']) {
-  assert.match(fit({fileName:name,modelType:'Checkpoint',sizeBytes:4e9}).message,/SD 1.5/);
+  assert.equal(fit({fileName:name,modelType:'Checkpoint',sizeBytes:4e9}).label,'Unknown');
+  assert.match(fit({fileName:name,baseModel:'SD 1.5',modelType:'Checkpoint',sizeBytes:4e9}).message,/SD 1.5/);
  }
  assert.match(fit({fileName:'model.safetensors',modelType:'Inpainting',baseModel:'SD 1.5',description:'Try my SDXL and Flux models too',sizeBytes:2e9}).message,/SD 1.5/);
  assert.match(fit({fileName:'SDXL_vae.safetensors',modelType:'VAE',sizeBytes:3e8}).message,/support model/);
  assert.match(fit({fileName:'model.safetensors',modelType:'Checkpoint',baseModel:'SDXL 1.0',sizeBytes:2e9}).message,/SDXL/);
+ assert.equal(fit({fileName:'Qwen-Image.safetensors',modelType:'Checkpoint',sizeBytes:8e9}).label,'Unknown');
+ assert.equal(classify('anything-v4.5-vae-swapped.safetensors',4e9,'VAE').modelType,'Checkpoint');
+ assert.equal(classify('vae/standalone.safetensors',3e8,'VAE').modelType,'VAE');
+ assert.equal(classify('vae/diffusion_pytorch_model.safetensors',3e8,'VAE').runnable,false);
+ assert.equal(classify('split_files/diffusion_models/qwen.safetensors',9e9).runnable,false);
  const entry=(id,baseModel)=>({version:{id,name:'version',baseModel},file:{id,name:'model'+id+'.safetensors',normalizedType:'Checkpoint',modelType:'Checkpoint',sizeBytes:2e9}});
  const card=t.buildCivitaiModelResult({id:42,name:'Mixed family',description:'SDXL and Flux links'},entry(1,'SD 1.5'),tool,new Set(),{hardware,disks:[]},null,[entry(1,'SD 1.5'),entry(2,'SDXL 1.0')]);
  assert.match(card.hardwareFit.message,/SD 1.5/);
  assert.match(card.artifactChoices[1].payload.hardwareFit.message,/SDXL/);
+ const variant=require('../electron/shared/modelArtifactSelection.cjs').buildSelectedCatalogItem(card,card.artifactChoices[1].id);
+ assert.match(variant.catalogContext,/model2\.safetensors/);
+ assert.equal(variant.versionId,'2');
  const originalFetch=global.fetch;
  let followedBroad=0;
  try {

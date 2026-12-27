@@ -89,7 +89,7 @@ async function prepare(args,ctx){
         return matches[0];
       };
       const saved=rig.map?rig:previous?.rig||{};
-      rig={skin:0,appearance:saved.appearance,map:saved.map&&Object.fromEntries(Object.entries(saved.map).map(([k,i])=>[k,remap(i)])),
+      rig={skin:0,faceCalibration:saved.faceCalibration,appearance:saved.appearance,map:saved.map&&Object.fromEntries(Object.entries(saved.map).map(([k,i])=>[k,remap(i)])),
         lengths:Object.fromEntries(Object.entries(saved.lengths||{}).map(([i,v])=>[remap(+i),v])),faceControls:structuredClone(saved.faceControls||{})};
       for(const target of Object.values(rig.faceControls))for(const d of [target].flat())if(d?.bone!=null)d.bone=remap(d.bone);
       const variants=previous?.variants||[];
@@ -120,11 +120,20 @@ async function prepare(args,ctx){
   }
   const skin=o.skin??rig.skin??saved.skin??0;
   check(Number.isInteger(skin)&&model.skins[skin],'Choose an available skin index.');
-  const solver=require('../shared/character.cjs').create(require('three'),model,skin);
+  let solver=require('../shared/character.cjs').create(require('three'),model,skin);
   const map=o.map??rig.map??saved.map??solver.suggested;
   const controls=o.faceControls??rig.faceControls??saved.faceControls??{};
+  check(o.prepareFace===undefined||typeof o.prepareFace==='boolean','Choose whether to prepare facial expressions.');
+  const prepared=args.action==='packageCharacter'&&o.prepareFace?
+    require('./prepareFace').prepare(model,skin,map.head,face.controls(solver,controls,map)):previous?.prepared;
+  if(prepared?.added?.length&&o.prepareFace)solver=require('../shared/character.cjs').create(require('three'),model,skin);
   const suggestions=face.controls(solver,controls,map).suggestions;
+  let available=160-Object.keys(controls).length;
+  for(const n of Object.keys(suggestions)){
+    if(!Object.hasOwn(controls,n)&&available--<=0)delete suggestions[n];
+  }
   const base={skin,map,faceControls:{...suggestions,...controls},appearance:rig.appearance??saved.appearance??{},lengths:rig.lengths??saved.lengths??{}};
+  if(rig.faceCalibration??saved.faceCalibration)base.faceCalibration=rig.faceCalibration??saved.faceCalibration;
   solver.checkRig(base);
   face.validate(base.faceControls,solver);
   name=args.name??name??previous?.name??'Studio character';
@@ -160,13 +169,19 @@ async function prepare(args,ctx){
   for(const [i,m] of model.meshes.entries()){
     const names=m.extras?.targetNames;
     if(!names?.length)continue;
-    const values=defaults[i]??m.weights??names.map(()=>0);
+    let values=defaults[i]??m.weights??names.map(()=>0);
+    if(o.prepareFace&&prepared?.mesh===i&&values.length+prepared.added.length===names.length)values=values.concat(prepared.added.map(()=>0));
     check(Array.isArray(values)&&values.length===names.length&&values.every(Number.isFinite),'Check the base morph weights.');
     originalWeights[i]=values;
     m.weights=names.map((n,j)=>Object.hasOwn(appearance,n)?appearance[n]:values[j]);
   }
   const materialNames=(model.materials||[]).map(m=>m.name||'');
-  const info={materialNames,fit:stats.garments?stats:undefined,defaults:originalWeights,look:look?.name,version:1,name:name.trim(),rig:base,variants,baseColors};
+  const info={prepared,materialNames,fit:stats.garments?stats:undefined,defaults:originalWeights,look:look?.name,version:1,name:name.trim(),rig:base,variants,baseColors};
+  if(previous?.human?.warnings){
+    const messages=previous.human.warnings;
+    check(Array.isArray(messages)&&messages.length<=40&&messages.every(m=>typeof m==='string'&&m.length<=300),'Check the capture warnings.');
+    info.human=previous.human;
+  }
   model.extras={...model.extras,[key]:info};
   if(args.action!=='openPackage'){
     await fs.writeJson(output,model);
@@ -174,7 +189,8 @@ async function prepare(args,ctx){
   }
   job.avatar={...info,look:look?.name,materials:(model.materials||[]).map((m,i)=>m.name||'Material '+i),morphs:solver.expressions,skins:model.skins.length,clips:model.animations?.length||0,...stats};
   job.profile={...base,appearance};
-  const warnings=[];
+  const warnings=[...(info.human?.warnings||[])];
+  if(prepared?.added?.length)warnings.push('Estimated facial shapes assume a Y-up head facing positive Z. Check blinks and lip motion before use.');
   if(stats.maxDistance>.15)warnings.push('Clothing extends well beyond the body. Check alignment and bends.');
   if(!Object.keys(base.faceControls).some(k=>base.faceControls[k]&&/jaw|mouth|eye/i.test(k)))warnings.push('No mouth or eye bindings detected. Add facial controls before dialogue.');
   job.rig={joints:solver.bones.length,bones:solver.bones,warnings,passed:!warnings.length};

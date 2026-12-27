@@ -91,7 +91,7 @@ function draft(rows,scene,o,solver,rig,{frame:start,end,mode,expressionMap={},sm
     if(!row||!Object.keys(row).length){missing.push(f);continue;}
     if(face){
       const values=Object.fromEntries(Object.entries(row).filter(([n])=>!['headYaw','headPitch'].includes(n)).map(([n,score])=>[n,filter(n,[score])[0]]));
-      const key=driver.key(f,values);
+      const key=driver.key(f,require('../shared/faceCalibration.cjs').apply(values,rig.faceCalibration));
       check(key.weights||key.rotations,'Map the captured expressions to morph targets or facial bones.');
       keys.push(key);
     }else{

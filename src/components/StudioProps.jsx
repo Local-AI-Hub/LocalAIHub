@@ -1,4 +1,8 @@
+import PhotoStudio from './PhotoStudio';
+import AssetRefinement from './AssetRefinement';
+import spec from '../../electron/shared/assetRefinement.cjs';
 import {CharacterLibrary} from './CharacterLibrary';
+import {HumanCapture} from './HumanCapture';
 import {Reconstruction} from './Reconstruction';
 import {CharacterCreator,RigControls,RigReport} from './CharacterCreator';
 import React,{useEffect,useState} from 'react';
@@ -13,7 +17,10 @@ export function StudioProps({project,run,setError,object}){
   const [filePath,select]=useState(''),[settings,set]=useState({mode:'lowVram',resolution:96,ratio:1,weld:.0001,normalize:true,largest:false,smooth:true,material:'vertex',color:'#b1bfcc',roughness:.65,metalness:0});
   const change=(k,v)=>set(old=>({...old,[k]:v}));
   const active=['running','publishing','canceling'].includes(job.status);
+  const [refine,configure]=useState(spec.defaults);
+  const [bake,setBake]=useState(false),[history,setHistory]=useState(null);
   const model=/\.gl(tf|b)$/i.test(filePath);
+  const canBake=!model&&(settings.reconstruction?.engine||'triposr')==='triposr'&&settings.material==='vertex';
   useEffect(()=>{
     if(job.status&&!active)return;
     let live=true;
@@ -26,6 +33,7 @@ export function StudioProps({project,run,setError,object}){
     }
   },[job.action,job.status]);
   function input(file){
+    configure(spec.defaults);
     select(file);
     change('material',/\.gl(tf|b)$/i.test(file)?'preserve':'vertex');
   }
@@ -44,6 +52,8 @@ export function StudioProps({project,run,setError,object}){
         report(data);
         const first=data.environments.find(e=>e.id===settings.environment)||data.environments.find(e=>e.cuda)||data.environments[0];
         if(first){change('environment',first.id);if(!first.cuda)change('mode','cpu');}
+      }else if(action==='refinements'){
+        setHistory({rows:data,offset:args.offset||0});
       }else if(action==='import')await run('open',{},data.objects.at(-1).id);
       else show(data);
       return data;
@@ -52,7 +62,7 @@ export function StudioProps({project,run,setError,object}){
   }
   const slider=(label,k,min=0)=><label>{label} {settings[k]}<input type="range" value={settings[k]} min={min} max="1" step=".05" onChange={e=>change(k,+e.target.value)}/></label>;
   return <details className="studio-props">
-    <summary>Characters, image to 3D and mesh cleanup</summary>
+    <summary>Characters, depth shots, photogrammetry and mesh cleanup</summary>
     <fieldset disabled={waiting||active}>
       <button onClick={()=>request('discover')}>{waiting?'Checking…':'Check local setup'}</button>
       {info&&<>
@@ -64,10 +74,21 @@ export function StudioProps({project,run,setError,object}){
           </select></label>}
       </>}
       <CharacterCreator invoke={args=>call(project,args)} {...{info,request,setError}}/>
+      <HumanCapture {...{job,info,settings,request,setError}}/>
+      <details onToggle={e=>{if(e.target.open)request('refinements');}}>
+        <summary>Saved prop refinements</summary>
+        {history?.rows.length===0&&<p>No results on this page.</p>}
+        {history?.rows.map(row=><button key={row.id} onClick={()=>request('status',{jobId:row.id})}>
+          {row.name} · {new Date(row.created).toLocaleString()}{row.baked?' · 1K':''}
+        </button>)}
+        {!!history?.offset&&<button onClick={()=>request('refinements',{offset:history.offset-25})}>Previous</button>}
+        {history?.rows.length===25&&<button onClick={()=>request('refinements',{offset:history.offset+25})}>Next</button>}
+      </details>
       <button onClick={()=>pick(false)}>Choose subject image</button>
       <button onClick={()=>pick(true)}>Choose GLB / glTF</button>
       {object?.source&&<button onClick={()=>input(object.source)}>Use selected source</button>}
       <CharacterLibrary invoke={args=>call(project,args)} filePath={model?filePath:''} {...{job,object,request,setError}}/>
+      <PhotoStudio {...{filePath,request,info,setError,job}}/>
       <Reconstruction {...{filePath,model,settings,change,request,setError,info,job}}/>
       {filePath&&<>
         <p title={filePath}>{filePath.split(/[\\/]/).at(-1)}</p>
@@ -81,6 +102,7 @@ export function StudioProps({project,run,setError,object}){
           </select></label>
         </>}
         {(model||!settings.reconstruction?.engine||settings.reconstruction.engine==='triposr')&&<RigControls key={filePath} {...{filePath,model,settings,request,job}}/>}
+        {model&&<button onClick={()=>request('inspect',{filePath})}>Inspect static mesh</button>}
         {slider('Keep faces','ratio',.05)}
         <label>Weld distance<input type="number" min="0" max=".05" step=".0001" value={settings.weld} onChange={e=>change('weld',+e.target.value)}/></label>
         {Object.entries({largest:'Keep only largest part',smooth:'Smooth shading',normalize:'Center, ground and fit to 1 m'}).map(([k,label])=><label key={k}><input type="checkbox" checked={settings[k]} onChange={e=>change(k,e.target.checked)}/>{label}</label>)}
@@ -89,7 +111,10 @@ export function StudioProps({project,run,setError,object}){
         </select>
         {settings.material==='solid'&&<input type="color" aria-label="Prop color" value={settings.color} onChange={e=>change('color',e.target.value)}/>}
         {settings.material!=='preserve'&&<>{slider('Metalness','metalness')}{slider('Roughness','roughness')}</>}
-        <button disabled={!model&&(settings.reconstruction?.engine==='hull'||!info?.environments.length||!settings.environment)} onClick={()=>request(model?'cleanup':'generate',{filePath,...settings})}>{model?'Clean a copy':'Generate prop'}</button>
+        {(model||canBake)&&<AssetRefinement value={refine} model={model} update={patch=>configure(old=>({...old,...patch}))} onError={setError}/>}
+        {canBake&&<label><input type="checkbox" checked={bake} onChange={e=>setBake(e.target.checked)}/> Bake 1K TripoSR color texture</label>}
+        {canBake&&bake&&<p>Samples the original surface before cleanup. Keeps a vertex-colored copy. Up to 200,000 faces.</p>}
+        <button disabled={!model&&(settings.reconstruction?.engine==='hull'||!info?.environments.length||!settings.environment)} onClick={()=>request(model?'cleanup':'generate',{filePath,...settings,refine:model||canBake?refine:undefined,bake:canBake&&bake})}>{model?'Clean a copy':'Generate prop'}</button>
       </>}
     </fieldset>
     {job.message&&<p role="status">{job.message}{job.status==='running'&&job.downloadedBytes?' · '+Math.floor(job.downloadedBytes/1000000)+' MB':''}</p>}
@@ -97,6 +122,33 @@ export function StudioProps({project,run,setError,object}){
     {job.preparation&&<p>{job.preparation.engine} · {job.preparation.views} views · {job.preparation.methods.join(', ')}</p>}
     {job.cutoutPath&&<button disabled={active||waiting} onClick={()=>input(job.cutoutPath)}>Use isolated image</button>}
     {job.mesh&&<p>{job.mesh.holesFilled} holes filled · {job.mesh.nonManifold} non-manifold edges · {job.mesh.uvLayers} UV layers</p>}
+    {job.inspection&&<details>
+      <summary>Source inspection · {job.inspection.faces.toLocaleString()} faces</summary>
+      <p>{job.inspection.geometricVertices.toLocaleString()} positions{job.inspection.vertices!==job.inspection.geometricVertices&&' ('+job.inspection.vertices.toLocaleString()+' encoded vertices)'} · {job.inspection.components} components · {job.inspection.boundary} boundary edges · {job.inspection.degenerate} tiny faces</p>
+      <p>{job.inspection.uvLayers} UV layers · {job.inspection.materials} materials · {job.inspection.colors} color layers</p>
+      {job.refinement&&<p>Source: {job.refinement.inputs[0].path.split(/[\\/]/).pop()} · {(job.refinement.artifacts.filePath.bytes/1048576).toFixed(2)} MB final</p>}
+    </details>}
+    {job.bake&&<p>{job.bake.status==='baked'?'1K embedded texture · '+job.bake.elapsedSeconds.toFixed(1)+' s · '+job.bake.peakReservedMB+' MB CUDA reserved'+(job.bake.repacked?' · repacked charts':''):'Bake unavailable · vertex colors retained'}</p>}
+    {job.stages?.length>0&&<details open>
+      <summary>Surface results</summary>
+      {job.stages.map(s=><div className="mb-2" key={s.stage}>
+        <p>{s.stage} · {s.triangles.toLocaleString()} triangles · {(s.bytes/1048576).toFixed(2)} MiB</p>
+        <p>{s.seconds.toFixed(1)} s · {s.peakWorkingSetMB??'unknown'} MiB peak RAM</p>
+        {s.stage==='Geometry'&&<p>{s.accepted?'Axis scales '+s.scale.map(x=>x.toFixed(3)).join(', ')+' · weighted silhouette gain '+(100*s.weightedGain).toFixed(1)+' percentage points':'Kept original geometry'}</p>}
+        {s.uncoveredAfterPadding!=null&&<p>{s.occupiedTexels} occupied texels · {s.uncoveredBeforePadding} uncovered before padding, {s.uncoveredAfterPadding} after · {s.negativeTangentZ} negative tangent Z</p>}
+        {s.views&&<p>{Math.round(s.coverage*100)}% of surface sampled · view scores {s.views.map(v=>v.score.toFixed(2)).join(', ')}</p>}
+      </div>)}
+      {['high','geometry','photo','detail'].map(variant=>job[variant+'Path']&&<button key={variant} disabled={waiting||active} onClick={()=>request('import',{jobId:job.id,variant})}>Add {variant} stage</button>)}
+      {job.filePath&&<button disabled={waiting||active} onClick={()=>input(job.filePath)}>Refine finished copy</button>}
+      <p className="break-all">Outputs · {job.recordPath}</p>
+      <p>{Object.values(job.refinement?.artifacts||{}).filter(a=>/\.(png|obj)$/i.test(a.name)).map(a=>a.name).join(', ')}</p>
+    </details>}
+    {job.rawPath&&<>
+      <button disabled={waiting||active} onClick={()=>input(job.rawPath)}>Refine original again</button>
+      <button disabled={waiting||active} onClick={()=>request('import',{jobId:job.id,variant:'raw'})}>Add original to scene</button>
+    </>}
+    {job.texturedPath&&<button disabled={waiting||active} onClick={()=>request('import',{jobId:job.id,variant:'textured'})}>Add textured original</button>}
+    {(job.warnings||job.mesh?.warnings)?.map(message=><p key={message} className="text-amber-100">{message}</p>)}
     {job.benchmark&&<p>{job.benchmark.device} · {job.benchmark.seconds}s inference · {job.benchmark.peakWorkingSetMB} MB peak process memory · {job.benchmark.peakReservedMB} MB CUDA reserved</p>}
     {job.unriggedPath&&<button disabled={active||waiting} onClick={()=>input(job.unriggedPath)}>Use unrigged copy for guided fitting</button>}
     {job.rig&&<RigReport rig={job.rig}/>}

@@ -100,6 +100,7 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
   const args=['-hide_banner','-loglevel','error','-nostdin','-filter_complex_threads','2'];
   const filters=[],audio=[];
   let index=0,audioFrame=part?.origin||0;
+  const sourceProbes=new Map([[source.filePath,probe]]);
   const input=(file,offset,frames,still=false,loop=false)=>{
     args.push('-protocol_whitelist','file,pipe','-threads','2');
     if(loop)args.push("-stream_loop","-1");
@@ -122,16 +123,18 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
     }
     const file=clip.filePath||source.filePath;
     const still=clip.background||clip.gap||image.test(file);
-    const meta=still?{}:file===source.filePath?probe:await probeVideoFile(file);
+    if(!still&&!sourceProbes.has(file))sourceProbes.set(file,await probeVideoFile(file));
+    const meta=still?{}:sourceProbes.get(file);
     const n=clip.frames,ramp=clip.fx?.ramp;
-    if((clip.multicam||clip.compound)&&clip.inFrame+n>Math.round(meta.durationSeconds*fps))
+    const limit=still?Infinity:require('../shared/sourceFrames.cjs').sourceFrames(meta,fps);
+    if((clip.multicam||clip.compound)&&clip.inFrame+n>limit)
       throw Error('The original is too short for this interview or compound trim. Relink the complete source.');
     if(ramp&&still)throw Error('Use a video source for speed curves.');
     if(ramp?.flow&&(working==='pq'||['pq','slog3'].includes(clip.grade?.input)||meta.width<32||meta.height<32))
       throw Error('Motion interpolation needs SDR footage at least 32 pixels on each side. Select frame sampling instead.');
     const needed=ramp&&require('../shared/videoFx.cjs').offset(ramp,n);
-    if(ramp&&clip.inFrame+Math.ceil(needed-1e-7)>Math.ceil(meta.durationSeconds*fps))throw Error('The speed curve needs more source frames. Shorten the clip or lower the speed.');
-    if(!still && clip.inFrame>=Math.ceil(meta.durationSeconds*fps))throw Error('Trim the clip to start inside its source.');
+    if(ramp&&clip.inFrame+Math.ceil(needed-1e-7)>limit)throw Error('The speed curve needs more source frames. Shorten the clip or lower the speed.');
+    if(!still && clip.inFrame>=limit)throw Error('Trim the clip to start inside its source.');
     const videoFrames=n+(clips[position+1]?.transition?.frames||0);
     const i=clip.background||clip.gap?generated('color=c=black'+(transparent?'@0':'')+':s='+w+'x'+h+':r='+rate+(precise?',format='+high.format:''),videoFrames):input(file,clip.inFrame,ramp?Math.ceil(needed)+3:clip.freeze?Math.max(2,fps):Math.ceil(videoFrames*(clip.speed||1)),still);
     if(!stems){

@@ -7,6 +7,7 @@ const voice=require('./voiceVisemes');
 const {assertNoReparsePointTraversal:safe}=require('./pathSafetyService');
 const direction=require('./faceDirection');
 let whisper;
+const calibration=require('../shared/faceCalibration.cjs');
 const presets=[
   {name:'Smile',weights:{mouthSmileLeft:.8,mouthSmileRight:.8,cheekSquintLeft:.35,cheekSquintRight:.35}},
   {name:'Surprise',weights:{jawOpen:.55,browInnerUp:1,eyeWideLeft:.7,eyeWideRight:.7}},
@@ -68,7 +69,29 @@ async function action(args){
   const actor=await direction.actor(scene,o.id);
   const {solver,rig}=actor;
   const driver=require('../shared/faceControls.cjs').controls(solver,action==='bind'?expressionMap:{...rig.faceControls,...expressionMap},rig.map);
-  if(action==='controls')return {revision:scene.revision,bones:solver.bones,morphs:solver.expressions,suggestions:driver.suggestions,saved:rig.faceControls||{}};
+  if(action==='calibrate'){
+    const profile=args.calibration!==undefined?calibration.validate(args.calibration):
+      calibration.learn((await direction.capture(scene,{...args,frame:start,end,smoothing:0})).samples,args.neutralFrames??5);
+    const updated=await require('./studioService').studio({action:'update',projectId:scene.id,revision:scene.revision,
+      operations:[{op:'edit',id:o.id,patch:{rig:{...rig,faceCalibration:profile}}}]});
+    return {revision:updated.revision,calibration:profile};
+  }
+  if(action==='validate'){
+    const probes=['jawOpen','eyeBlinkLeft','eyeBlinkRight','mouthSmileLeft','mouthSmileRight','browInnerUp','tongueUp','tongueOut','mouthPucker','mouthFunnel','eyeLookInLeft','eyeLookInRight'];
+    const missing=[],hands={};
+    for(const name of probes){
+      const k=driver.key(start,{[name]:1});
+      if(!Object.values(k.weights||{}).some(Boolean)&&!Object.values(k.rotations||{}).flat().some(Boolean))missing.push(name);
+    }
+    for(const side of ['left','right']){
+      const joints=require('./handAnimation').suggest(solver.bones,side,rig.map?.[side+'Hand']);
+      hands[side]=new Set(Object.values(joints).flat().filter(v=>v!=null)).size;
+    }
+    const pose=solver.solve(require('../shared/performance.cjs').compile(rig),start,o.curve,world(scene,o,start));
+    check(Object.values(pose.transforms).every(t=>[...t.position,...t.orientation].every(Number.isFinite)),'Check the character pose for invalid joint transforms.');
+    return {revision:scene.revision,missing,hands,probes:probes.length,joints:solver.bones.length};
+  }
+  if(action==='controls')return {calibration:rig.faceCalibration||{},revision:scene.revision,bones:solver.bones,morphs:solver.expressions,suggestions:driver.suggestions,saved:rig.faceControls||{}};
   if(action==='bind'){
     const updated=await require('./studioService').studio({action:'update',projectId:scene.id,revision:scene.revision,
       operations:[{op:'edit',id:o.id,patch:{rig:{...rig,faceControls:expressionMap}}}]});
@@ -85,7 +108,7 @@ async function action(args){
   }
   const missing=new Set(),keys=[];
   function key(f,weights,gain=1){
-    const k=driver.key(f,weights,strength*gain,missing);
+    const k=driver.key(f,calibration.balance(weights,args.asymmetry),strength*gain,missing);
     check(k.weights||k.rotations,'Map at least one compatible facial shape or bone on the character.');
     keys.push(k);
   }

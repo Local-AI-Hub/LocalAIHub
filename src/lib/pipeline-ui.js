@@ -79,16 +79,19 @@ export function getNodePaletteGroups() {
     });
 }
 
-export function createPositionedNode(type, existingNodes = []) {
-  const index = Array.isArray(existingNodes) ? existingNodes.length : 0;
-  const row = Math.floor(index / 2);
-  const column = index % 2;
-  return createNode(type, {
-    position: {
-      x: 120 + column * 320,
-      y: 120 + row * 240,
-    },
-  });
+export function createPositionedNode(type, existingNodes = [], measured = new Map()) {
+  const node=createNode(type,{position:{x:120,y:120}});
+  const gap=40;
+  const height=n=>Math.max(getNodeCardHeight(n)+112,measured.get(n.id)?.height||0);
+  const width=n=>Math.max(PIPELINE_NODE_WIDTH,measured.get(n.id)?.width||0);
+  const rows=[120,...existingNodes.map(n=>n.position.y+height(n)+gap)].sort((a,b)=>a-b);
+  for(const y of rows)for(const x of [120,120+PIPELINE_NODE_WIDTH+48]){
+    if(existingNodes.every(n=>x>=n.position.x+width(n)+gap||x+width(node)+gap<=n.position.x||
+        y>=n.position.y+height(n)+gap||y+height(node)+gap<=n.position.y)){
+      return {...node,position:{x,y}};
+    }
+  }
+  return node;
 }
 
 export function getNodePortCenter(node, direction, portIndex) {

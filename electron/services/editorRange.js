@@ -60,7 +60,7 @@ function measure(bytes){
 }
 async function audition(doc,projectId,tempRoot,{startFrame,endFrame,size=640}){
   const t=doc.sequence,fps=t.settings?.fps||30;
-  if(!doc.timelineRecipe||![360,640,960].includes(size)||!Number.isInteger(startFrame)||!Number.isInteger(endFrame)||startFrame<0||endFrame>timeline.duration(t)||endFrame<=startFrame||endFrame-startFrame>30*fps)throw Error('Choose a nonempty range of up to 30 seconds inside the timeline.');
+  if(!doc.timelineRecipe||![360,640,720,960].includes(size)||!Number.isInteger(startFrame)||!Number.isInteger(endFrame)||startFrame<0||endFrame>timeline.duration(t)||endFrame<=startFrame||endFrame-startFrame>30*fps)throw Error('Choose a nonempty range of up to 30 seconds inside the timeline.');
   const slice=windowFor(t,startFrame,endFrame);
   const files=[...new Set([doc.asset.filePath,...slice.sequence.tracks.flatMap(tr=>tr.clips.flatMap(c=>[c.filePath,c.grade?.lut?.filePath]).filter(Boolean))])];
   const signatures=await Promise.all(files.map(async file=>{const s=await fs.stat(file).catch(()=>null);if(!s?.isFile())throw Error('Relink the missing range source: '+file);return [file,s.size,s.mtimeMs];}));

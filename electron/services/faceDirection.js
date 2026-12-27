@@ -4,6 +4,7 @@ const {clamp,controls}=require('../shared/faceControls.cjs');
 const {world}=require('./characterService');
 const voice=require('./voiceVisemes');
 const {studio}=require('./studioService');
+const calibration=require('../shared/faceCalibration.cjs');
 const emotions={neutral:{},warm:{mouthSmileLeft:.55,mouthSmileRight:.48,cheekSquintLeft:.3,cheekSquintRight:.3},
   concerned:{browInnerUp:.8,mouthFrownLeft:.38,mouthFrownRight:.38},surprised:{browInnerUp:1,eyeWideLeft:.8,eyeWideRight:.8},
   focused:{browDownLeft:.55,browDownRight:.55,eyeSquintLeft:.25,eyeSquintRight:.25}};
@@ -93,7 +94,7 @@ async function direct(scene,actor,args,target){
       }
       Object.assign(values,mix);
       if(samples){
-        const sample=samples[t],blend=captureMix*ease;
+        const sample=calibration.apply(samples[t],actor.rig.faceCalibration),blend=captureMix*ease;
         for(const [n,v] of Object.entries(sample)){
           if(n==='headYaw'||n==='headPitch')values[n]=signed(values[n]+v*blend);
           else if(n==='jawOpen'){
@@ -104,7 +105,7 @@ async function direct(scene,actor,args,target){
         }
       }
     }
-    const key=driver.key(f,values,strength,unmapped);
+    const key=driver.key(f,calibration.balance(values,args.asymmetry),strength,unmapped);
     // Preserve the underlying body performance when layering gaze or nods.
     if(key.rotations){
       const base=require('../shared/character.cjs').poseAt(actor.rig,f,actor.o.curve);
@@ -170,4 +171,4 @@ async function gazeTarget(scene,target){
   }
   return {o:target};
 }
-module.exports={actor,direct,dialogue,mouth,gazeTarget};
+module.exports={actor,direct,dialogue,mouth,gazeTarget,capture};

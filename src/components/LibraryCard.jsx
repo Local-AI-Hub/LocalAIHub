@@ -467,6 +467,7 @@ function LibraryCard({
   onOpenFolder,
   onUninstall,
   onUpdate,
+  onStopWaiting,
 }) {
   const [blenderCheck,setBlenderCheck] = useState(null);
   const runningUsage = tool.status === 'running' ? runningUsageLabel : tool.status === 'starting' ? 'Starting up' : 'Idle';
@@ -508,8 +509,8 @@ function LibraryCard({
 
   return (
     <article className={`library-card h-full ${settingsOpen ? 'library-card-expanded' : ''}`.trim()}>
-      <div className="flex shrink-0 flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+      <div className="catalog-header">
+        <div className="catalog-summary">
           <div className="tool-emblem">{tool.icon || tool.name.slice(0, 2).toUpperCase()}</div>
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -519,7 +520,7 @@ function LibraryCard({
               {hasUpdate ? <span className="status-pill border-cyan-300/25 bg-cyan-300/10 text-cyan-100">Update available</span> : null}
             </div>
             <HoverRevealText className="line-clamp-2 text-sm leading-5 text-slate-300" revealClassName="hover-reveal-card-popover" rootClassName="mt-2 block min-w-0" text={tool.description} />
-            <div className="mt-2 grid gap-2 md:grid-cols-3">
+            <div className="catalog-metadata mt-2">
               <div className="card-meta-box">
                 <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Install source</p>
                 <p className="card-meta-value" title={installSource}>{installSource}</p>
@@ -536,7 +537,7 @@ function LibraryCard({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="catalog-actions">
           <PrimaryAction busyMap={busyMap} onLaunch={onLaunch} onOpenInterface={onOpenInterface} onStop={onStop} tool={tool} />
           {tool.id === 'koboldcpp' ? (
             <button className="ghost-button compact-card-button" onClick={onOpenKoboldSetup} type="button">
@@ -570,6 +571,7 @@ function LibraryCard({
       <ProgressNotice progress={launchProgress} showSpinner />
       <ProgressNotice progress={progress} />
       <ProgressNotice accent="emerald" progress={updateProgress} showSpinner />
+      {updateProgress?.cancelable && <button type="button" className="ghost-button" onClick={() => onStopWaiting(tool.id)}>Stop waiting</button>}
 
       {isPipelineOnlyTool(tool) && settingsOpen ? (
         <div className="mt-2 rounded-2xl border border-cyan-300/20 bg-cyan-300/10 p-2 text-xs leading-5 text-cyan-50">
@@ -628,7 +630,7 @@ function LibraryCard({
       ) : null}
 
       {settingsOpen ? (
-        <div className="mt-2 grid gap-2 2xl:grid-cols-[0.8fr,1.2fr]">
+        <div className="catalog-settings mt-2">
           <div className="rounded-3xl border border-white/10 bg-slate-950/35 p-4">
             <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">{installLocationLabel(tool)}</p>
             <div className="mt-4 space-y-3 text-sm text-slate-300">
@@ -644,6 +646,13 @@ function LibraryCard({
                   {migrationBusy ? 'Migrating...' : 'Migrate managed files'}
                 </button>
               ) : null}
+              {tool.id==='humanoit' && <>
+                <p>Run official setup to review Epic terms and download private assets. Disconnect keeps the editor and assets.</p>
+                {['setup','check','stop','link'].map((action,i)=><button type="button" className="ghost-button w-full justify-center" key={action}
+                  disabled={busyMap[action+':humanoit']} onClick={async()=>{const result=await onEditorAction(tool.id,action);if(action==='check')setBlenderCheck(result);}}>
+                  {['Run official setup','Verify character assets','Stop local editor','Change installation'][i]}</button>)}
+                {blenderCheck?.ready&&<p role="status">Character assets verified.</p>}
+              </>}
               {tool.id==='blender' && <>
                 <BlenderRender />
                 <button type="button" className="ghost-button w-full justify-center"

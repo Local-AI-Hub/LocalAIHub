@@ -262,6 +262,15 @@ for key,o in objects.items():
         obj.data.materials.append(mat)
         for polygon in obj.data.polygons:polygon.material_index=0
 
+# The glTF importer can parent custom bone shapes under the character
+# while hiding their entire collection from renders. Object flags alone
+# cannot tell whether a mesh contributes to the image.
+def render_members(layer):
+    if layer.exclude or layer.collection.hide_render:return
+    yield from layer.collection.objects
+    for child in layer.children:yield from render_members(child)
+
+renderable=set(render_members(bpy.context.view_layer.layer_collection))
 for key,o in objects.items():
     root=nodes[key]
     if o['parent']:root.parent=nodes[o['parent']]
@@ -383,7 +392,7 @@ if request['mode']=='blend':
 auto=request['mode'] in ['thumbnail','turntable']
 if auto:
     evaluate(start)
-    pts=[o.matrix_world@Vector(v) for o in scene.objects if o.type=='MESH' and not o.hide_render for v in o.bound_box]
+    pts=[o.matrix_world@Vector(v) for o in scene.objects if o in renderable and o.type=='MESH' and not o.hide_render for v in o.bound_box]
     if not pts:raise ValueError('No visible geometry')
     center=Vector([(min(v[j] for v in pts)+max(v[j] for v in pts))/2 for j in range(3)])
     radius=max(.02,max((v-center).length for v in pts))
@@ -393,6 +402,73 @@ if auto:
     cam.data.clip_start=radius*.001
     cam.data.clip_end=radius*50
     r.film_transparent=request['mode']=='thumbnail'
+def visibility():
+    cam=scene.camera
+    key=next((k for k,v in cameras.items() if v==cam),None)
+    target=cfg.get('subject') or objects.get(key,{}).get('aim',{}).get('target')
+    if not target or auto:return None
+    report=dict(camera=key,subject=target,flags=[])
+    root=nodes.get(target)
+    members={root,*root.children_recursive} if root else set()
+    graph=bpy.context.evaluated_depsgraph_get()
+    # A rotated local bounding box includes empty space below skinned feet.
+    # Project the actual evaluated surface, in bounded batches.
+    import numpy as np
+    lo=np.full(6,np.inf)
+    hi=-lo
+    view=cam.matrix_world.normalized().inverted()
+    r=scene.render
+    projection=cam.calc_matrix_camera(graph,x=r.resolution_x,y=r.resolution_y,
+                                     scale_x=r.pixel_aspect_x,scale_y=r.pixel_aspect_y)
+    for src in members:
+        if src not in renderable or src.type!='MESH' or src.hide_render or not src.visible_camera:continue
+        ob=src.evaluated_get(graph)
+        vertices=ob.data.vertices
+        coords=np.empty(len(vertices)*3,dtype=np.float32)
+        vertices.foreach_get('co',coords)
+        matrix=np.asarray(ob.matrix_world)
+        local_view=np.asarray(view@ob.matrix_world)
+        clip=np.asarray(projection@view@ob.matrix_world)
+        for start in range(0,len(coords),3*32768):
+            chunk=coords[start:start+3*32768].reshape(-1,3)
+            world=chunk@matrix[:3,:3].T+matrix[:3,3]
+            screen=chunk@clip[:,:3].T+clip[:,3]
+            depth=-(chunk@local_view[2,:3]+local_view[2,3])
+            xy=.5+.5*screen[:,:2]/np.maximum(screen[:,3:],1e-9)
+            values=np.column_stack((world,xy,depth))
+            lo=np.minimum(lo,values.min(axis=0))
+            hi=np.maximum(hi,values.max(axis=0))
+    if not np.isfinite(lo).all():
+        report['flags'].append('subject hidden or missing')
+        return report
+    if lo[5]<=cam.data.clip_start or hi[5]>=cam.data.clip_end:
+        report['flags'].append('outside camera depth')
+    else:
+        x0,y0,x1,y1=map(float,(*lo[3:5],*hi[3:5]))
+        report['bounds']=[round(a,4) for a in (x0,y0,x1,y1)]
+        if x1<0 or x0>1 or y1<0 or y0>1:report['flags'].append('off screen')
+        elif min(x0,y0,1-x1,1-y1)<0:report['flags'].append('cropped')
+        elif min(x0,y0,1-x1,1-y1)<.035:report['flags'].append('near edge')
+        if y1-y0<.08:report['flags'].append('small subject')
+    center=Vector((lo[:3]+hi[:3])*.5)
+    height=float(hi[2]-lo[2])
+    blockers=[]
+    for dz in (-.32,0,.32):
+        start_ray=cam.matrix_world.translation
+        ray=center+Vector((0,0,height*dz))-start_ray
+        if ray.length<.001:continue
+        hit,_,_,_,obj,_=scene.ray_cast(graph,start_ray,ray.normalized(),distance=ray.length)
+        if hit and obj in renderable and obj not in members and not obj.hide_render and obj.visible_camera:
+            while obj and obj not in owners:obj=obj.parent
+            blockers.append(owners.get(obj,'geometry'))
+    if blockers:
+        report['blockers']=blockers
+        report['flags'].append('obstructed' if len(blockers)>1 else 'partial obstruction')
+    return report
+
+owners={v:k for k,v in nodes.items()}
+redo=request.get('redo')
+selected=set(redo['frames']) if isinstance(redo,dict) else set()
 for i,f in enumerate(range(start,end+1)):
     evaluate(f)
     if auto:
@@ -408,10 +484,17 @@ for i,f in enumerate(range(start,end+1)):
     files=[Path(r.filepath)]
     if cfg.get('passes'):files.append(extra/('frame-%06d.exr'%f))
     if cfg.get('qc'):files.append(job.parent/('review-%06d.json'%i))
-    if cache and all((cache/file.name).is_file() for file in files) and not (request.get('redo') and request['redo'][0]<=f<=request['redo'][1]):
+    force=f in selected if isinstance(redo,dict) else redo and redo[0]<=f<=redo[1]
+    if cache and all((cache/file.name).is_file() for file in files) and not force:
         for file in files:shutil.copyfile(cache/file.name,file)
+        if cfg.get('qc'):
+            cached=json.loads(files[-1].read_text())
+            cached['reused']=True
+            files[-1].write_text(json.dumps(cached))
         print('HUB_DONE',i+1,flush=True)
         continue
+    if selected and r.engine=='CYCLES':
+        scene.cycles.samples=max(request['samples'],min(128,request['samples']*2)) if f in selected else request['samples']
     print('HUB_FRAME',i,f,flush=True)
     try:
         bpy.ops.render.render(write_still=True)
@@ -426,13 +509,21 @@ for i,f in enumerate(range(start,end+1)):
         import numpy as np
         def measure():
             image=bpy.data.images.load(r.filepath,check_existing=False)
+            width,height=image.size
             pixels=np.empty(len(image.pixels),dtype=np.float32)
             image.pixels.foreach_get(pixels)
             bpy.data.images.remove(image)
-            rgb=pixels.reshape((-1,4))[::16]
+            grid=pixels.reshape((height,width,4))[::max(1,height//96),::max(1,width//128)]
+            plane=grid[:,:,:3]@np.array([.2126,.7152,.0722],dtype=np.float32)
+            plane*=grid[:,:,3]
+            detail=float(np.mean(np.abs(np.diff(plane,axis=1))))
+            tiles=[round(float(cell.mean()),4) for strip in np.array_split(plane,4) for cell in np.array_split(strip,4,axis=1)]
+            rgb=grid.reshape((-1,4))
+            count=len(rgb)
             rgb=rgb[rgb[:,3]>.1,:3]
             lum=rgb@np.array([.2126,.7152,.0722])
-            return {'mean':float(lum.mean()),'spread':float(lum.std()),'clipped':float((lum>.98).mean())} if len(lum) else {'mean':0,'spread':0,'clipped':0}
+            return dict(mean=float(lum.mean()) if len(lum) else 0,spread=float(lum.std()) if len(lum) else 0,
+                        clipped=float((lum>.98).mean()) if len(lum) else 0,coverage=len(lum)/count,detail=detail,tiles=tiles)
         stats=measure()
         shift=0
         after=stats
@@ -440,11 +531,13 @@ for i,f in enumerate(range(start,end+1)):
             # Reuse the linear render. Stop once the frame clears review, or
             # restore the best attempt if another stop would make things worse.
             exposure=scene.view_settings.exposure
+            target=redo.get('exposure',{}).get(str(f)) if isinstance(redo,dict) else None
             def penalty(m):
-                return max(0, m['clipped']-.2)+max(0, .055-m['mean'])*4
-            direction=-1 if stats['clipped']>.2 else 1
+                mismatch=abs(m['mean']-target) if target is not None else 0
+                return max(0, m['clipped']-.2)+max(0, .055-m['mean'])*4+mismatch
+            direction=-1 if stats['clipped']>.2 or (target is not None and stats['mean']>target) else 1
             try:
-                for step in range(1,5):
+                for step in ([.25,.5,.75,1,1.5,2] if target is not None else range(1,5)):
                     if penalty(after)==0:break
                     scene.view_settings.exposure=exposure+direction*step
                     result.save_render(r.filepath,scene=scene)
@@ -456,7 +549,7 @@ for i,f in enumerate(range(start,end+1)):
                     after,shift=trial,direction*step
             finally:
                 scene.view_settings.exposure=exposure
-        report=dict(frame=f,before=stats,after=after,stops=shift)
+        report=dict(frame=f,before=stats,after=after,stops=shift,camera=visibility(),reused=False)
         files[-1].write_text(json.dumps(report))
     if cfg.get('passes'):
         if hasattr(r.image_settings,'media_type'):r.image_settings.media_type='MULTI_LAYER_IMAGE'

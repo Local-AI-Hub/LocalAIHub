@@ -43,9 +43,40 @@ for name in ['One','Two']:o.data.materials.append(bpy.data.materials.new(name))
 for p in o.data.polygons:p.material_index=p.index%2
 bpy.ops.export_scene.gltf(filepath=sys.argv[-1],export_format='GLB')`;
  require('child_process').execFileSync(app.exe,['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-exit-code','1','--python-expr',fixture,'--',hdri,source],{windowsHide:true});
+ const original=s;
+ // Optional external rig regression. Read only the saved scene, never its history.
+ if(process.env.HUB_TEST_CAMERA_SCENE){
+  const {scene}=await fs.readJson(process.env.HUB_TEST_CAMERA_SCENE);
+  s=await studio({action:'create',portableScene:scene});
+  const subject=s.objects.find(o=>o.rig).id;
+  const job=await done(await call('queue',{mode:'sequence',start:0,end:Number(process.env.HUB_TEST_CAMERA_END||0),size:160,samples:2,quality:{qc:true,subject}}));
+  for(const row of await fs.readJson(job.review.file))assert(row.camera.flags.every(v=>v==='near edge'));
+ }
+ s=await studio({action:'create',name:'Framing'});
+ const model=require('../electron/shared/studio.cjs'),T=require('three');
+ const setup=[add('subject','sphere',[0,0,.5],{tracks:{position:[[0,[0,0,.5]],[47,[.75,0,.5]]]}}),
+  add('propBox','box',[2.5,0,.5]),add('floor','plane',[0,0,-.01],{scale:[20,20,1]})];
+ const patch=model.threeQuarter(model.apply(s,setup),0,T);
+ s=await studio({action:'update',projectId:s.id,revision:s.revision,operations:[...setup,{op:'add',type:'camera',id:'view',patch},{op:'scene',patch:{camera:'view'}}]});
+ for(const frame of [0,47]){
+  const job=await done(await call('queue',{mode:'sequence',start:frame,end:frame,size:256,samples:2,quality:{qc:true,subject:'subject'}}));
+  const [report]=await fs.readJson(job.review.file);
+  assert.deepEqual(report.camera.flags,[]);
+  const cam=new T.PerspectiveCamera(48,16/9,.01,2000);
+  cam.position.fromArray(patch.position);cam.rotation.set(...patch.rotation.map(T.MathUtils.degToRad));cam.updateMatrixWorld();
+  const point=new T.Vector3(frame ? .75 : 0,0,.5).project(cam);
+  const [x,y,X,Y]=report.camera.bounds;
+  assert(Math.abs(x+X-1-point.x)<.03&&Math.abs(y+Y-1-point.y)<.03);
+ }
+ s=original;
  const a=(await call('table')).added[0],b=(await call('trees',{count:2,position:[2,1,0]})).added[0];
  await call('snap',{ids:[a],step:.5});
  const boxes=await call('array',{ids:[s.objects[1].id],count:3,step:2});
+ const originalName=s.objects[1].name;
+ const again=await call('array',{ids:[s.objects[1].id],count:3,step:2});
+ const clones=[...boxes.added,...again.added].map(id=>s.objects.find(o=>o.id===id));
+ assert.equal(new Set([originalName,...clones.map(o=>o.name)]).size,5);
+ assert.deepEqual(clones[0].position,clones[2].position);
  await call('align',{ids:boxes.added,axis:'z'});
  await call('collect',{ids:boxes.added});
  const created=await call('set',{steps:[{task:'room'},{task:'table',position:[-2,1,0]}]});
@@ -84,6 +115,10 @@ await call('terrain',{count:3,position:[8,0,0]});await call('building',{floors:2
  assert((await call('continuity',{key:saved.key})).sceneChanges.includes('stage'));
  assert((await call('restore',{key:saved.key})).openId!==s.id);
  await assert.rejects(call('cuts',{shots:[[1,'missing']]}));
+ const temporal=[.38,.8,.38].map((mean,frame)=>({frame,after:{mean,spread:.1,clipped:0}}));
+ const detect=require('../electron/services/studioQuality').detect;
+ assert.deepEqual(detect(temporal).map(x=>x.frame),[1]);
+ assert.deepEqual(detect(temporal,[[1,'other']]),[]);
  const render=(mode,quality)=>call('queue',{mode,quality,size:128,start:0,end:1,samples:2});
  async function done({key}){
   for(let i=0;i<600;i++){
@@ -93,9 +128,13 @@ await call('terrain',{count:3,position:[8,0,0]});await call('building',{floors:2
   }
   throw Error('Queue timeout');
  }
- const x=await render('sequence',{qc:true,correct:true,passes:true,lod:.5,textureLimit:128}),y=await render('blend',{});
+ const x=await render('sequence',{qc:true,subject:a,correct:true,passes:true,lod:.5,textureLimit:128}),y=await render('blend',{});
  const row=await done(x);
  assert(await fs.pathExists(row.review.file));
+ const reviewed=await fs.readJson(row.review.file);
+ assert.equal(reviewed[0].camera.subject,a);
+ assert.equal(reviewed[0].after.tiles.length,16);
+ assert.equal(row.review.checked,2);
  const exr=await fs.readFile(path.join(path.dirname(row.folder),'passes','frame-000001.exr'));
  assert(exr.includes(Buffer.from('Normal'))&&exr.includes(Buffer.from('Depth')));
  await done(y);await call('sync',{key:y.key,frame:1});
@@ -107,6 +146,18 @@ await call('terrain',{count:3,position:[8,0,0]});await call('building',{floors:2
  await assert.rejects(call('resume',{key:x.key}),/assets changed/);
  await fs.writeFile(texture,savedTexture);
  await done(await call('rerender',{key:x.key,start:1,end:1}));
+ assert.equal((await fs.stat(frame0)).mtimeMs,stamp);
+ // Simulate an isolated dark frame while keeping the real render cache and scene.
+ for(let i=0;i<2;i++){
+  const file=path.join(cache,'review-00000'+i+'.json');
+  const data=await fs.readJson(file);
+  data.camera.flags=[];
+  data.after={mean:i?.01:.5,spread:.1,clipped:0};
+  await fs.writeJson(file,data);
+ }
+ const repair=await done(await call('repairFrames',{key:x.key}));
+ assert.equal(repair.review.requested,1);
+ assert.equal(repair.review.reused,1);
  assert.equal((await fs.stat(frame0)).mtimeMs,stamp);
  const record=await fs.readJson(cache+'.json');
  record.status='running';

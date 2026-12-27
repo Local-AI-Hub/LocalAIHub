@@ -88,7 +88,7 @@ function VramHistoryChart({ history, loading }) {
   const start = Math.min(...times);
   const duration = Math.max(...times) - start;
   const points = history.map((entry, index) => {
-    const x = padding + (duration ? (times[index] - start) / duration : 0.5) * (width - padding * 2);
+    const x = 92 + (duration ? (times[index] - start) / duration : 0.5) * (width - 92 - padding);
     const y = height - padding - ((Number(entry.vramUsedMb || 0) / maxValue) * (height - padding * 2));
     return `${x},${y}`;
   });
@@ -102,9 +102,14 @@ function VramHistoryChart({ history, loading }) {
         </div>
         <p className="text-sm font-medium text-white">Peak {peak < 1024 ? `${peak} MB` : formatMemory(peak)}</p>
       </div>
-      <svg className="mt-3 w-full" viewBox={`0 0 ${width} ${height}`}>
+      <svg role="img" aria-label={'VRAM use over time in MB. Peak '+peak+' MB'} className="mt-3 w-full" viewBox={`0 0 ${width} ${height}`}>
         <rect fill="rgba(15,23,42,0.45)" height={height} rx="20" width={width} />
-        {history.length === 1 && <circle cx={width / 2} cy={points[0].split(',')[1]} r="3" fill="#67e8f9" />}
+        {[0,.5,1].map(fraction=>{
+          const y=height-padding-fraction*(height-2*padding);
+          return <g key={fraction}><line x1="92" x2={width-padding} y1={y} y2={y} stroke="#43566a" strokeDasharray="5 4"/>
+            <text x="84" y={y+5} textAnchor="end" fontSize="15" fill="#c1d7e5">{Math.round(fraction*maxValue)} MB</text></g>;
+        })}
+        {history.length === 1 && <circle cx={points[0].split(',')[0]} cy={points[0].split(',')[1]} r="3" fill="#67e8f9" />}
         <polyline fill="none" points={points.join(' ')} stroke="#67e8f9" strokeWidth="4" strokeLinejoin="round" strokeLinecap="round" />
       </svg>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-3 text-xs uppercase tracking-[0.18em] text-slate-500">

@@ -43,7 +43,7 @@ function CategoryList({ category }) {
 function SettingsSection({ id, openSection, setOpenSection, eyebrow, title, summary, action, children }) {
   const open = openSection === id;
   return (
-    <div className="panel overflow-hidden p-4">
+    <div id={'settings-'+id} className="panel overflow-hidden p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <button className="min-w-0 flex-1 text-left" aria-expanded={open} onClick={() => setOpenSection(open ? '' : id)} type="button">
           <p className="text-[10px] uppercase tracking-[0.22em] text-slate-500">{eyebrow}</p>
@@ -246,7 +246,18 @@ export default function SettingsPanel({
 
   return (
     <section className="space-y-3">
-      <AgentAccessPanel />
+      <nav aria-label="Settings sections" className="flex flex-wrap gap-2">
+        {Object.entries({agent:'Agent access',storage:'Storage',updates:'Updates','support-diagnostics':'Diagnostics',window:'Window',cleanup:'Cleanup'}).map(([id,label])=>
+          <button key={id} className="ghost-button" aria-pressed={openSection===id} onClick={()=>{
+            if(id!=='agent')setOpenSection(id);
+            requestAnimationFrame(()=>{
+              const el=document.getElementById('settings-'+id);
+              el?.scrollIntoView({block:'start'});
+              el?.querySelector('button')?.focus({preventScroll:true});
+            });
+          }}>{label}</button>)}
+      </nav>
+      <div id="settings-agent"><AgentAccessPanel /></div>
       <SettingsSection
         action={(
           <button className="ghost-button" disabled={busyMap['settings:pick-folder']} onClick={() => { setOpenSection('storage'); onChooseStorageFolder(); }} type="button">

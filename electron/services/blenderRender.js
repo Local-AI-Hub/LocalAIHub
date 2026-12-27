@@ -154,7 +154,9 @@ function create({paths,worker,ffmpeg}){
             const review=[];
             for(let i=0;i<completed;i++)review.push(await fs.readJson(path.join(tmp,'review-'+String(i).padStart(6,'0')+'.json')));
             const issues=require('./studioQuality').detect(review,studio.stage?.shots);
-            state.review={issues:issues.length,frames:issues.slice(0,20).map(x=>x.frame),corrected:review.filter(x=>x.stops).length,file:path.join(target,'review.json')};
+            state.review={issues:issues.length,frames:issues.slice(0,20).map(x=>x.frame),
+              reasons:issues.slice(0,20).map(x=>[x.frame,x.flags]),checked:review.length,
+              reused:review.filter(x=>x.reused).length,corrected:review.filter(x=>x.stops||x.camera?.adjusted).length,file:path.join(target,'review.json')};
             await fs.writeJson(path.join(out,'review.json'),review);
           }
         }

@@ -16,10 +16,11 @@ function asset(media,id,kind){
 }
 async function probe(item,fps){
   const out=await runCommand(resolveFfprobePath(),['-v','error','-protocol_whitelist','file,pipe','-show_entries',
-    'stream=codec_type,duration,sample_rate,avg_frame_rate:stream_tags=timecode:format=duration:format_tags=timecode,time_reference','-of','json',item.filePath],
+    'stream=codec_type,duration,sample_rate,avg_frame_rate,r_frame_rate,nb_frames,start_time:stream_tags=timecode:format=duration:format_tags=timecode,time_reference','-of','json',item.filePath],
     {errorMessage:'Could not read interview source timing.'});
   const data=JSON.parse(out.stdout),stream=data.streams.find(s=>s.codec_type===item.kind);
-  const frames=Math.round((Number(stream?.duration)||Number(data.format?.duration))*fps);
+  if(stream?.codec_type==='video')stream.duration=await require('./videoTiming').presentationDuration(item.filePath,stream,data.format?.duration,resolveFfprobePath());
+  const frames=require('../shared/sourceFrames.cjs').streamFrames(stream,Number(data.format?.duration),fps);
   if(!stream||!Number.isSafeInteger(frames)||frames<1)throw Error('Choose media with a readable duration.');
   const tags=data.format?.tags||{};
   const code=stream.tags?.timecode||tags.timecode||data.streams.find(s=>s.tags?.timecode)?.tags.timecode;

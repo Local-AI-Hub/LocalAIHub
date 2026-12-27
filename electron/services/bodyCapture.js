@@ -37,7 +37,7 @@ function reconstruct(views,settings,count,stats){
       if(!(a?.[2]>=confidence)||stereo&&!(b?.[2]>=confidence))continue;
       let p;
       if(stereo)p=intersection(rays[0](a),rays[1](b),tolerance);
-      else if(row.world[id][3]>=confidence)p=V(...row.world[id].slice(0,3));
+      else if(row.world?.[id]?.[3]>=confidence&&triple(row.world[id].slice(0,3)))p=V(...row.world[id].slice(0,3));
       if(!p){stats.rejected++;continue;}
       turn(p).multiplyScalar(scale);
       if(prev&&i-at<=maxGap+1){
@@ -48,32 +48,62 @@ function reconstruct(views,settings,count,stats){
     }
   }
   const valid=r=>r[23]&&r[24]&&r[11]&&r[12];
-  const base=settings.calibrationFrame==null?samples.findIndex(valid):settings.calibrationFrame-settings.start;
+  // Pixel scale is valid only near the reference distance. Avoid calibrating
+  // on a tiny false positive or an actor entering the picture.
+  const mid=(a,b)=>midpoint(V(a[0],0,-a[1]),V(b[0],0,-b[1]));
+  const spans=stereo?[]:views[0].map(row=>{
+    const im=row?.image;
+    if(![11,12,23,24].every(k=>im?.[k]?.[2]>=confidence&&im[k].slice(0,2).every(v=>v>=0&&v<=1)))return 0;
+    return mid(im[23],im[24]).distanceTo(mid(im[11],im[12]));
+  });
+  const sizes=spans.filter(x=>x>.015).sort((a,b)=>a-b);
+  const typical=sizes[Math.floor(sizes.length/2)]||0;
+  const stable=(r,i)=>valid(r)&&spans[i]>=typical*.75&&spans[i]<=typical*1.35&&
+    [27,28].every(k=>r[k]&&views[0][i].image[k]?.[2]>=confidence&&views[0][i].image[k].slice(0,2).every(v=>v>=0&&v<=1));
+  const full=stereo?-1:samples.findIndex(stable);
+  const auto=stereo||full>=0?full:samples.findIndex((r,i)=>valid(r)&&spans[i]>=typical*.75&&spans[i]>.015);
+  const base=settings.calibrationFrame==null?(auto>=0?auto:samples.findIndex((r,i)=>valid(r)&&(stereo||spans[i]>.015))):settings.calibrationFrame-settings.start;
   check(Number.isInteger(base)&&samples[base]&&valid(samples[base]),'Choose a calibration frame with visible hips and shoulders. Check camera alignment and confidence.');
   const center=r=>midpoint(r[23],r[24]);
   const anchor=center(samples[base]);
   let imageOrigin,pixelScale;
   if(!stereo){
     const im=views[0][base].image;
-    const mid=(a,b)=>midpoint(V(a[0],0,-a[1]),V(b[0],0,-b[1]));
+    check(spans[base]>.015,"Choose a frame with the entire torso in view.");
     imageOrigin=mid(im[23],im[24]);
     const span=imageOrigin.distanceTo(mid(im[11],im[12]));
     check(span>.015,'Use a larger, upright subject for calibration.');
     pixelScale=anchor.distanceTo(midpoint(samples[base][11],samples[base][12]))/span;
   }
-  let prior;
+  // Filter away from the chosen origin in both directions for an explicit
+  // calibration. Automatic leading partial frames have no reliable translation.
+  const roots=[];
+  if(!stereo){
+    for(const direction of [1,-1]){
+      let prior=V(),last=base;
+      if(direction<0&&settings.calibrationFrame==null)break;
+      for(let i=base+direction;i>=0&&i<count;i+=direction){
+        const ratio=spans[i]/spans[base];
+        if(valid(samples[i])&&ratio>.42&&ratio<2.2){
+          const im=views[0][i].image;
+          const delta=turn(mid(im[23],im[24]).sub(imageOrigin).multiplyScalar(pixelScale));
+          // No inferred depth. Reject teleports, allowing recovery after gaps.
+          if(delta.distanceTo(prior)<scale*Math.min(.8,.35*Math.abs(i-last))){
+            prior=delta.lerp(prior,smoothing);
+            last=i;
+          }
+        }
+        if(i!==last)stats.rootHeld=(stats.rootHeld||0)+1;
+        roots[i]=prior.clone();
+      }
+    }
+    if(settings.calibrationFrame==null&&base)stats.rootHeld=(stats.rootHeld||0)+base;
+  }
   for(const [i,row] of samples.entries()){
     if(!valid(row)){stats.missing.push(i+settings.start);continue;}
     row[33]=center(row);row[34]=midpoint(row[11],row[12]);
     if(stereo)row.root=row[33].clone().sub(anchor);
-    else{
-      const [a,b]=[23,24].map(id=>views[0][i]?.image?.[id]);
-      if(a?.[2]>=confidence&&b?.[2]>=confidence){
-        const delta=turn(V((a[0]+b[0])/2,0,-(a[1]+b[1])/2).sub(imageOrigin).multiplyScalar(pixelScale));
-        prior=prior?delta.lerp(prior,smoothing):delta;
-      }
-      row.root=prior?.clone()||V();
-    }
+    else row.root=roots[i]||V();
     if(ids.some(id=>!row[id]))stats.partial.push(i+settings.start);
   }
   stats.calibrationFrame=base+settings.start;

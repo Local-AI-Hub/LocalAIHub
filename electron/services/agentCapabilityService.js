@@ -37,6 +37,10 @@ async function diagnostics(tool, maxChars = 4096, referenceOffset = 0) {
 async function changeToolState(tool, action) {
   return require('./pipelineExecutionService').withIdlePipelineForToolAction(async () => {
     const processService = require('./processService');
+    if(tool.id==='humanoit'){
+      const info=await require('./humanoit').action(action);
+      return {toolId:tool.id,action,status:action==='stop'?'stopped':info.running?'running':'stopped'};
+    }
     const before = await processService.resolveToolStatus(tool);
     if (action === 'stop') {
       if (before !== 'stopped') await processService.stopTool(tool);

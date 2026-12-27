@@ -3,10 +3,10 @@ const path=require('path');
 const {check,validateCues}=require('../shared/performance.cjs');
 const {resolveFfmpegPath}=require('./mediaCompositionService');
 const shapes={
-  rest:{},AA:{jawOpen:.92},EE:{jawOpen:.34,mouthStretchLeft:.72,mouthStretchRight:.72},
+  rest:{},AA:{jawOpen:.92,mouthLowerDownLeft:.24,mouthLowerDownRight:.24},EE:{jawOpen:.34,mouthStretchLeft:.72,mouthStretchRight:.72},
   OH:{jawOpen:.62,mouthFunnel:.8},OO:{jawOpen:.26,mouthPucker:.9},
-  FV:{jawOpen:.12,mouthRollLower:.8},SS:{jawOpen:.18,mouthStretchLeft:.32,mouthStretchRight:.32},
-  MBP:{mouthClose:1},TH:{jawOpen:.22,tongueOut:.85},L:{jawOpen:.32,tongueUp:1},TD:{jawOpen:.19,tongueUp:.72},KG:{jawOpen:.42,tongueUp:.3},CH:{jawOpen:.27,mouthFunnel:.52},R:{jawOpen:.26,mouthPucker:.52}
+  FV:{jawOpen:.12,mouthRollLower:.8,mouthUpperUpLeft:.18,mouthUpperUpRight:.18},SS:{jawOpen:.18,mouthStretchLeft:.32,mouthStretchRight:.32},
+  MBP:{mouthClose:1,mouthPressLeft:.35,mouthPressRight:.35},TH:{jawOpen:.22,tongueOut:.85},L:{jawOpen:.32,tongueUp:1},TD:{jawOpen:.19,tongueUp:.72},KG:{jawOpen:.42,tongueUp:.3},CH:{jawOpen:.27,mouthFunnel:.52},R:{jawOpen:.26,mouthPucker:.52}
 };
 const channels=[...new Set(Object.values(shapes).flatMap(v=>Object.keys(v)))];
 function weights(cue){

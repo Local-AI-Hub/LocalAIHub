@@ -103,6 +103,59 @@ def mesh(planes,res):
     result.fix_normals()
     return result
 
+def srgb(linear):
+    # glTF COLOR_0 stores linear values. Base color textures store sRGB.
+    x=np.clip(linear,0.,1.)
+    return np.rint(255*np.where(x<=.0031308,12.92*x,1.055*x**(1/2.4)-.055)).astype(np.uint8)
+
+def field_atlas(xyz,uv,sample,size=1024):
+    from scipy.ndimage import distance_transform_edt
+    if not np.isfinite(uv).all() or uv.min() < -.0001 or uv.max()>1.0001 or not np.isfinite(xyz).all():
+        raise ValueError('Invalid coordinates')
+    # Blender already inverted glTF Y-up. Recover the original field units.
+    xyz=xyz/.87
+    if abs(xyz).max()>1.0001:
+        raise ValueError('Wrong field space')
+    xy=uv.astype(np.float64).copy()
+    xy[:,:,1]=1-xy[:,:,1]
+    xy=xy*size-.5
+    pos=np.zeros((size,size,3),np.float32)
+    used=np.zeros((size,size),bool)
+    lo=np.maximum(np.ceil(xy.min(axis=1)).astype(int),0)
+    hi=np.minimum(np.floor(xy.max(axis=1)).astype(int),size-1)
+    if np.maximum(hi-lo+1,0).prod(axis=1).sum()>64000000:
+        raise ValueError('Excessive UV overlap')
+    for tri,coords,(left,top),(right,bottom) in zip(xy,xyz,lo,hi):
+        if left>right or top>bottom:continue
+        (x,y),(a,b),(c,d)=tri
+        a-=x;b-=y;c-=x;d-=y
+        det=a*d-b*c
+        if abs(det)<1e-12:continue
+        X=np.arange(left,right+1)-x
+        Y=np.arange(top,bottom+1)[:,None]-y
+        u=(X*d-Y*c)/det
+        v=(Y*a-X*b)/det
+        rows,cols=np.nonzero((u>=0)&(v>=0)&(u+v<=1))
+        if not len(rows):continue
+        pts=coords[0]+u[rows,cols,None]*(coords[1]-coords[0])+v[rows,cols,None]*(coords[2]-coords[0])
+        r=rows+top;l=cols+left
+        overlap=used[r,l]
+        if overlap.any() and np.max(abs(pos[r[overlap],l[overlap]]-pts[overlap]))>.001:
+            raise ValueError('UV charts overlap')
+        pos[r,l]=pts
+        used[r,l]=True
+    indices=np.flatnonzero(used)
+    if not len(indices):raise ValueError('Empty atlas')
+    pixels=np.zeros_like(pos,dtype=np.uint8)
+    for offset in range(0,len(indices),8192):
+        ids=indices[offset:offset+8192]
+        pixels.reshape(-1,3)[ids]=srgb(sample(pos.reshape(-1,3)[ids]))
+    # Each gutter texel copies its closest covered texel. Never average charts.
+    distance,nearest=distance_transform_edt(~used,return_indices=True)
+    pad=(distance>0)&(distance<=5)
+    pixels[pad]=pixels[nearest[0][pad],nearest[1][pad]]
+    return pixels,len(indices),int(pad.sum())
+
 def peak_memory():
     if os.name!='nt':return None
     import ctypes as c
@@ -120,13 +173,33 @@ if __name__=='__main__':
     report('Loading checkpoint')
     state=torch.load(job['weights'],weights_only=True,map_location='cpu',mmap=True)
     with torch.inference_mode():
-        report('Encoding subject')
-        planes=reconstruct(encode(job['source']))
-        model=mesh(planes,job['resolution'])
-        model.export(job['output'],file_type='glb')
+        if job.get('atlas') and job.get('planes'):
+            planes=torch.from_numpy(np.load(job['planes'],allow_pickle=False)).to(device)
+        else:
+            report('Encoding subject')
+            planes=reconstruct(encode(job['source']))
+        extra={}
+        if job.get('atlas'):
+            report('Baking 1K neural color')
+            def sample(points):
+                return query(planes,torch.from_numpy(points).to(device))[:,1:].sigmoid().numpy()
+            try:
+                with np.load(job['atlas'],allow_pickle=False) as data:
+                    pixels,count,padded=field_atlas(data['xyz'],data['uv'],sample)
+            except ValueError as err:
+                message='UV charts overlap.' if str(err)=='UV charts overlap' else 'Could not map this surface to a safe 1K atlas.'
+                print('HUB_ERROR '+message,flush=True)
+                sys.exit(1)
+            Image.fromarray(pixels).save(job['output'])
+            extra=dict(size=1024,covered=count,padded=padded,batch=8192)
+        else:
+            if job.get('planes'):np.save(job['planes'],planes.cpu().numpy())
+            model=mesh(planes,job['resolution'])
+            model.export(job['output'],file_type='glb')
+            extra=dict(vertices=len(model.vertices),faces=len(model.faces))
     gpu=device=='cuda'
     print('HUB_RESULT '+json.dumps(dict(mode=job['mode'],resolution=job['resolution'],
         seconds=round(time.perf_counter()-started,3),peakWorkingSetMB=peak_memory(),
         peakAllocatedMB=round(torch.cuda.max_memory_allocated()/1048576) if gpu else 0,
         peakReservedMB=round(torch.cuda.max_memory_reserved()/1048576) if gpu else 0,
-        vertices=len(model.vertices),faces=len(model.faces),device=torch.cuda.get_device_name() if gpu else 'CPU')),flush=True)
+        **extra,device=torch.cuda.get_device_name() if gpu else 'CPU')),flush=True)

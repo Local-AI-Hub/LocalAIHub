@@ -223,6 +223,14 @@ function createSystemAudioRecordingService(dependencies = {}) {
     }
 
     const stoppedAt = now();
+    if(status==='completed' && fsApi===fs){
+      try{
+        if(await require('./webmSeek').indexWebm(recording.outputPath))
+          sizeBytes=(await fsApi.stat(recording.outputPath)).size;
+      }catch{
+        // Indexing is optional. Keep the original playable stream and its status.
+      }
+    }
     await updateMetadata(recording, {
       status,
       stoppedAt: stoppedAt.toISOString(),

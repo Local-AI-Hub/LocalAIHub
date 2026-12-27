@@ -42,6 +42,10 @@ function controls(solver,map={},roles={}){
   validate(map,solver);
   const morphs=new Map(solver.expressions.map(n=>[norm(n),n]));
   const suggestions=Object.create(null);
+  for(const name of solver.expressions){
+    if(Object.keys(suggestions).length>=120)break;
+    if(name.length<=128&&/^(?:jaw|brow|eye|cheek|tongue|mouth|nose|viseme_)/.test(name))suggestions[name]=name;
+  }
   for(const [n,names] of Object.entries(aliases)){
     const matches=[norm(n),...names.map(norm)];
     const shape=matches.map(k=>morphs.get(k)).find(Boolean);

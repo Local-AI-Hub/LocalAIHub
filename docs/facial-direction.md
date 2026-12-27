@@ -41,4 +41,14 @@ MCP actions previewDialogue and dialogue use projectId, revision and lines. The 
 ]
 ```
 
+## Prepare and calibrate a character
+
+**Character packages and wardrobe** offers **Prepare for facial animation on the copy**. The MCP equivalent is `hub_studio_generation` with action `packageCharacter` and `avatar: {"prepareFace":true}`. Existing bindings take precedence. Studio estimates missing jaw, brow, blink and lip shapes from vertices influenced by the mapped head. It assumes local Y up and positive Z forward. It selects one qualifying mesh, favoring head names and dense geometry. Use uncompressed, single-primitive geometry with a dedicated mesh instance and no embedded weight animation on that mesh. A poorly aligned head, hair or a mask may produce misplaced movement. The original file stays unchanged. This operation cannot create eye sockets, teeth or a mouth opening on an arbitrary closed mesh.
+
+In **Face rig and secondary controls**, inspect controls and check face and hand coverage. The `validate` action of `hub_facial_animation` tests control output, finger mappings and finite pose transforms. It cannot assess visible deformation on an imported actor. Preview a blink and a smile before saving a take.
+
+To calibrate, link a recording and select a range starting with a relaxed face followed by strong expressions. Choose **Learn from recording** or use `action: "calibrate"` with `neutralFrames` (default 5). Studio estimates the neutral median and expressive 95th percentile. Channels with less than 0.12 usable range retain raw tracking. A new calibration replaces the previous profile. Inspect or edit ranges with `controls` and `calibrate` using e.g. `calibration: {"jawOpen":{"neutral":0.1,"peak":0.8}}`. An empty object clears calibration. Include projectId, revision, objectId and the inclusive frame and end for video. Calibration affects future capture and combined performance drafts. Scripted speech keeps its authored levels. Package the selected actor to preserve its calibration.
+
+Expression balance (`asymmetry` from -1 to 1) favors the actor's left or right mouth, brow, cheek and nose controls. It leaves blinks and gaze alone. Timed voice cues also drive lip press, lower lip depression and upper lip lift when those channels exist. Native viseme mappings continue to take priority.
+
 Run `npm run verify:face-direction` for the local MCP and headless Blender test. It supplies synthetic tracker rows so calibration, missing samples and mouth closures are repeatable.

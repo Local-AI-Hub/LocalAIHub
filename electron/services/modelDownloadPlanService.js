@@ -15,6 +15,8 @@ const DIFFUSERS_COMPONENT_SEGMENTS = new Set([
   'tokenizer',
   'tokenizer_2',
   'unet',
+  'transformer',
+  'diffusion_models',
 ]);
 const DIFFUSERS_GENERIC_COMPONENT_FILE_PATTERN = /^(?:diffusion_pytorch_model|model|pytorch_model)(?:[._-][a-z0-9]+)*\.(?:safetensors|bin|pt|pth)$/i;
 const SUPPORT_SEGMENTS = new Set(['assets', 'asset', 'examples', 'example', 'images', 'image', 'media', 'previews', 'preview', 'samples', 'sample']);
@@ -534,6 +536,9 @@ function hasExplicitUpscalerContext(artifact) {
   ].filter(Boolean).join(' ').toLowerCase();
   return /(?:^|[\s_./-])(?:upscaler|upscale[_-]?models?|realesrgan|real-esrgan|esrgan|swinir|ultrasharp)(?:$|[\s_./-])/i.test(context);
 }
+function hasEmbeddedVae(name){
+  return /(?:baked[._ -]?vae|no[._ -]?vae|v\d+vae|(?:^|[._ -])(?:vae[._ -]?(?:swapped|baked|merged|included)|with[._ -]?vae)(?:[._ -]|$))/i.test(name);
+}
 function inferImageArtifact(artifact) {
   const relativePath = artifactPath(artifact);
   const fileName = artifactName(artifact);
@@ -552,9 +557,6 @@ function inferImageArtifact(artifact) {
   if (hasSupportPath(artifact) || DOCUMENTATION_FILE_PATTERN.test(relativePath) || CONFIG_ONLY_FILE_PATTERN.test(fileName) || IMAGE_FILE_PATTERN.test(fileName)) {
     return { rejected: true, artifactKind: 'support-file', artifactLabel: 'Support file', modelType: 'Support file', reason: 'Documentation, config, and preview files are supporting files, not runnable models.' };
   }
-  if (/(?:baked[_ -]?vae|no[_ -]?vae|vae[_ -]?included|v\d+vae)/i.test(fileName)) {
-    return { artifactKind: /inpaint/i.test(fileName) ? 'inpainting' : 'checkpoint', artifactLabel: 'Checkpoint', modelType: /inpaint/i.test(fileName) ? 'Inpainting' : 'Checkpoint' };
-  }
   if (combined.includes('controlnet') || /(?:^|[\\/])control[_-]?/.test(relativePath.toLowerCase())) return { artifactKind: 'controlnet', artifactLabel: 'ControlNet', modelType: 'ControlNet' };
   if (knownSize > 0 && knownSize < 1024 * 1024 && extension === '.safetensors' && !/embedding|textual[-_ ]?inversion/i.test(combined)) {
     return { rejected: true, modelType: 'Unverified weights', reason: 'These small weights may be an embedding or another component. Their model type needs verification before installation.' };
@@ -563,6 +565,9 @@ function inferImageArtifact(artifact) {
   if (combined.includes('lora') || combined.includes('locon')) return { artifactKind: 'lora', artifactLabel: 'LoRA', modelType: 'LoRA' };
   if (combined.includes('embedding') || combined.includes('textual inversion')) return { artifactKind: 'embedding', artifactLabel: 'Embedding', modelType: 'Embedding' };
   if (combined.includes('hypernetwork')) return { artifactKind: 'hypernetwork', artifactLabel: 'Hypernetwork', modelType: 'Hypernetwork' };
+  if (hasEmbeddedVae(fileName) && !pathSegments(artifact).some(s=>s==='vae'||s==='vaes') && !/^vae$/i.test(artifact.verifiedModelType||'')) {
+    return {artifactKind:/inpaint/i.test(fileName)?'inpainting':'checkpoint',artifactLabel:'Checkpoint',modelType:/inpaint/i.test(fileName)?'Inpainting':'Checkpoint'};
+  }
   if (combined.includes('vae')) return { artifactKind: 'vae', artifactLabel: 'VAE', modelType: 'VAE' };
   const isPytorchWeight = extension === '.pt' || extension === '.pth';
   const explicitType = String(artifact?.modelType || artifact?.type || artifact?.parentModelType || '').trim();
@@ -768,6 +773,7 @@ function ollamaTagPlan(name) {
 }
 
 module.exports = {
+  hasEmbeddedVae,
   annotateArtifactsForDownloadPlan,
   artifactPath,
   classifyArtifact,

@@ -1,3 +1,5 @@
+import studioModel from '../../electron/shared/studio.cjs';
+import * as THREE from 'three';
 import React,{useEffect,useState} from 'react';
 
 async function action(args){
@@ -112,8 +114,9 @@ export function Production({project,id,object,scene,run,setError,frame,setFrame}
       <label>Background<input type="color" defaultValue={project.background} key={project.background} onBlur={e=>{if(e.target.value!==project.background)scene({background:e.target.value});}}/></label>
       <Choose label="Add camera preset" rows={[{id:'front',name:'Front / layers'},{id:'three',name:'Three-quarter'},{id:'top',name:'Overhead'}]} choose={key=>{
         const camera=crypto.randomUUID();
-        const [position,rotation]=({front:[[0,-5,1],[90,0,0]],three:[[4,-4,4],[62,0,45]],top:[[0,0,7],[0,0,0]]})[key];
-        run('update',{operations:[{op:'add',type:'camera',id:camera,patch:{name:key+' camera',position,rotation}},{op:'scene',patch:{camera}}]},camera);
+        const [position,rotation]=({front:[[0,-5,1],[90,0,0]],top:[[0,0,7],[0,0,0]]})[key]||[];
+        const transform=key==='three'?studioModel.threeQuarter(project,frame,THREE):{position,rotation};
+        run('update',{operations:[{op:'add',type:'camera',id:camera,patch:{name:key+' camera',...transform}},{op:'scene',patch:{camera}}]},camera);
       }}/>
     </details>
     <details><summary>Assets & presets</summary>

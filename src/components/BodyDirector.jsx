@@ -3,7 +3,7 @@ import React,{useState} from 'react';
 const actions={walk:'Walk',run:'Run',turn:'Turn',sit:'Sit down',stand:'Stand up',reach:'Reach',carry:'Pick up and move',idle:'Idle',gesture:'Gesture',capture:'One camera',stereo:'Two cameras',refine:'Correct current plan'};
 const cameras=[{position:[0,-4,1],lookAt:[0,0,1],fov:60},{position:[4,0,1],lookAt:[0,0,1],fov:60}];
 export function BodyDirector({project,object,range,draft,perform,setError,crop,smoothing,pending}){
-  const [motion,choose]=useState('walk'),[opts,set]=useState({style:'normal',side:'right',distance:1,breathing:.35,balance:.5,confidence:.55,scale:1});
+  const [motion,choose]=useState('walk'),[opts,set]=useState({style:'normal',side:'right',distance:1,expressiveness:.7,breathing:.35,balance:.5,confidence:.55,scale:1});
   const [path,route]=useState(''),[hand,grip]=useState(''),[emotion,feel]=useState(''),[advanced,configure]=useState('');
   const [views,calibrate]=useState(cameras),[corrections,correct]=useState('');
   const field=(name,v)=>set(old=>({...old,[name]:v}));
@@ -72,6 +72,10 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
         {number('blendIn','Blend in frames',0,599,1,'0')}{number('blendOut','Blend back to original frames',0,599,1,'0')}
       </>}
       {flag('gestures','Add arm gesture')}
+      {flag('natural','Natural gait and gesture timing',true)}
+      {flag('assist','Limit poses and correct contact',['walk','run','turn','gesture'].includes(motion))}
+      {flag('coordinated','Coordinate face, gaze and posture')}
+      {number('expressiveness','Expressiveness',0,1)}
       {select('Fingers',hand,grip,['','relaxed','grip','point','pinch','peace','open','fist','capture'])}
       {select('Expression',emotion,feel,['','neutral','warm','concerned','focused','surprised'])}
       <details><summary>Corrections and combined performance</summary>

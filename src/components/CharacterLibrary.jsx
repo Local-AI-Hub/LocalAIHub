@@ -1,6 +1,7 @@
 import React,{useState,useEffect} from 'react';
 
 export function CharacterLibrary({job,object,filePath,invoke,request,setError}){
+  const [prepareFace,setPrepare]=useState(false);
   const [rows,list]=useState([]),[name,title]=useState(''),[skin,pickSkin]=useState('');
   async function refresh(){
     try{list((await invoke({action:'packages'})).packages);}
@@ -8,12 +9,14 @@ export function CharacterLibrary({job,object,filePath,invoke,request,setError}){
   }
   useEffect(()=>{if(job.status==='completed'&&job.avatar)refresh();},[job.id,job.status]);
   function save(input){
-    request('packageCharacter',{...input,...(name.trim()?{name}:{}),avatar:skin===''?{}:{skin:+skin}});
+    request('packageCharacter',{...input,...(name.trim()?{name}:{}),avatar:{prepareFace,...(skin===''?{}:{skin:+skin})}});
   }
   return <details onToggle={e=>{if(e.target.open)refresh();}}>
     <summary>Character packages and wardrobe</summary>
     <p>Use a rigged GLB, glTF or an actor from the scene. Each save creates a self-contained copy in Outputs.</p>
     <label>Package name<input value={name} maxLength={80} placeholder="Keep current name" onChange={e=>title(e.target.value)}/></label>
+    <label><input type="checkbox" checked={prepareFace} onChange={e=>setPrepare(e.target.checked)}/>Prepare for facial animation on the copy</label>
+    <p>Add missing basic expressions on a compatible forward-facing head. Inspect the copy before use.</p>
     <label>Skin index<input type="number" min="0" placeholder="Automatic" value={skin} onChange={e=>pickSkin(e.target.value)}/></label>
     {filePath&&<button onClick={()=>save({filePath})}>Package chosen model</button>}
     {object?.type==='skeleton'&&<button onClick={()=>save({objectId:object.id})}>Save selected actor</button>}

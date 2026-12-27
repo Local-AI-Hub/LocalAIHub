@@ -61,6 +61,27 @@ async function execute({node,input,dir,signal,progress,review}){
   const choice=await review(a,context);
   check(choice?.decision==='pass','Studio review was declined.');
  };
+ if(type==='photogrammetry'){
+  const images=input('images')?.items?.map(x=>x.artifact.filePath);
+  const result=await job({action:'photogrammetry',reconstruction:{images,focalPx:c.focalPx}});
+  const mesh=await modelArtifact(result.filePath,dir,result);
+  delete mesh.studio.units;
+  return finish({mesh,report:asReport(pick(result,['registration','inspection','textured','appearance','warnings','elapsedSeconds']))},
+   result.textured?'Textured mesh checked against photos.':'Saved geometry only. Texture unavailable. See the report.');
+ }
+ if(type==='depthShot'){
+  const result=await job({action:'parallax',filePath:input('image')?.filePath,reconstruction:{...c,depthPath:input('depth')?.filePath}});
+  return finish({video:await buildFileArtifact(result.videoPath,{kind:'video'}),
+   depthMap:await buildFileArtifact(result.depthPath,{kind:'image'}),
+   blend:await buildFileArtifact(result.blendPath,{kind:'file'}),report:asReport({...result.shot,warnings:result.warnings})});
+ }
+ if(type==='humanoitCharacter'){
+  const {filePath,fit}=await require('./humanoit').exportCharacter(dir,c,signal);
+  const packaged=await job({action:'packageCharacter',filePath});
+  const character=await modelArtifact(filePath,dir,packaged);
+  if(!packaged.rig?.passed)await accept(character,{studioWarnings:packaged.rig?.warnings||['Review Humanoit deformation.']});
+  return finish({character,report:asReport({...character.studio,fit})});
+ }
  if(type==='meshInput'){
   const mesh=await modelArtifact(c.filePath,dir);
   return finish({mesh,report:asReport(mesh.studio)});
@@ -70,6 +91,8 @@ async function execute({node,input,dir,signal,progress,review}){
   const images=input('images')?.items?.map(x=>x.artifact.filePath);
   async function generate(filePath){
    let args={filePath};
+   if(['meshCleanup','imageTo3D','batchImageTo3D'].includes(type))
+    args.refine=pick(c,Object.keys(require('../shared/assetRefinement.cjs').defaults));
    if(type==='meshCleanup'){
     Object.assign(args,pick(c,['weld','ratio','normalize','largest']),pick(extra,['smooth','material','color','metalness','roughness']),
       {action:'cleanup',repair:pick(c,['holes','smoothing','uv'])});
@@ -82,11 +105,11 @@ async function execute({node,input,dir,signal,progress,review}){
     const reconstruction={...pick(c,['isolation','depth','single']),threshold:c.threshold||extra.threshold,engine:multi||turn?'hull':c.engine};
     if(multi)Object.assign(reconstruction,{images,angles:c.angles?.length?c.angles:undefined});
     if(turn)Object.assign(reconstruction,pick(c,['count','start','duration','reverse']));
-    Object.assign(args,{action:turn?'turntable':'generate',reconstruction},pick(c,['environment','mode','resolution']),pick(extra,['ratio','weld','normalize','material','color','roughness','metalness']));
+    Object.assign(args,{action:turn?'turntable':'generate',reconstruction},pick(c,['environment','mode','resolution','bake']),pick(extra,['ratio','weld','normalize','material','color','roughness','metalness']));
    }
    const result=await job(args);
    const model=await modelArtifact(result.filePath,dir,result);
-   const report={...model.studio,...pick(result,['mesh','preparation','benchmark']),...pick(result.rig,['joints','passed','warnings','unweighted','deformations'])};
+   const report={...model.studio,...pick(result,['mesh','preparation','benchmark','bake','warnings','recordPath','rawPath','texturedPath','inspection','stages','highPath','photoPath','detailPath','quadPath','refinement']),...pick(result.rig,['joints','passed','warnings','unweighted','deformations'])};
    if(result.rig&&!result.rig.passed)await accept(model,{studioWarnings:result.rig.warnings||['Review deformation before use.']});
    return {model,report,cutout:result.cutoutPath};
   }
@@ -183,8 +206,8 @@ async function execute({node,input,dir,signal,progress,review}){
   }else result=await stage.action({...pick(c,['objectId','sourceId','start','end','at','rootScale','mapping','clip']),...ref(s),action:'transferMotion'});
   return saveScene(await open(s.id),result);
  }
- async function render(options){
-  const {key}=await produce('queue',options);
+ async function render(options,task='queue'){
+  const {key}=await produce(task,options);
   let last='';
   try{
    for(;;){
@@ -209,7 +232,7 @@ async function execute({node,input,dir,signal,progress,review}){
    check(['thumbnail','turntable'].includes(c.mode),'Choose a preview still or turntable.');
    await edit([add('model',input('mesh'))]);
   }
-  const quality={...pick(c,['engine','device','textureLimit','lod','denoise','qc','correct','passes']),...pick(extra,['threads','noise','blur','transparent','bounces'])};
+  const quality={...pick(c,['engine','device','textureLimit','lod','denoise','qc','correct','passes']),...pick(extra,['threads','noise','blur','transparent','bounces','subject'])};
   const row=await render({...pick(c,['mode','size','samples','start','end']),quality,name});
   const manifest=await file(row,'renderset');
   return finish({render:manifest,...await delivery(row,manifest)});
@@ -223,7 +246,13 @@ async function execute({node,input,dir,signal,progress,review}){
    return finish(outputs);
   }
   check(row.options.mode!=='blend','Review a rendered image or movie.');
-  if(c.correct||!row.review){
+  if(c.correct)check(s.revision===row.revision,'The render scene changed. Render a fresh copy before correction.');
+  if(c.correct&&row.review?.issues&&row.key){
+   const current=await produce('status',{key:row.key});
+   check(current.review?.file===row.review.file,'Choose the latest version of this reviewed render.');
+   row=await render({key:row.key},'repairFrames');
+   manifest=await file(row,'renderset');
+  }else if(!row.review){
    check(s.revision===row.revision,'The render scene changed. Render a fresh copy before reviewing.');
    row=await render({...row.options,quality:{...row.options.quality,qc:true,correct:c.correct}});
    manifest=await file(row,'renderset');

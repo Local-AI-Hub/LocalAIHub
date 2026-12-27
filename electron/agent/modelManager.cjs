@@ -12,7 +12,7 @@ function searchFilters(tool, config) {
 function removalId(tool, model) {
   return crypto.createHash('sha256').update(JSON.stringify([
     tool.id, model.id, model.path, model.invokeAiModelKey, model.packageManifestPath,
-    model.downloadIdentity, model.name, model.sizeBytes, model.modifiedAt,
+    model.downloadIdentity, model.name, model.sizeBytes, model.modifiedAt, model.pairedFiles,
   ])).digest('hex');
 }
 
@@ -91,6 +91,10 @@ function createModelManager({ models, listTools, hardware, storage, changed, wit
         repository: item.catalogRepositoryId, fileName: item.fileName, sizeBytes: item.sizeBytes,
         license: item.license, modelPageUrl: item.modelPageUrl, hardwareFit: item.hardwareFit, downloaded: item.downloaded, blockingReason: item.downloadPlan?.blockingReason,
         choices: getArtifactChoices(item).map((choice, index) => ({
+          artifactPath:choice.payload?.sourceArtifactPath||choice.artifactPath,
+          modelType:choice.payload?.modelType||choice.modelType,
+          versionId:choice.payload?.versionId, target:choice.payload?.downloadTarget,
+          requiredArtifacts:choice.payload?.downloadPlan?.requiredArtifacts,
           choiceIndex: index, label: choice.label, version: choice.versionLabel, sizeBytes: choice.sizeBytes,
           hardwareFit: choice.payload?.hardwareFit, diskWarning: choice.payload?.diskWarning,
           recommended: choice.recommended, disabled: choice.disabled, reason: choice.reason || undefined,

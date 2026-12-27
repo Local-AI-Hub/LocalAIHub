@@ -6,6 +6,12 @@ Local AI Hub is a Windows desktop application for installing, launching, monitor
 
 > Local AI Hub is under active development. Hardware support and tool behavior vary, and some features listed near the end of this README have not yet been validated with real hardware or provider accounts.
 
+## Studio and guided updates in 0.71.0
+
+See [photo reconstruction and depth shots](docs/studio-photo-tools.md), [asset refinement](docs/asset-refinement.md) and the [release notes](release-notes/v0.71.0.md) for setup and limitations.
+
+For guided updates such as OpenCode and GPT4All, finish setup in the vendor window. Check the taskbar if it opens behind the Hub. **Stop waiting** ends the Hub's verification without terminating setup. To cancel installation, also cancel in the installer itself. After a timeout or cancellation, finish or close any remaining setup windows and refresh the Library before retrying. An installer closing by itself does not confirm a version change.
+
 ## What Local AI Hub Does
 
 Local AI Hub provides a single Windows interface for:

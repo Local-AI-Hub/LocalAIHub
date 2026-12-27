@@ -2016,16 +2016,37 @@ function registerIpcHandlers() {
     }, 'Local AI Hub could not stop that tool.'),
   );
 
+  const activeUpdates = new Map();
+  ipcMain.handle('tools:cancel-update', (_event, { toolId }) =>
+    withPlainEnglishErrors(async () => {
+      const update = activeUpdates.get(toolId);
+      if (!update?.cancelable) return false;
+      update.controller.abort();
+      return true;
+    }, 'Could not stop waiting for setup.', { refreshMode: 'none' }),
+  );
+
   ipcMain.handle('tools:update', (_event, payload) =>
     withPlainEnglishErrors(async () => {
       const toolId = typeof payload === 'string' ? payload : payload?.toolId;
       const state = await buildAppState();
       const tool = toolLookup(toolId, state.tools);
-      await prepareToolForMaintenance(tool);
-
-      const updatedTool = await updateToolInstallation(tool, {
-        onProgress: (progressPayload) => sendUpdateProgress(progressPayload),
-      });
+      if (activeUpdates.has(tool.id)) throw new Error('An update is already in progress for this tool.');
+      const update = { controller: new AbortController(), cancelable: false };
+      activeUpdates.set(tool.id, update);
+      let updatedTool;
+      try {
+        await prepareToolForMaintenance(tool);
+        updatedTool = await updateToolInstallation(tool, {
+          signal: update.controller.signal,
+          onProgress: (progress) => {
+            update.cancelable = Boolean(progress.cancelable);
+            sendUpdateProgress(progress);
+          },
+        });
+      } finally {
+        activeUpdates.delete(tool.id);
+      }
       invalidateDiscoveryCache();
       invalidateModelInventoryCache(tool.id);
       await invalidateStatisticsIndexSections(['storage'], 'tool-updated', { toolId }).catch(() => null);
@@ -2653,6 +2674,24 @@ function registerIpcHandlers() {
     return {folderPath:result.filePaths[0]};
   },'Could not choose a package folder.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:proofCmyk',(_,args)=>withPlainEnglishErrors(()=>editorProjects.proofCmyk(args),'Could not preview this printer profile.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:humanoit',(event,args)=>withPlainEnglishErrors(async()=>{
+    const service=require('./services/humanoit');
+    if(args.action==='install')return require('./services/installerService').installHumanoit(args.installRoot,sendInstallProgress);
+    if(args.action==='link'){
+      const parent=BrowserWindow.fromWebContents(event.sender);
+      const selection=await dialog.showOpenDialog(parent,{title:'Choose trusted Humanoit 1.3.0 source. Hub will run code from this folder.',properties:['openDirectory']});
+      if(selection.canceled)return {canceled:true};
+      return service.action('link',selection.filePaths[0]);
+    }
+    if(args.action==='folder'){
+      const info=await service.action('status');
+      if(!info.bin||await shell.openPath(info.bin))throw Error('Could not open the Humanoit folder.');
+      return info;
+    }
+    const info=await service.action(args.action);
+    if(args.action==='launch')await shell.openExternal(service.address);
+    return info;
+  },'Could not access Humanoit. Check Library settings.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:blender',(event,args)=>withPlainEnglishErrors(async()=>{
     const service=require('./services/blenderService'),paths=getAppPaths();
     if(blenderJobs.busy() && ['disconnect','link','detect','install','inspect','render'].includes(args.action))
@@ -2771,6 +2810,13 @@ function registerIpcHandlers() {
     if(args.action==='secondary')return require('./services/secondaryMotion').action({...args.options,projectId:args.projectId,revision:args.revision});
     if(args.action==='hand')return require('./services/handAnimation').action({...args.options,projectId:args.projectId,revision:args.revision});
     if(args.action==='generation')return require('./services/studioGeneration').action({...args.options,projectId:args.projectId,revision:args.revision});
+    if(args.action==='studioExternal'){
+      const tools=require('./services/studioExternal');
+      if(args.unlink===true)return tools.link(args.kind,null);
+      const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{
+        title:'Link a trusted local installation for Studio',properties:['openDirectory']});
+      return pick.canceled?{canceled:true}:tools.link(args.kind,pick.filePaths[0]);
+    }
     if(args.action==='generationInput'){
       if(['views','video'].includes(args.kind)){
         const video=args.kind==='video';
@@ -3354,6 +3400,7 @@ app.whenReady()
     });
   });
 
+app.on('will-quit',()=>require('./services/humanoit').stop());
 app.on('before-quit', (event) => {
   if (shutdownComplete) {
     isQuitting = true;

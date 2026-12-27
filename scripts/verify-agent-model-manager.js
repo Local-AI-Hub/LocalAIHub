@@ -47,7 +47,8 @@ async function main() {
       return { items: [card], pagination: { nextPage: 2 }, settings: { private: 'secret' } };
     } }, listTools, hardware: async () => ({ vramMb: 6144 }), storage: async () => [{ freeBytes: 1024 }],
     changed: async (_tool, reason) => changes.push(reason), withIdlePipeline: fn => fn() });
-    const { dispatch } = createOperations({ modelManager, readConfig: async () => ({ hardware: { disks: [{ freeBytes: 3 }] } }), execution: { getActiveRunSnapshot: () => null }, listTools, listModels: models.listDownloadedModels, humanizeError: e => e.message });
+    const { dispatch } = createOperations({ modelManager,
+      editorInventory: async () => [{ id:'humanoit', installed:true }, { id:'blender', installed:false }], readConfig: async () => ({ hardware: { disks: [{ freeBytes: 3 }] } }), execution: { getActiveRunSnapshot: () => null }, listTools, listModels: models.listDownloadedModels, humanizeError: e => e.message });
     bridge = createBridge({ dispatch, descriptorPath, sanitizeError: error => error.message });
     await bridge.start();
     const call = (name, args) => callBridge(name, args, descriptorPath);
@@ -81,6 +82,9 @@ async function main() {
     assert.equal(fetched, 1);
     assert.equal(completed.progress.percent, 100);
     await assert.rejects(call('hub_model_install', { ...install, choiceIndex: 0 }), /another tool action/);
+    assert.deepEqual(await call('hub_models', { toolId:'humanoit' }), []);
+    await assert.rejects(call('hub_models', { toolId:'blender' }), /not installed/);
+    await assert.rejects(call('hub_models', { toolId:'missing' }), /not installed/);
     const [local] = await call('hub_models', { toolId: tool.id, limit: 1 });
     assert.equal(await fs.readFile(local.path, 'utf8'), 'test');
     assert.equal(local.fileName, 'alternate.pth');

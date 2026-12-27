@@ -313,6 +313,7 @@ function ModelCard({
             <span className="sr-only">Choose model artifact or version</span>
             <select
               className="store-input w-full"
+              title={selectedChoice?.label}
               onChange={(event) => onArtifactChange(item, event.target.value)}
               value={selectedChoice?.id || ''}
             >
@@ -360,7 +361,7 @@ function ModelCard({
 
       <details className="mt-3 rounded-2xl border border-white/10 bg-white/5 px-3 py-2 text-sm text-slate-300">
         <summary className="cursor-pointer text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Provenance, package, fit, and target details</summary>
-        <div className="mt-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+        <div className="model-details mt-3 grid gap-3">
           <div>
             <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Source</p>
             <p className="mt-1 text-sm font-medium text-white">{sourceLabel}</p>
@@ -604,9 +605,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
       setLoadingMore(true);
     } else {
       setBrowseLoading(true);
-      setRemoteItems([]);
-      setSelectedArtifactMap({});
-      setConflictMap({});
+      if(source!==catalogState.source)setRemoteItems([]);
       setPagination(EMPTY_PAGINATION);
       setRemoteCatalogPage(1);
       setCatalogState({ error: null, query, source });
@@ -658,6 +657,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
       logRendererActionDiagnostic('model-manager-search', 'success', { append, itemCount: nextItems.length, source, toolId });
       setRemoteItems((current) => (append ? mergeRemoteItems(current, nextItems) : nextItems));
       if (!append) {
+        setSelectedArtifactMap({});setConflictMap({});
         setCatalogState({ error: null, query, source });
       }
       if (inventoryRequestId === localRequestIdRef.current && inventoryVersion === inventoryVersionRef.current) {
@@ -1021,6 +1021,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
     const displayName = remoteItem?.name || model?.name || model?.fileName || 'this model';
     const toolName = selectedTool?.name || 'this tool';
     const deleteMessage =
+      model.pairedFiles ? `Delete both files for ${displayName} from Upscayl?\n${model.pairedFiles.join('\n')}` :
       selectedToolId === 'ollama'
         ? `Delete ${displayName} from ${toolName}? Local AI Hub will run ollama rm and remove the local model.`
         : selectedToolId === 'invokeai'
@@ -1094,7 +1095,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
         ? `No ${selectedSourceLabel} results matched "${emptyQuery}". Local AI Hub searched with the selected source and filters; try another source or a shorter model-family query.`
         : 'No catalog results matched this search. Try another query or filter.';
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
+    <section className="model-workspace flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
       <div className="panel flex-none p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -1120,15 +1121,15 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
               </p>
             )}
           </div>
-          <div className="grid min-w-[280px] flex-1 gap-2 sm:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-6">
-            <select className="store-input" onChange={(event) => applyToolDefaults(event.target.value)} value={selectedToolId}>
+          <div className="model-filters grid min-w-0 flex-1 gap-2">
+            <select aria-label="Model target" title={selectedTool?.name} className="store-input" onChange={(event) => applyToolDefaults(event.target.value)} value={selectedToolId}>
               {modelTools.map((tool) => (
                 <option key={tool.id} value={tool.id}>
                   {tool.name}
                 </option>
               ))}
             </select>
-            <select className="store-input" onChange={(event) => setSelectedSource(event.target.value)} value={selectedSource}>
+            <select aria-label="Catalog source" className="store-input" onChange={(event) => setSelectedSource(event.target.value)} value={selectedSource}>
               {sourceOptions.map((source) => (
                 <option key={source.id} value={source.id}>
                   {source.label}
@@ -1142,7 +1143,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
               </label>
             )}
             {filterOptionsVisible ? (
-              <select className="store-input" onChange={(event) => setModelType(event.target.value)} value={modelType}>
+              <select aria-label="Artifact type" className="store-input" onChange={(event) => setModelType(event.target.value)} value={modelType}>
                 {modelTypeOptions.map((option) => (
                   <option key={option.id} value={option.id}>
                     {option.label}
@@ -1151,7 +1152,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
               </select>
             ) : null}
             {taskOptionsVisible ? (
-              <select className="store-input" onChange={(event) => setTaskType(event.target.value)} value={taskType}>
+              <select aria-label="Task" className="store-input" onChange={(event) => setTaskType(event.target.value)} value={taskType}>
                 {taskOptions.map((option) => (
                   <option key={option.id} value={option.id}>
                     {option.label}
@@ -1159,7 +1160,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
                 ))}
               </select>
             ) : null}
-            <select className="store-input" onChange={(event) => setSort(event.target.value)} value={sort}>
+            <select aria-label="Sort results" title={SORT_OPTIONS.find(o=>o.id===sort)?.label} className="store-input" onChange={(event) => setSort(event.target.value)} value={sort}>
               {SORT_OPTIONS.map((option) => (
                 <option key={option.id} value={option.id}>
                   {option.label}
@@ -1235,7 +1236,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
                     <span className="status-pill border-white/10 bg-slate-950/40 text-slate-300">{model.modelType}</span>
                   </div>
                   {model.statusMessage ? <p className="mt-1 text-xs leading-5 text-amber-200">{model.statusMessage}</p> : null}
-                  <p className="mt-1 truncate text-xs leading-5 text-slate-400" title={model.relativePath || model.fileName}>{model.relativePath || model.fileName}</p>
+                  <p className="mt-1 truncate text-xs leading-5 text-slate-400" title={model.relativePath || model.fileName}>{model.relativePath || model.fileName}{model.pairedFiles?' + .param':''}</p>
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <p className="text-xs text-slate-300">{model.sizeBytes ? formatBytes(model.sizeBytes) : 'Unknown size'}</p>
                     <button
@@ -1260,7 +1261,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
           <div className="flex flex-none flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Remote catalog</p>
-              <h4 className="mt-1 text-lg font-semibold text-white">Available catalog results</h4>
+              <h4 className="mt-1 text-lg font-semibold text-white">Available catalog results</h4>{browseLoading&&<span role="status">Checking compatible files… {remoteItems.length>0?"Previous results shown.":""}</span>}
             </div>
             <div className="flex flex-wrap items-center justify-end gap-2">
               <p className="text-sm text-slate-400">{remoteItems.length} loaded</p>
@@ -1273,7 +1274,7 @@ export default function ModelManager({ isActive = true, tools, onToast }) {
               />
             </div>
           </div>
-          <div className="mt-3 grid min-h-0 flex-1 gap-3 overflow-y-auto pb-4 pr-1 2xl:grid-cols-2">
+          <div className="model-results mt-3 grid min-h-0 flex-1 gap-3 overflow-y-auto pb-4 pr-1 2xl:grid-cols-2" inert={browseLoading?'':undefined}>
             {remoteItems.length ? (
               pagedRemoteItems.map((item) => {
                 const selectedItem = buildSelectedCatalogItem(item, selectedArtifactMap[item.id]);

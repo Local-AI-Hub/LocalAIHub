@@ -8,7 +8,7 @@ const tasks={
  environment:{proxies:false,ambient:1,hdri:'',style:'standard',glow:false,outline:false,contrast:false,exposure:0},
  resetSurfaces:{},surface:{slot:-1,color:'#ab9276',metalness:0,roughness:.5,coat:0,glass:0,emission:0,texture:''},
  set:{steps:[{task:'room'},{task:'table'},{task:'light'},{task:'trees',position:[0,4,0]}]},camera:{avoid:true,travel:0,duration:72,span:2.4,height:1.45,fov:40,aperture:4},dialogue:{avoid:true,span:2.4,height:1.45,interval:72},cuts:{shots:[]},
- queue:{name:'Shot',mode:'sequence',size:720,start:0,end:23,samples:4,device:'cpu',engine:'cycles',threads:4,lod:1,textureLimit:1024,bounces:4,noise:.04,denoise:true,transparent:false,blur:false,passes:false,qc:true,correct:false},
+ queue:{name:'Shot',mode:'sequence',size:720,start:0,end:23,samples:4,device:'cpu',engine:'cycles',threads:4,lod:1,textureLimit:1024,bounces:4,noise:.04,denoise:true,transparent:false,blur:false,passes:false,qc:true,correct:false,subject:''},
  save:{name:'Continuity reference'}
 };
 const choices={device:['cpu','auto','cuda','optix','hip','oneapi','metal'],axis:['x','y','z'],kind:['AREA','POINT','SUN','SPOT'],style:['standard','toon','flat'],mode:['still','sequence','mp4','blend','turntable'],engine:['cycles','eevee']};
@@ -83,7 +83,7 @@ export default function StudioStage({project,id,run,setError,frame,end}){
    {Object.entries(values).map(([k,v])=>{
     const change=x=>set({...values,[k]:x});
     return <label key={k}>{({proxies:'Viewport proxy boxes',avoid:'Avoid blocked sightlines',steps:'Construction steps (JSON)',device:'Cycles device',keys:'Power [[frame, watts]]',shots:'Cuts [[frame, camera ID]]',slot:'glTF material index (−1 for all)',passes:'Multilayer EXR',qc:'Check frames',correct:'Correct exposure',lod:'Mesh ratio',hdri:'Local HDR / EXR path'})[k]||label(k)}
-     {k==='steps'||k==='shots'||k==='keys'?<textarea rows={k==='steps'?7:3} style={{width:'100%'}} value={v} onChange={e=>change(e.target.value)}/>:k==='target'?<select value={v} onChange={e=>change(e.target.value)}><option value="">Support surface</option>{project.objects.filter(o=>o.type==='box').map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>:
+     {k==='steps'||k==='shots'||k==='keys'?<textarea rows={k==='steps'?7:3} style={{width:'100%'}} value={v} onChange={e=>change(e.target.value)}/>:k==='subject'?<select value={v} onChange={e=>change(e.target.value)}><option value="">Camera tracking target</option>{project.objects.filter(o=>!['camera','light'].includes(o.type)).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>:k==='target'?<select value={v} onChange={e=>change(e.target.value)}><option value="">Support surface</option>{project.objects.filter(o=>o.type==='box').map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>:
       choices[k]?<select value={v} onChange={e=>change(e.target.value)}>{choices[k].map(x=><option key={x}>{x}</option>)}</select>:
       typeof v==='boolean'?<input type="checkbox" checked={v} onChange={e=>change(e.target.checked)}/>:
       <input style={{width:'100%'}} type={typeof v==='number'?'number':k==='color'?'color':'text'} step="any" value={v} onChange={e=>change(typeof v==='number'?+e.target.value:e.target.value)}/>}
@@ -98,6 +98,9 @@ export default function StudioStage({project,id,run,setError,frame,end}){
    {row&&<>
     <small style={{overflowWrap:'anywhere'}}>{row.message} {row.device} {row.total&&row.progress+'/'+row.total} {row.filePath||row.folder}</small>
     {row.review&&<small>{row.review.corrected} corrected · {row.review.issues} flagged · {row.review.frames.join(', ')}</small>}
+    {row.review?.reasons?.map(([f,flags])=><small key={f}>Frame {f} · {flags.join(', ')}</small>)}
+    {row.review?.checked>0&&<small>{row.review.checked} checked · {row.review.reused} reused</small>}
+    {row.status==='completed'&&row.review?.issues>0&&<button onClick={()=>execute('repairFrames',{key})}>Correct exposure and rerender flagged frames</button>}
     <button onClick={()=>execute('continuity',{key})}>Compare continuity</button><button onClick={()=>execute('restore',{key})}>Open state as copy</button>
     {['running','queued'].includes(row.status)?<button onClick={()=>execute('stop',{key})}>Stop</button>:row.options&&<>
      {row.status==='completed'&&row.options.mode!=='blend'&&<button onClick={()=>execute('clearCache',{key})}>Clear cached frames</button>}

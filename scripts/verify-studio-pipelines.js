@@ -59,6 +59,28 @@ async function test(root){
   }
   throw Error('Test timeout');
  }
+ if(process.env.HUB_HUMANOIT_TEST){
+  const hu=require('../electron/services/humanoit');
+  await hu.action('link',process.env.HUB_HUMANOIT_TEST);
+  assert((await hu.action('check')).ready);
+  const s=await run(make(['humanoitCharacter','meshOutput','studioAssembly','textOutput'],
+    [[0,'character',1,'mesh'],[0,'character',2,'actor'],[2,'report',3,'text']]));
+  const encoded=JSON.stringify(s);
+  assert(encoded.includes('jawOpen')&&encoded.includes('leftThigh'));
+  await hu.action('disconnect');
+  assert(!(await hu.action('status')).bin);
+  return;
+ }
+ if(process.env.HUB_GEOMETRY_FIXTURE){
+  const {source,photos,frameSpan}=await fs.readJson(process.env.HUB_GEOMETRY_FIXTURE);
+  const views=photos.map(({file,...v})=>({...v,filePath:file}));
+  const graph=make([['meshInput',{filePath:source}],['meshCleanup',{geometry:true,frameSpan,views,project:true,
+   target:15000,transfer:true,preset:'plastic'}],'meshOutput'],[[0,'mesh',1],[1,'mesh',2]]);
+  const result=await run(graph);
+  const encoded=JSON.stringify(result);
+  assert(encoded.includes('Geometry')&&encoded.includes('weightedGain')&&encoded.includes('PBR'));
+  return;
+ }
  const prop=path.join(root,'sample.glb'),actor=path.join(root,'rig.glb');
  function python(code,out){execFileSync(app.exe,['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-exit-code','1','--python-expr',code,'--',out],{windowsHide:true});}
  python("import bpy,sys; bpy.ops.export_scene.gltf(filepath=sys.argv[-1],export_format='GLB',export_cameras=False,export_lights=False)",prop);
@@ -89,10 +111,27 @@ bpy.ops.export_scene.gltf`).replace('export_animations=False','export_animations
  if(home){
   const p=draft('image-to-3d');
   p.nodes[0].config.filePath=process.env.HUB_GENERATION_TEST_IMAGE;
+  if(process.env.HUB_TEST_BAKE){
+    const imageNode=p.nodes.find(n=>n.type==='imageTo3D');
+    Object.assign(imageNode.config,{bake:true,engine:'triposr',resolution:96,mode:'lowVram',isolation:'alpha'});
+    if(process.env.HUB_TEST_REFINEMENT){
+      imageNode.config.project=true;
+      Object.assign(p.nodes.find(n=>n.type==='meshCleanup').config,{target:8000,transfer:true,preset:'ceramic',delight:.35});
+    }
+  }
   const before=new Set(await fs.readdir(root,{recursive:true}));
   await run(p);
   const outputs=(await fs.readdir(root,{recursive:true})).filter(f=>!before.has(f)&&/outputs[\\/].*\.glb$/i.test(f));
   assert(outputs.length);
+  if(process.env.HUB_TEST_BAKE){
+   for(const file of outputs.filter(f=>!/^Raw-/i.test(path.basename(f)))){
+     await require('../electron/services/studioRefinement').verifyTexture(path.join(root,file));
+     if(process.env.HUB_TEST_REFINEMENT){
+       const {model}=await require('../electron/services/studioMedia').media(path.join(root,file));
+       assert(model.materials[0].normalTexture&&model.materials[0].occlusionTexture);
+     }
+   }
+  }
   python(`import bpy,sys
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.gltf(filepath=sys.argv[-1])

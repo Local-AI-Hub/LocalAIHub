@@ -364,7 +364,7 @@ export default function App() {
   const currentResources = liveResources || appState.resources;
   const pipelineRunStatus = ['running', 'paused'].includes(activePipelineRun?.status) ? (activePipelineRun.status === 'paused' ? 'Paused' : 'Running') : '';
   const modelManagerCount = Number(appState.downloadedModelCount || 0);
-  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity,editorBins.blender),
+  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity,editorBins.blender,editorBins.humanoit),
     [tools,appState.manifests,editorBins]);
   const libraryItems = useMemo(
     () => [
@@ -1297,6 +1297,14 @@ export default function App() {
     }));
   }
 
+  async function stopUpdateWait(toolId) {
+    try {
+      await window.localAIHub.cancelToolUpdate({ toolId });
+    } catch (error) {
+      pushToast(error.message || 'Could not stop waiting for setup.', 'error');
+    }
+  }
+
   async function updateLibraryTool(toolId) {
     await runAction(`update:${toolId}`, () => window.localAIHub.updateTool({ toolId }));
   }
@@ -1661,7 +1669,7 @@ export default function App() {
         if(result.data.canceled)return;
         setEditorBins(old=>({...old,[toolId]:result.data.bin||''}));
         clearProgress(toolId);
-        if(result.data.bin)pushToast(darktableCatalog.editorName(toolId)+' is ready in Library.','success');
+        if(result.data.bin)pushToast(toolId==='humanoit'?'Humanoit linked. Check assets in Library settings.':darktableCatalog.editorName(toolId)+' is ready in Library.','success');
         return;
       }
       const preflightResult = await window.localAIHub.getToolInstallPreflight({
@@ -2214,7 +2222,7 @@ export default function App() {
           ) : activeTab === 'library' ? (
             <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden">
               <div className="flex-none space-y-3 overflow-y-auto pb-3 pr-1 [max-height:45vh]">
-                <ToolUpdatesPanel busyMap={busyMap} onUpdateTool={updateLibraryTool} summary={toolUpdateSummary} />
+                <ToolUpdatesPanel updateProgressMap={updateProgressMap} onStopWaiting={stopUpdateWait} busyMap={busyMap} onUpdateTool={updateLibraryTool} summary={toolUpdateSummary} />
 
               {activeCloudProvider ? (
                 <CloudChatPanel
@@ -2285,7 +2293,7 @@ export default function App() {
               ) : null}
               </div>
 
-              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2 pr-1 xl:overflow-hidden">
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto pb-2 pr-1">
                 {libraryCount ? (
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">{libraryCount} library items</p>
@@ -2298,7 +2306,7 @@ export default function App() {
                     />
                   </div>
                 ) : null}
-                <div className="grid min-h-0 gap-3 xl:flex-1 xl:grid-cols-2 xl:grid-rows-3">
+                <div className="catalog-shelf library-shelf">
                   {pagedLibraryItems.map((entry) => {
                     if (entry.type === 'provider') {
                       return (
@@ -2340,6 +2348,7 @@ export default function App() {
                         onToggleSettings={toggleLibraryToolSettings}
                         onUninstall={darktableCatalog.isEditorTool(tool.id)?()=>editorToolAction(tool.id,'disconnect'):uninstallLibraryTool}
                         onUpdate={updateLibraryTool}
+                        onStopWaiting={stopUpdateWait}
                         progress={progressMap[tool.id]}
                         runningUsageLabel={tool.status === 'running' ? runningUsageLabel : ''}
                         settingsOpen={settingsToolId === tool.id}
@@ -2446,7 +2455,7 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-y-auto pb-2 pr-1 xl:overflow-hidden">
+              <div className="mt-3 flex min-h-0 flex-1 flex-col overflow-y-auto pb-2 pr-1">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">{storeTools.length} Store results</p>
                   <PaginationControls
@@ -2457,7 +2466,7 @@ export default function App() {
                     totalCount={storeTools.length}
                   />
                 </div>
-                <div className="grid min-h-0 gap-3 xl:flex-1 xl:grid-cols-2 xl:grid-rows-3 2xl:grid-cols-3 2xl:grid-rows-2">
+                <div className="catalog-shelf store-shelf">
                   {storeTools.length ? (
                     pagedStoreTools.map((manifest) => darktableCatalog.isEditorTool(manifest.id)?(
                       <StoreCard key={manifest.id}
@@ -2485,6 +2494,7 @@ export default function App() {
                     ))
                   ) : (
                     <div className="rounded-[28px] border border-dashed border-white/15 bg-white/5 p-10 text-center text-slate-400 2xl:col-span-2">
+                      {availableStoreTools.length>0&&<button type="button" className="ghost-button mr-3" onClick={()=>{setStoreCategory('All categories');setStoreSearch('');}}>Clear filters</button>}
                       {availableStoreTools.length ? 'No tools match these filters. Try another search or category.' : appState.manifests?.length ? 'All available tools are installed. Open Library to manage them.' : 'The tool catalog is unavailable.'}
                     </div>
                   )}

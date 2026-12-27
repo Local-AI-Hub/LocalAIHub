@@ -23,14 +23,60 @@ async function test(root){
   execFileSync(blender.exe,['-b','--factory-startup','--disable-autoexec','--python-exit-code','1','--python-expr',
     'import bpy; bpy.ops.export_scene.gltf(filepath='+JSON.stringify(source)+',export_format="GLB",export_cameras=False,export_lights=False)'],{windowsHide:true});
   const before=await fs.readFile(source);
+  const inspect=await wait(await action({action:'inspect',filePath:source}));
+  assert.equal(inspect.status,'completed');
+  assert.equal(inspect.inspection.faces,12);
+  assert.equal(inspect.filePath,undefined);
   const job=await action({action:'cleanup',filePath:source,material:'solid',largest:true});
   await assert.rejects(action({action:'cleanup',filePath:source}),/current/);
   assert.equal((await wait(job)).status,'completed');
   assert(before.equals(await fs.readFile(source)));
+  const copy=await action({action:'status',jobId:job.id});
+  assert(before.equals(await fs.readFile(copy.rawPath)));
+  assert.notEqual(copy.rawPath,source);
+  assert((await action({action:'refinements'})).some(r=>r.id===job.id));
+  const refinement=require('../electron/services/studioRefinement');
+  const restored=await refinement.read(root,job.id);
+  assert.equal(restored.filePath,copy.filePath);
+  assert.equal(restored.rawPath,copy.rawPath);
+  assert.equal(restored.refinement.settings.material,'solid');
+  assert.equal(await refinement.read(root,'../other'),undefined);
+  await fs.appendFile(copy.rawPath,'changed');
+  const changed=await refinement.read(root,job.id);
+  assert(!changed.rawPath&&changed.filePath&&changed.warnings.some(s=>s.includes('changed')));
+  await assert.rejects(action({action:'import',variant:'raw',jobId:job.id,projectId:scene.id,revision:scene.revision}),/Complete a prop/);
+  await fs.writeFile(copy.rawPath,before);
+  const forbidden=path.join(root,'character.gltf');
+  for(const extra of [{skins:[{joints:[0]}]},{animations:[{}]},{meshes:[{primitives:[{targets:[{}]}]}]}]){
+    await fs.writeJson(forbidden,{asset:{version:'2.0'},nodes:[{}],...extra});
+    const rejected=await wait(await action({action:'cleanup',filePath:forbidden,refine:{transfer:true,target:500}}));
+    assert.equal(rejected.status,'failed');
+    assert.match(rejected.message,/static/);
+  }
+  for(const kind of ['inspect','cleanup']){
+    const failed=await wait(await action({action:kind,filePath:forbidden}));
+    assert.equal(failed.status,'failed');
+    assert.match(failed.message,/static/);
+  }
   await assert.rejects(action({action:'import',jobId:job.id,projectId:scene.id,revision:2}),/changed|Reload/);
   const added=await action({action:'import',jobId:job.id,projectId:scene.id,revision:scene.revision});
   assert.equal(added.objects.length,1);
   assert.deepEqual(added.missing,[]);
+  // Two closed solids with a nearly coincident edge. Welding the edge would
+  // give it four incident faces. The exact merge fallback must preserve both.
+  const thin=path.join(root,'near-edge.glb');
+  execFileSync(blender.exe,['-b','--factory-startup','--disable-autoexec','--python-exit-code','1','--python-expr',
+    `import bpy
+bpy.ops.wm.read_factory_settings(use_empty=True)
+for x in [0,2.00004]:
+    bpy.ops.mesh.primitive_cube_add(location=(x,x,0))
+    bpy.ops.object.shade_smooth()
+bpy.ops.export_scene.gltf(filepath=${JSON.stringify(thin)},export_format='GLB',export_normals=False,export_texcoords=False)`],{windowsHide:true});
+  const protectedMesh=await wait(await action({action:'cleanup',filePath:thin,material:'solid'}));
+  assert.equal(protectedMesh.status,'completed');
+  assert.equal(protectedMesh.mesh.nonManifold,0);
+  assert.equal(protectedMesh.mesh.faces,24);
+  assert.match(protectedMesh.mesh.warnings[0],/closed/);
   const cancel=await action({action:'cleanup',filePath:source});
   await action({action:'cancel',jobId:cancel.id});
   assert.equal((await wait(cancel)).status,'canceled');

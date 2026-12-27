@@ -320,7 +320,7 @@ function buildXfadeFilterComplex(visualItems, exportProfile, transitionPlan, aud
 }
 
 async function probeVideoFile(sourcePath) {
-  const result = await runCommand(resolveFfprobePath(), ['-v','error','-show_entries','stream=codec_type,width,height,avg_frame_rate,duration,nb_frames:stream_side_data=rotation:format=duration','-of','json', sourcePath], { timeoutMs: 30000 });
+  const result = await runCommand(resolveFfprobePath(), ['-v','error','-show_entries','stream=codec_type,width,height,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames:stream_side_data=rotation:format=duration','-of','json', sourcePath], { timeoutMs: 30000 });
   const metadata = JSON.parse(result.stdout);
   const video = metadata.streams?.find(stream => stream.codec_type === 'video');
   if (!video) throw new Error('The selected file has no readable video stream.');
@@ -328,7 +328,8 @@ async function probeVideoFile(sourcePath) {
   return {
     rotated: Math.abs(Number(video.side_data_list?.find(item => item.rotation != null)?.rotation) || 0) % 180 === 90,
     audioPresent: metadata.streams.some(stream => stream.codec_type === 'audio'),
-    durationSeconds: Number(video.duration) || Number(metadata.format?.duration) || 0,
+    durationSeconds: await require('./videoTiming').presentationDuration(sourcePath,video,metadata.format?.duration,resolveFfprobePath()),
+    nominalFps: String(video.r_frame_rate||'0/1').split('/').map(Number).reduce((a,b)=>a/b)||0,
     frameCount: Number(video.nb_frames) || null,
     fps: denominator ? numerator / denominator : 0,
     height: Number(video.height) || 0,

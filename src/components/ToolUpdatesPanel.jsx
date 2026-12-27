@@ -5,7 +5,7 @@ function isBusy(busyMap, key) {
   return Boolean(busyMap?.[key]);
 }
 
-function ToolUpdatesPanel({ busyMap, summary, onUpdateTool }) {
+function ToolUpdatesPanel({ busyMap, summary, onUpdateTool, updateProgressMap, onStopWaiting }) {
   const entries = (summary?.entries || []).filter((entry) => entry.updateAvailable);
   if (!entries.length) {
     return null;
@@ -33,6 +33,12 @@ function ToolUpdatesPanel({ busyMap, summary, onUpdateTool }) {
                 </p>
                 {entry.sourceLabel ? <p className="mt-1 text-[10px] uppercase tracking-[0.18em] text-slate-500">{entry.sourceLabel}</p> : null}
               </div>
+              {updateProgressMap?.[entry.toolId]?.cancelable && (
+                <div className="text-xs text-slate-300" role="status">
+                  <p>{updateProgressMap[entry.toolId].message}</p>
+                  <button className="ghost-button" type="button" onClick={() => onStopWaiting(entry.toolId)}>Stop waiting</button>
+                </div>
+              )}
               <button className="primary-button" disabled={busyMap[`update:${entry.toolId}`]} onClick={() => onUpdateTool(entry.toolId)} type="button">
                 {busyMap[`update:${entry.toolId}`] ? 'Updating...' : 'Update'}
               </button>
@@ -47,6 +53,7 @@ function ToolUpdatesPanel({ busyMap, summary, onUpdateTool }) {
 function areToolUpdatePropsEqual(prevProps, nextProps) {
   const prevEntries = prevProps.summary?.entries || [];
   return (
+    prevProps.updateProgressMap === nextProps.updateProgressMap &&
     prevProps.summary === nextProps.summary &&
     prevEntries.every(
       (entry) => isBusy(prevProps.busyMap, `update:${entry.toolId}`) === isBusy(nextProps.busyMap, `update:${entry.toolId}`),

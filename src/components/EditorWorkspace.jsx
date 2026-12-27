@@ -188,6 +188,8 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
       {navigation?<><button disabled={leaving} onClick={navigation.back}>← Back to Hub</button>
         <div className="editor-switch" aria-label="Workspace">{Object.entries(labels).map(([t,label])=><button key={t} disabled={leaving} aria-pressed={type===t}
           onClick={()=>{if(t!==type)leave(()=>navigation.select(t,''));}}>{label}</button>)}</div></>:<span>{labels[type]} pipeline review</span>}
+      {project?.blankCanvas&&type==='photoEditor'&&!recipe?.strokes?.length&&
+        <button className="editor-primary" disabled={locked} onClick={()=>action('relink')}>Import photo</button>}
       <details className="editor-project-menu" ref={menu}><summary title="Project menu"><span>{project?.name||'Project'}</span></summary>
         <div className="editor-popover">
           {navigation&&<button disabled={leaving} onClick={async()=>{
@@ -247,10 +249,17 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
       <h2>Save changes before leaving?</h2><label>Project name<input className="store-input" value={name} onChange={e=>setName(e.target.value)} maxLength={200}/></label>
       {error&&<p role="alert">{error}</p>}<footer><button disabled={acting} onClick={()=>setDestination(null)}>Cancel</button><button disabled={acting} onClick={()=>finishLeave(false)}>Discard changes</button><button disabled={acting||!name.trim()} className="editor-primary" onClick={()=>finishLeave(true)}>Save</button></footer></dialog>}
     {!project&&!error&&<p className="p-4">Opening project.</p>}
-    {project&&!project.missingSource&&<MediaEditReview key={project.asset.filePath} review={{artifact:{...project.asset,fileUrl:project.fileUrl},reviewContext:{editorType:project.type}}}
+    {project&&!project.missingSource&&<MediaEditReview saving={saving} key={project.id+project.asset.filePath} review={{artifact:{...project.asset,fileUrl:project.fileUrl},reviewContext:{editorType:project.type}}}
       project={project} openChild={navigation?async child=>{try{const {projectId}=await ready();navigation.enter(projectId,child);}catch(e){setError(e.message);}}:undefined}
       makeLinked={(ids,name)=>action('makeLinked',{layerIds:ids,name})} maskForSelection={async()=>call('captureFilterMask',await ready())} previewSelection={async()=>call('repairSelection',await ready())} repair={fields=>action('repair',{repair:fields})} cutout={async fields=>fields.operation==='exportChannel'?call('exportAlpha',{...await ready(),name:fields.name}):action('cutout',{cutout:fields})} analyze={async fields=>call('analyze',{...await ready(),...fields})} precision={op=>action('batch',{operations:[op]})} grading={async fields=>fields.action==='pickLut'?call('pickLut'):call('grading',{...await ready(),...fields})} interview={async fields=>fields.action==='projects'?call('list'):fields.childId?action(fields.action,{childId:fields.childId}):call('interview',{...await ready(),...fields})} repairCopy={(which,fields)=>action(which,fields)} prepareRange={async fields=>call('audition',{...await ready(),...fields})} onImportPhoto={path=>action('relink',path)} prepareFrame={async timeSeconds=>call('preview',{...await ready(),timeSeconds})}
-      prepareProxy={async size=>call('proxy',{...await ready(),size})} recipe={recipe} setRecipe={setRecipe} onGesture={active=>{editGroup.current=active?crypto.randomUUID():null;}}/>}
+      prepareProxy={async (size,signal)=>{
+        const args=await ready(),token=crypto.randomUUID();
+        if(signal.aborted)return;
+        const cancel=()=>call('proxy',{...args,token,cancel:true}).catch(()=>{});
+        signal.addEventListener('abort',cancel,{once:true});
+        try{return await call('proxy',{...args,size,token});}
+        finally{signal.removeEventListener('abort',cancel);}
+      }} recipe={recipe} setRecipe={setRecipe} onGesture={active=>{editGroup.current=active?crypto.randomUUID():null;}}/>}
   </Frame>;
 }
 

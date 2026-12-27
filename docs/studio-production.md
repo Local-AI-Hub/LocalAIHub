@@ -49,4 +49,12 @@ Run scripts/verify-studio-panels.js, scripts/verify-reconstruction.js and script
 - Hide a collection to exclude its children from collision, obstacle and sightline checks. Mute position layers before automatic placement. Removing a new transfer restores the previous grip range unless a later interaction conflicts. Older transfers lack the original end frame.
 - Use GLB or glTF for scene assets. Use Blender inspection and extraction for Blender files. During the current session, generation status and import can also address up to ten previous completed file jobs by ID. Retain output files for long-term reuse.
 
+## Frame checks and selective repair
+
+In Queue render enable Check frames. Choose a subject or use the active camera's tracking target. MCP uses `hub_studio_action` with action `production`, projectId, revision and a production object such as `{"task":"queue","mode":"sequence","start":0,"end":47,"quality":{"qc":true,"subject":"actor"}}`. Replace actor with an existing object ID. Cameras without an explicit or tracked subject still receive image checks. Automatic thumbnails and turntables skip subject framing checks.
+
+Blender projects the evaluated subject bounds and casts three sightlines to estimate obstruction. The review lists cropping, near edges, size, depth, missing geometry and possible blockers. Bounds can include empty corners and rays may hit transparent surfaces. Intentional close-ups and foreground objects can trigger warnings. The image checks use luminance, transparency, contrast, detail and a small spatial grid. Temporal comparisons stop at camera cuts. Flashes, intentional blur and fast movement can be flagged.
+
+Inspect the issue count and first 20 frame reasons in the render list. The published review.json includes per-frame flags, measurements and camera information. The repair button or `{"task":"repairFrames","key":"render-key"}` rechecks the cache, retries flagged frames once with exposure correction, and reuses complete unflagged frames. Cycles doubles the requested samples on retried frames up to 128. Isolated flashes use adjacent same-shot levels as a correction target. The new output is reviewed again. Previous published files remain available. Resume incomplete caches first. A changed scene needs a fresh queue entry. Repair never moves cameras or deletes scenery, so composition issues may remain.
+
 See [Studio in Pipelines](studio-pipelines.md) for automation and review.

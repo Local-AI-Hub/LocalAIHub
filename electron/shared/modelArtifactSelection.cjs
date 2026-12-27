@@ -25,6 +25,7 @@ function mergeArtifactChoice(item, selectedChoice) {
   return {
     ...item,
     ...payload,
+    compatibilityMessage: payload.downloadPlan ? payload.downloadPlan.blockingReason || payload.downloadPlan.warning || null : item.compatibilityMessage,
     artifactLabel: payload.artifactLabel || selectedChoice.artifactLabel || item.artifactLabel,
     artifactPath: payload.artifactPath || selectedChoice.artifactPath || item.artifactPath,
     artifactUrl: payload.artifactUrl || selectedChoice.artifactUrl || item.artifactUrl,

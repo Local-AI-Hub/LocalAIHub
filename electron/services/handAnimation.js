@@ -3,7 +3,7 @@ const {check,frame,last}=require('../shared/performance.cjs');
 const {create}=require('../shared/character.cjs');
 const {world}=require('./characterService');
 const fingers=['thumb','index','middle','ring','pinky'];
-const gestures={open:[0,0,0,0,0],fist:[.86,1,1,1,1],relaxed:[.3,.25,.36,.4,.5],point:[.5,0,1,1,1],pinch:[.72,.68,.15,.2,.27],grip:[.72,.75,.83,.86,.9],peace:[.6,0,0,1,1]};
+const gestures={thumbsUp:[0,1,1,1,1],hook:[.2,.83,.9,.87,.8],wave:[.18,.08,.11,.15,.2],open:[0,0,0,0,0],fist:[.86,1,1,1,1],relaxed:[.3,.25,.36,.4,.5],point:[.5,0,1,1,1],pinch:[.72,.68,.15,.2,.27],grip:[.72,.75,.83,.86,.9],peace:[.6,0,0,1,1]};
 function suggest(bones,side,wrist){
   const result={};
   const byId=new Map(bones.map(b=>[b.id,b]));
@@ -84,6 +84,10 @@ async function action(args){
       check(typeof a==='string'&&/^-?[xyz]$/.test(a),'Use x, y, z or a negative axis.');
       const v=[0,0,0];
       v['xyz'.indexOf(a.at(-1))]=+(bends[i][j]*strength*(a.startsWith('-')?-1:1)).toFixed(3);
+      if(action==='gesture'&&!j){
+        const opposition=i===0&&['grip','fist','pinch'].includes(gesture)?bends[i][j]*1.25:0;
+        v[a.endsWith('z')?0:2]=((args.spread??0)*[-24,-12,-3,6,15][i]+opposition)*(side==='left'?1:-1)*strength;
+      }
       rotations[id]=v;
     }));
     if(points&&args.wrist!==false&&!gripId&&wrist!=null&&map.index?.[0]!=null&&map.pinky?.[0]!=null){
@@ -111,12 +115,17 @@ async function action(args){
     ({keys,missing}=track(rows,{start,side,mirror:r.mirror,swap:args.swap,smoothing},make));
   }else{
     check(action==='gesture'&&Object.hasOwn(gestures,gesture),'Choose a gesture.');
+    const {diameter,closeFrames=0,spread=0,jointCurls={}}=args;
+    check(Number.isFinite(spread)&&Math.abs(spread)<=1&&Number.isInteger(closeFrames)&&closeFrames>=0&&closeFrames<=end-start,'Use spread from -1 to 1 and close the hand inside the frame range.');
+    check(diameter===undefined||(gesture==='grip'&&Number.isFinite(diameter)&&diameter>=.005&&diameter<=.2),'For a grip, use a diameter between 0.005 and 0.2 metres.');
+    check(jointCurls&&typeof jointCurls==='object'&&!Array.isArray(jointCurls)&&Object.entries(jointCurls).every(([f,v])=>
+      fingers.includes(f)&&Array.isArray(v)&&v.length===3&&v.every(x=>Number.isFinite(x)&&x>=0&&x<=1)),'Give three curl amounts from zero to one for each edited finger.');
     const bends=gestures[gesture].map((fallback,i)=>{
-      const curl=args.curls?.[fingers[i]]??fallback;
+      const curl=args.curls?.[fingers[i]]??(diameter===undefined?fallback:Math.min(1,fallback*1.26/(1+diameter*6)));
       check(Number.isFinite(curl)&&curl>=0&&curl<=1,'Keep each finger curl from 0 to 1.');
-      return (i?[74,98,65]:[36,57,68]).map(a=>a*curl);
+      return (i?[74,98,65]:[36,57,68]).map((a,j)=>a*(jointCurls[fingers[i]]?.[j]??curl));
     });
-    keys=[make(start,bends)];
+    keys=closeFrames?[make(start,bends.map(()=>[0,0,0])),make(start+closeFrames,bends)]:[make(start,bends)];
   }
   const contacts=[];
   if(gripId){

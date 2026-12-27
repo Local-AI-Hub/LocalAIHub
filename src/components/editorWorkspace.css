@@ -322,3 +322,21 @@ dialog.editor-frame[open] {display:flex}
 .shot-board select,.shot-board input{max-width:100%;margin-left:5px}
 .shot-board button[aria-pressed=true]{background:#155e75;outline:1px solid #67e8f9}
 .shot-board button{overflow-wrap:anywhere}
+
+.editor-frame > .editor-bar {position:relative;z-index:30;flex-shrink:0}
+.editor-bar .editor-project-menu > .editor-popover {max-height:min(64vh, 30rem);max-width:calc(100vw - 32px);overscroll-behavior:contain}
+.preview-state {display:block;background:#153540;color:#c5f6fc;padding:5px 10px;overflow-wrap:anywhere}
+.editor-monitor .preview-state {position:absolute;top:5px;left:5px;z-index:3;pointer-events:none;border-radius:5px}
+
+.editor-frame :is(.editor-transport,.timeline-tools,.editor-bar) :is(button,select,summary) {
+  min-height:30px;min-width:30px;line-height:1.35;
+}
+.editor-frame .editor-transport {color:#d4e4ef;gap:6px;flex-wrap:wrap}
+.editor-frame .track-heading,.editor-frame .sequence-ruler {color:#d6e7f0}
+.editor-frame .editor-properties label {color:#c3d7e4}
+.editor-frame .preview-state {flex:none;max-width:100%;line-height:1.4}
+@media (max-height:640px) {
+  .editor-frame .editor-bar {gap:4px;padding:4px 8px}
+  .editor-frame .editor-transport {padding:4px 8px;max-height:18vh;overflow:auto}
+  .editor-frame .editor-bar .editor-popover {max-height:60vh}
+}

@@ -22,7 +22,7 @@ const {
   isPathInside: isPathInsideSafe,
 } = require('./pathSafetyService');
 const { getToolManifest } = require('./toolRegistry');
-const { annotateArtifactsForDownloadPlan, artifactPath, createModelDownloadPlan, createUpscaylPackagePlans, ollamaTagPlan } = require('./modelDownloadPlanService');
+const { hasEmbeddedVae, annotateArtifactsForDownloadPlan, artifactPath, createModelDownloadPlan, createUpscaylPackagePlans, ollamaTagPlan } = require('./modelDownloadPlanService');
 const { listStableDiffusionApiCheckpoints } = require('./workflowToolService');
 const { isToolActive, isToolReady, launchToolFromUserAction, stopTool } = require('./processService');
 const { getResolvedToolState } = require('./toolStateService');
@@ -286,7 +286,7 @@ const MODEL_DOWNLOAD_ACTIVE_BY_ID = new Map();
 const MODEL_DOWNLOAD_CANCEL_CODE = 'MODEL_DOWNLOAD_CANCELLED';
 const HF_SORT_MAP = {
   'most-downloaded': 'downloads',
-  newest: 'created_at',
+  newest: 'createdAt',
   'highest-rated': 'likes',
 };
 const CIVITAI_SORT_MAP = {
@@ -826,6 +826,7 @@ function inferRuntimeModelFamily(item = {}) {
   const modelType = normalizeModelType(item.modelType);
   if (['LoRA', 'VAE', 'ControlNet', 'Upscaler', 'Embedding', 'Hypernetwork'].includes(modelType)) return 'accessory';
   const baseModel = String(item.baseModel || '').toLowerCase();
+  if (/qwen|z-image|hunyuan|auraflow|pixart/.test(baseModel)) return 'unknown';
   if (/^sd[ _-]?1[ ._-]?5(?:\b|$)/.test(baseModel)) return 'sd15';
   if (/sdxl|pony|illustrious/.test(baseModel)) return 'sdxl';
   if (/flux|^sd[ _-]?3/.test(baseModel)) return 'flux-sd3';
@@ -861,10 +862,6 @@ function inferRuntimeModelFamily(item = {}) {
   }
   if (/audio|speech|musicgen|bark|whisper|rvc|voice conversion/.test(text)) {
     return 'audio';
-  }
-  const sizeMb = bytesToMb(Number(item.sizeBytes || 0));
-  if (['Checkpoint', 'Inpainting'].includes(modelType)) {
-    return sizeMb >= 6144 ? 'sdxl' : 'sd15';
   }
   return 'unknown';
 }
@@ -960,6 +957,9 @@ function buildHardwareFit(itemOrSizeBytes, toolOrHardware, hardwareOrRequirement
     };
   }
   const runtimeProfile = imageRuntimeProfile(item, tool);
+  if (!runtimeProfile && ['Checkpoint','Inpainting'].includes(normalizeModelType(item.modelType))) {
+    return { label:'Unknown', tone:'neutral', message:'Architecture or runtime support is unverified. File size alone cannot predict graphics memory use.' };
+  }
   if (runtimeProfile?.label === 'support model') {
     return {
       label: 'Unknown',
@@ -1191,6 +1191,8 @@ function buildHuggingFaceArtifactChoice(detail, file, tool, options = {}) {
       artifactKind: file?.artifactKind || null,
       artifactLabel: file?.artifactLabel || plan?.artifactLabel || modelType,
       catalogRepositoryId: detail?.id,
+      catalogContext: 'Selected artifact: ' + (isPackagePlan ? plan.packageRoot || fileName : artifactPathValue),
+      baseModel: detail?.cardData?.base_model || detail?.config?.diffusers?._class_name || null,
       downloadIdentity: identity,
       downloadPlan: serializeDownloadPlan(plan, targetDirectory),
       downloadUrl: isPackagePlan ? null : buildHuggingFaceResolveUrl(detail?.id, artifactPathValue),
@@ -1271,6 +1273,7 @@ function buildCivitaiArtifactChoice(model, entry, tool, options = {}) {
       catalogModelId: model?.id ? String(model.id) : null,
       catalogVersionId: entry?.version?.id ? String(entry.version.id) : null,
       catalogVersionLabel: versionLabel,
+      catalogContext: 'Selected version: ' + versionLabel + ' | Artifact: ' + fileName,
       baseModel: entry?.version?.baseModel || null,
       downloadIdentity: identity,
       downloadPlan: serializeDownloadPlan(plan, targetDirectory),
@@ -1696,6 +1699,8 @@ function inferLocalFileModelType(tool, fullPath, directory, modelTypes = [], met
     if (type === 'Checkpoint') {
       continue;
     }
+    if(type==='VAE'&&allowedTypes.includes('Checkpoint')&&hasEmbeddedVae(path.basename(fullPath))&&
+      !/(?:^|[\\/])vaes?[\\/]/i.test(relativePath))continue;
     if (localPathHasTypeEvidence(type, context)) {
       return type;
     }
@@ -1785,6 +1790,17 @@ async function listLocalFileModels(tool, options = {}) {
         sourceName: metadata?.source || 'local',
         toolId: tool.id,
       });
+    }
+  }
+  if(tool.id==='upscayl'){
+    const files=new Map(localModels.filter(m=>!m.packageManifestPath).map(m=>[m.path.toLowerCase(),m]));
+    for(const model of files.values()){
+      if(!/\.bin$/i.test(model.path))continue;
+      const peer=files.get(model.path.toLowerCase().slice(0,-4)+'.param');
+      if(!peer)continue;
+      model.pairedFiles=[model.path,peer.path];
+      model.sizeBytes+=peer.sizeBytes;
+      localModels.splice(localModels.indexOf(peer),1);
     }
   }
   return localModels.sort((left, right) => left.name.localeCompare(right.name));
@@ -2656,6 +2672,19 @@ function inferHuggingFaceType(detail, fileEntry) {
   const tasks = detail.pipeline_tag ? [detail.pipeline_tag] : detail.tags || [];
   if (/\.(?:safetensors|bin|pt|pth|ckpt)$/i.test(fileEntry?.rfilename || '') && tasks.some(task => HF_LANGUAGE_TASK.test(task))) {
     return 'Language model';
+  }
+  // A mixed model repository can tag every file as a LoRA or a VAE.
+  // Prefer the component directory and pipeline index to repository-wide hints.
+  const parts=String(fileEntry?.rfilename||'').toLowerCase().split('/');
+  const leaf=parts.pop();
+  const categories={vae:'VAE',vaes:'VAE',lora:'LoRA',loras:'LoRA',embeddings:'Embedding',controlnet:'ControlNet',checkpoints:'Checkpoint'};
+  const folder=parts.reverse().find(p=>Object.hasOwn(categories,p));
+  const pipeline=detail.config?.diffusers?._class_name||detail.config?._class_name;
+  if(/\.(safetensors|ckpt|bin|pth|pt)$/i.test(leaf)){
+    if(folder)return categories[folder];
+    if(!parts.length&&/\.(safetensors|ckpt)$/.test(leaf)&&
+      hasEmbeddedVae(leaf)&&
+      (pipeline||detail.siblings?.some(s=>s.rfilename==='model_index.json')))return 'Checkpoint';
   }
   const combined = [detail.pipeline_tag || '', ...(detail.tags || []), fileEntry?.rfilename || '']
     .join(' ')
@@ -3750,6 +3779,7 @@ function buildHuggingFaceRepositoryResult(detail, file, tool, downloadedLookup, 
       catalogEntityType: isPackagePlan ? 'package' : 'repository',
       catalogContext: isPackagePlan ? (plan.artifactLabel + ': ' + (plan.packageRoot || fileName)) : (file.rfilename ? `Primary artifact: ${file.rfilename}` : null),
       catalogRepositoryId: detail.id,
+      baseModel: detail.cardData?.base_model || detail.config?.diffusers?._class_name || null,
       catalogRequirements,
       description: buildHuggingFaceDescription(detail),
       downloaded: isDownloadedMatch(downloadedLookup, [identity]),
@@ -3792,6 +3822,7 @@ function buildHuggingFaceBlockedRepositoryResult(detail, plan, tool, hardwareCon
       catalogEntityType: 'repository',
       catalogContext: 'No compatible primary artifact found for this target.',
       catalogRepositoryId: detail.id,
+      baseModel: detail.cardData?.base_model || detail.config?.diffusers?._class_name || null,
       catalogRequirements,
       description: buildHuggingFaceDescription(detail),
       downloaded: false,
@@ -4010,6 +4041,7 @@ async function searchHuggingFaceCatalog(tool, options, downloaded, hardware, log
 }
 
 async function searchHuggingFaceModels(tool, browseOptions, downloadedLookup, hardwareContext, logger) {
+  const previewDetails=new Map();
   const modelItems = [];
   const artifactItems = [];
   const blockedItems = [];
@@ -4171,7 +4203,7 @@ async function searchHuggingFaceModels(tool, browseOptions, downloadedLookup, ha
           ),
         );
         const primaryFile = compatibleFiles[selectedIndex];
-        const previewUrl = await resolveHuggingFacePreview(detail, logger);
+        const previewUrl = null; previewDetails.set(detail.id, detail);
         if (!isDefaultSeedDetail) {
           sawNonSeedCompatibleModel = true;
         }
@@ -4184,7 +4216,7 @@ async function searchHuggingFaceModels(tool, browseOptions, downloadedLookup, ha
           if (!isDefaultSeedDetail) {
             sawNonSeedCompatibleModel = true;
           }
-          const previewUrl = await resolveHuggingFacePreview(detail, logger);
+          const previewUrl = null; previewDetails.set(detail.id, detail);
           blockedItems.push(buildHuggingFaceBlockedRepositoryResult(planningDetail, plan, tool, hardwareContext, catalogRequirements, previewUrl));
         }
       }
@@ -4201,6 +4233,14 @@ async function searchHuggingFaceModels(tool, browseOptions, downloadedLookup, ha
     rawCursor = nextCursor;
   }
   const items = mergeCatalogSearchItems([...getCatalogSearchGroups(modelItems, artifactItems, fileLevelSearch), blockedItems], browseOptions.limit);
+  // Resolve optional README artwork only for visible cards, in rank order.
+  for(let i=0;i<items.length;i+=4){
+    throwIfModelBrowseCanceled();
+    await Promise.all(items.slice(i,i+4).map(async item=>{
+      const detail=previewDetails.get(item.catalogRepositoryId);
+      if(detail)item.previewUrl=await resolveHuggingFacePreview(detail,logger);
+    }));
+  }
   const suppressSeedOnlyLoadMore = defaultSeedModelIds.size > 0 && items.length > 0 && !sawNonSeedCompatibleModel && !nextCursor?.startsWith('localaihub-results:');
   return {
     items,
@@ -6799,6 +6839,34 @@ async function deleteModelUncached(tool, payload) {
   }
   if (payload.packageManifestPath) {
     return deletePackageModel(tool, payload);
+  }
+  if(tool.id==='upscayl' && /\.(bin|param)$/i.test(payload.path||'')){
+    // Never take deletion paths from a renderer-provided array.
+    const item=(await listLocalFileModels(tool)).find(m=>m.path===payload.path||m.pairedFiles?.includes(payload.path));
+    if(!item)throw Error('Refresh the model list before removing this file.');
+    if(item.pairedFiles){
+      if(JSON.stringify(item.pairedFiles)!==JSON.stringify(payload.pairedFiles))
+        throw Error('Refresh the inventory and confirm removal of both Upscayl files.');
+      const root=getTargetDirectory(tool,item.modelType,item),moved=[];
+      try{
+        for(const file of item.pairedFiles){
+          await assertSafeModelOperationPath(root,file);
+          if(!(await fs.lstat(file)).isFile())throw Error('Refresh the model list and check both files.');
+          const staged=file+'.removing-'+require('crypto').randomUUID();
+          await fs.rename(file,staged);
+          moved.push([file,staged]);
+        }
+      }catch(error){
+        for(const [file,staged] of moved.reverse())await fs.move(staged,file,{overwrite:false});
+        throw error;
+      }
+      for(const [file,staged] of moved){
+        await removeSafeModelPath(root,staged);
+        await removeSafeModelPath(root,getModelMetadataPath(file)).catch(()=>null);
+      }
+      return {message:'Both Upscayl model files were removed.'};
+    }
+    if(payload.pairedFiles)throw Error('The model files changed. Refresh the inventory first.');
   }
   const resolvedPath = path.resolve(payload.path || '');
   const targetDirectory = getTargetDirectory(tool, payload.modelType, payload);

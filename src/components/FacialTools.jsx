@@ -67,7 +67,8 @@ export function FacialTools({reload,crop,smoothing,project,object,targets,range,
   const [interval,repeat]=useState(Math.round(project.fps*3.6)),[duration,setDuration]=useState(Math.max(2,Math.round(project.fps*.16)));
   const [x,setX]=useState(0),[y,setY]=useState(0),[targetId,track]=useState('');
   const audio=useRef(null);
-  const query=(action,args={})=>invoke('facial',{options:{action,objectId:object.id,frame:start,end,strength,...args}});
+  const [bias,setBias]=useState(0);
+  const query=(action,args={})=>invoke('facial',{options:{action,objectId:object.id,frame:start,end,strength,asymmetry:bias,...args}});
   const refresh=()=>query('expressions').then(v=>setPresets(v.presets)).catch(e=>setError(e.message));
   useEffect(()=>{refresh();},[]);
   useEffect(()=>{setCues(editing?.cues||[]);},[start,end,editing?.id,editing?.cues]);
@@ -100,7 +101,7 @@ export function FacialTools({reload,crop,smoothing,project,object,targets,range,
       <p>Draft frames {start}–{end}. Check and apply the plan below before drafting another layer.</p>
       {slider('Strength',strength,setStrength)}
       <textarea value={mapping} onChange={e=>setMapping(e.target.value)} placeholder='{"eyeBlinkLeft":"Blink.L"}' aria-label="Facial shape mapping"/>
-      <FaceDirector {...{project,object,mapping,setMapping,query,onDraft,setError,voice,offset,cues,setCues,range,reload,targetId,x,y,crop,smoothing}}/>
+      <FaceDirector {...{bias,setBias,project,object,mapping,setMapping,query,onDraft,setError,voice,offset,cues,setCues,range,reload,targetId,x,y,crop,smoothing}}/>
       <details><summary>Expressions</summary>
         <select aria-label="Expression preset" value="" onChange={e=>setWeights(presets.find(p=>p.id===e.target.value).weights)}>
           <option disabled value="">Load expression</option>{presets.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}

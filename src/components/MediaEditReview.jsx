@@ -17,12 +17,14 @@ import PhotoLayout,{cropFromCorners} from './PhotoLayout';
 import {DeliveryControls,FinishControls,FinishedSource} from './EditorDelivery';
 import SceneTimeline from './SceneTimeline';
 
-export default function MediaEditReview({ review, recipe, setRecipe, onGesture, project, onImportPhoto, cutout, repair, previewSelection, openChild, makeLinked, maskForSelection, analyze, precision, grading, interview, repairCopy, prepareRange, prepareProxy, prepareFrame }) {
+export default function MediaEditReview({ saving, review, recipe, setRecipe, onGesture, project, onImportPhoto, cutout, repair, previewSelection, openChild, makeLinked, maskForSelection, analyze, precision, grading, interview, repairCopy, prepareRange, prepareProxy, prepareFrame }) {
   const { editorType } = review.reviewContext;
   const photo = editorType === 'photoEditor';
   const video = review.artifact.kind === 'video';
   const complex=photo&&(compositeSpec.advanced(recipe)||recipe.strokes?.some(design.special));
-  const compositePreview=useCompositePreview(project,complex);
+  const [cropError,setCropError]=useState('');
+  React.useEffect(()=>setCropError(''),[project?.id,recipe.crop]);
+  const compositePreview=useCompositePreview(project,complex,saving);
   const [panel,setPanel]=useState('Layers');
   const [tool, setTool] = useState('Select');
   const [color, setColor] = useState('#378a84');
@@ -237,7 +239,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
   const draft=gesture&&drawing?{shape:tool.toLowerCase(),points:tool==='Brush'?gesture:[gesture[0],gesture.at(-1)],color,width}:null;
   const strokes=photo&&draft?[...recipe.strokes,draft]:recipe.strokes;
   const layoutProps={recipe,setRecipe,w,h,ratio,setRatio,snap,setSnap,align,report:setError};
-  if(!photo && recipe.timeline)return <SceneTimeline interview={interview} repairCopy={repairCopy} grading={grading} precision={precision} prepareRange={prepareRange} recipe={recipe} setRecipe={setRecipe} project={project} prepareProxy={prepareProxy} prepareFrame={prepareFrame}/>;
+  if(!photo && recipe.timeline)return <SceneTimeline key={project?.id} interview={interview} repairCopy={repairCopy} grading={grading} precision={precision} prepareRange={prepareRange} recipe={recipe} setRecipe={setRecipe} project={project} prepareProxy={prepareProxy} prepareFrame={prepareFrame}/>;
   function dropImages(event,layersOnly=false){
     const asset=project?.media?.find(a=>a.id===event.dataTransfer.getData(assetDrag));
     if(!photo||(!asset&&!event.dataTransfer.files.length))return;
@@ -253,7 +255,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
         <PhotoRail repair={!!repair} tool={tool} choose={choose} eyedropper={eyedropper}/>
         <div className="photo-tool-options">
           {project?.blankCanvas&&<button className="editor-primary" onClick={()=>onImportPhoto()}>Import photo</button>}
-          {tool==='Crop'?<><PhotoLayout {...layoutProps} cropOnly/><button onClick={()=>setRecipe(r=>({...r,crop:mediaEdits.defaults.photoEditor.crop}))}>Reset crop</button></>:
+          {tool==='Crop'?<><PhotoLayout {...layoutProps} cropOnly report={setCropError}/>{cropError&&<span role="alert">{cropError}</span>}<button onClick={()=>{setCropError('');setRecipe(r=>({...r,crop:mediaEdits.defaults.photoEditor.crop}));}}>Reset crop</button></>:
             <strong>{tool==='Pan'?'Hand':tool}</strong>}
           {tool==='Path'&&<><small>Click to add an anchor. Drag for handles.</small>
             <button disabled={nodes.length<2} onClick={()=>finishPath(false)}>Finish open</button>
@@ -271,7 +273,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
           <button aria-pressed={light} onClick={()=>setLight(!light)}>{light?'Light':'Dark'} backdrop</button>
           <button disabled={tool==='Repair'} aria-pressed={resultView} onClick={()=>setResultView(!resultView)}>Output layout</button>
         </div></>}
-      {complex&&(compositePreview.error||!compositePreview.url)&&<small role="status">{compositePreview.error||'Rendering composite preview…'}</small>}
+      {complex&&(compositePreview.error||compositePreview.pending)&&<small className="preview-state" role="status">{compositePreview.error||'Preparing composite…'} {compositePreview.url?'Showing previous preview.':'Showing base layers.'}</small>}
       <div ref={viewport} className="editor-viewport">
       <div style={photo&&viewWidth&&!resultView?{width:'max-content',boxSizing:'content-box',padding:'25vh 50%'}:undefined}>
       <div ref={art} hidden={photo&&resultView} className="relative mx-auto overflow-hidden bg-black" style={{ backgroundColor:photo?backgroundColor:undefined,aspectRatio: w+'/'+h, width:photo&&viewWidth?viewWidth:'min(100%, '+(100*w/h)+'cqh)' }}>
@@ -292,7 +294,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
           } if(cursor.current){const [x,y]=point(e);cursor.current.setAttribute('cx',x*w);cursor.current.setAttribute('cy',y*h);cursor.current.style.visibility='visible';} if(pan.current){viewport.current.scrollTo(pan.current.left+pan.current.x-e.clientX,pan.current.top+pan.current.y-e.clientY);return;} if(drag.current){moveLayer(e);return;} if (gesture) { const p=point(e);if(samples.current)samples.current.push(design.sample(e)??1); setGesture(g => !g ? null : ['Brush','Mask'].includes(tool) ? [...g,p] : [g[0],p]); } }}
           onPointerCancel={() => {penDown.current=false;pan.current=null;drag.current=null;onGesture(false);setGesture(null);}} onPointerUp={endGesture}>
           {complex&&compositePreview.url&&<image href={compositePreview.url} width={w} height={h} preserveAspectRatio="none"/>}
-          <g style={{isolation:'isolate'}} opacity={complex?0:1}>
+          <g style={{isolation:'isolate'}} opacity={complex&&compositePreview.url?0:1}>
           <FinishedSource showMask={tool==='Mask'&&showMask} url={review.artifact.fileUrl} w={w} h={h} adjustments={recipe.adjustments} effects={recipe.sourceEffects} opacity={recipe.sourceOpacity??1}/>
           {strokes.map((s,i)=><LayerDrawing key={s.id||i} layer={s} w={w} h={h} selected={selected===s.id&&tool==='Select'} select={e=>startMove(e,s)} endpoint={(e,n)=>startMove(e,s,n)}/>)}
           </g>
@@ -319,7 +321,7 @@ export default function MediaEditReview({ review, recipe, setRecipe, onGesture, 
         return <svg style={{backgroundColor:recipe.delivery?.format==='jpeg'?'white':backgroundColor,aspectRatio:(recipe.delivery?.width??canvas.width)+'/'+(recipe.delivery?.height??canvas.height)}} className="mx-auto max-h-[100cqh] max-w-full" width={recipe.delivery?.width??canvas.width} height={recipe.delivery?.height??canvas.height} preserveAspectRatio="none" viewBox={'0 0 '+canvas.width+' '+canvas.height}>
           <svg x={(canvas.width-image.width)/2} y={(canvas.height-image.height)/2} width={image.width} height={image.height} viewBox={[c.x*w,c.y*h,c.width*w,c.height*h].join(' ')} preserveAspectRatio="none" overflow="hidden">
             {complex&&compositePreview.url&&<image href={compositePreview.url} width={w} height={h} preserveAspectRatio="none"/>}
-            <g style={{isolation:'isolate'}} opacity={complex?0:1}><FinishedSource url={review.artifact.fileUrl} w={w} h={h} adjustments={recipe.adjustments} effects={recipe.sourceEffects} opacity={recipe.sourceOpacity??1}/>{recipe.strokes.map(s=><LayerDrawing key={s.id} layer={s} w={w} h={h}/>)}</g></svg></svg>;
+            <g style={{isolation:'isolate'}} opacity={complex&&compositePreview.url?0:1}><FinishedSource url={review.artifact.fileUrl} w={w} h={h} adjustments={recipe.adjustments} effects={recipe.sourceEffects} opacity={recipe.sourceOpacity??1}/>{recipe.strokes.map(s=><LayerDrawing key={s.id} layer={s} w={w} h={h}/>)}</g></svg></svg>;
       })()}</div>
     </section><aside className="editor-properties" data-photo-panel={photo?panel:undefined} aria-label="Properties" onDragOver={allowFiles} onDrop={e=>dropImages(e,true)}>{!photo&&<h2>Properties</h2>}
       {photo ? <><nav className="inspector-tabs" aria-label="Photo properties">{(repair?['Layers','Repair','Canvas','Export']:['Layers','Canvas','Export']).map(k=><button key={k} aria-pressed={panel===k} onClick={()=>{if(k==='Repair')choose('Repair');else{if(tool==='Repair')choose('Select');setPanel(k);}}}>{k}</button>)}</nav>

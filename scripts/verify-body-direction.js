@@ -73,6 +73,39 @@ async function test(root){
   try{
     const mono=await body('capture',{smoothing:0});
     assert(mono.plan.keys.at(-1).offset[0]>.05);assert.equal(mono.diagnostics.filled,1);
+    // Turn across the signed-angle boundary, with independent pelvic rotation.
+    const input=await tracker.detect(null,0,5);
+    for(const [i,row] of input.entries()){
+      for(const k of [11,12,23,24]){
+        const angle=(170+i*5-(k<20?0:35))*Math.PI/180,sign=k%2?1:-1;
+        row.world[k]=[sign*.12*Math.cos(angle),sign*.12*Math.sin(angle),k<20?.5:0,1];
+      }
+    }
+    input[2].image[11][2]=0;
+    tracker.detect=async()=>input;
+    const turn=await body('capture',{smoothing:0,plant:false,maxGap:0,spikeDegrees:0},{end:4});
+    assert.deepEqual(turn.diagnostics.missing,[2]);
+    const {solver,rig,o}=await require('../electron/services/faceDirection').actor(scene,'a');
+    for(const [i,key] of turn.plan.keys.entries()){
+      const pose=solver.solve({...rig,keys:[key]},i,'linear',require('../electron/services/characterService').world(scene,o,i));
+      for(const side of ['Arm','Thigh']){
+        const [a,b]=['left','right'].map(s=>pose.transforms[rig.map[s+side]].position);
+        const angle=Math.atan2(a[1]-b[1],a[0]-b[0])*180/Math.PI;
+        const target=170+(i===2?1:i)*5-(side==='Arm'?0:35);
+        assert(Math.abs((angle-target+540)%360-180)<1,[side,angle,target].join(' '));
+      }
+    }
+    for(const [id,angles] of Object.entries(turn.plan.keys[3].rotations))
+      angles.forEach((v,j)=>assert(Math.abs(v-turn.plan.keys[2].rotations[id][j])<=180.001));
+    input[0].image[11][1]=input[0].image[12][1]=.47;
+    input[0].image[27][1]=1.1;
+    const stats2={missing:[],partial:[],filled:0,rejected:0};
+    const auto=reconstruct([input],{start:0},5,stats2);
+    assert.equal(stats2.calibrationFrame,1);
+    assert.equal(auto[0].root.length(),0);
+    const manual=reconstruct([input],{start:0,calibrationFrame:3},5,stats2);
+    assert.equal(manual[3].root.length(),0);
+    assert(manual[1].root.x<0);
     let idx=0;
     tracker.detect=async()=>views[idx++];
     const multi=await body('stereo',{cameras:cameras.map((c,i)=>({...c,filePath:video,inSeconds:i*.2})),smoothing:0,plant:false},{end:4});
@@ -87,6 +120,16 @@ async function test(root){
     if(motion==='walk')assert.equal(r.plan.keys.at(-1).offset[1],-1);
     if(motion==='sit')assert(r.plan.keys.at(-1).offset[2]<-.3);
   }
+  const alive=await body('walk',{steps:4,coordinated:true,face:{emotion:'warm'}});
+  assert(alive.diagnostics.gait.legLength>0&&alive.diagnostics.gait.steps===4);
+  assert(alive.plan.keys.some(k=>k.weights?.mouthSmileLeft>0));
+  assert.equal(alive.diagnostics.misses,0);
+  assert(alive.diagnostics.adjustments.balance>0);
+  assert(alive.diagnostics.peakDegrees<45);
+  assert.notDeepEqual(alive.plan.keys[9].offset,(await body('walk',{steps:4,natural:false})).plan.keys[9].offset);
+  await assert.rejects(body('walk',{expressiveness:2}));
+  const constrained=await body('gesture',{assist:true,corrections:[{frame:5,rotations:{head:[116,0,0]}}]});
+  assert(constrained.diagnostics.adjustments.limits>0);
   const mix=await body('walk',{path:[[0,0,0],[0,-.6,0],[.4,-1,0]],hands:[{side:'left',gesture:'fist'}],face:{emotion:'warm',phonemes:[{frame:0,phone:'AA'},{frame:20,phone:'SIL'}]}});
   assert(mix.plan.keys[3].weights.jawOpen>.8);
   assert(Object.keys(mix.plan.keys[3].rotations).length>20);

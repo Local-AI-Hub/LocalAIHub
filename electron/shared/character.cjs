@@ -18,6 +18,7 @@ const vec=v=>Array.isArray(v)&&v.length===3&&v.every(n=>Number.isFinite(n)&&Math
 const anim=require('./animation.cjs');
 function validate(r){
   assert(r&&typeof r==='object'&&!Array.isArray(r));
+  if(r.faceCalibration!==undefined)require('./faceCalibration.cjs').validate(r.faceCalibration);
   if(r.faceControls!==undefined)require('./faceControls.cjs').validate(r.faceControls);
   const {map={},keys=[],contacts=[],limits={},poses=[]}=r;
   assert([map,limits].every(v=>v&&typeof v==='object'&&!Array.isArray(v)));
@@ -119,6 +120,7 @@ function create(T,doc,skin=0){
   const pos=n=>n.getWorldPosition(V()),quat=n=>n.getWorldQuaternion(Q());
   const basis=new T.Matrix4().makeRotationX(Math.PI/2);
   const expressions=[...new Set(doc.nodes.flatMap(n=>doc.meshes?.[n.mesh]?.extras?.targetNames||[]))];
+  const helpers=new Map(bones.map(b=>[b.name,b.id]));
   function solve(r,frame,curve,world=new T.Matrix4(),aims=[],secondary=null){
     const map=r.map||{},pose=poseAt(r,frame,curve),warnings=[];
     const joint=id=>{
@@ -156,8 +158,26 @@ function create(T,doc,skin=0){
       const delta=Q().setFromUnitVectors(pos(child).sub(origin).normalize(),target.clone().sub(origin).normalize());
       orient(obj,delta.multiply(quat(obj)));constrain(id);
     }
-    for(const [role,next,vector] of aims){
+    // Capture supplies a second axis when the bilateral landmarks are reliable.
+    // Derive both frames in world space so imported joint pre-rotations cancel.
+    function basisFor(side,vertical){
+      const x=side.clone().normalize(),y=vertical.clone().normalize().cross(x);
+      if(side.length()<.001||y.lengthSq()<.04)return null;
+      y.normalize();
+      return Q().setFromRotationMatrix(new T.Matrix4().makeBasis(x,y,x.clone().cross(y)));
+    }
+    for(const [role,next,vector,pair] of aims){
       const id=map[role];
+      if(pair){
+        const [left,right,axis]=pair,obj=joint(id);
+        const from=basisFor(pos(joint(map[left])).sub(pos(joint(map[right]))),pos(joint(map[next])).sub(pos(obj)));
+        const to=basisFor(axis,V(...vector));
+        if(from&&to){
+          orient(obj,to.multiply(from.invert()).multiply(quat(obj)));
+          constrain(id);
+          continue;
+        }
+      }
       aim(id,joint(map[next]),pos(joint(id)).add(V(...vector)));
     }
     const supports=[];
@@ -190,6 +210,24 @@ function create(T,doc,skin=0){
       const nearest=supports.length===1?supports[0]:new T.Line3(...supports).closestPointToPoint(center,true,V());
       balance=nearest.sub(center).toArray();
     }
+    const weights={...r.appearance,...pose.weights};
+    // Follow the solved pose (including contact IK), leaving authored channels alone.
+    for(const side of ['left','right']){
+      for(const [part,label] of [['Arm','Shoulder'],['Forearm','Elbow'],['Shin','Knee']]){
+        const name=side+label+'Volume',id=map[side+part];
+        if(id==null||!expressions.includes(name))continue;
+        const angle=rest.get(id).q.angleTo(joint(id).quaternion);
+        weights[name]??=Math.min(1,angle/1.65)**2;
+      }
+      for(const [segment,end] of [['Arm','Forearm'],['Forearm','Hand']]){
+        const id=helpers.get(side+segment+'Twist'),source=map[side+end];
+        if(id==null||source==null||pose.rotations[id]||!expressions.includes(side+'ElbowVolume'))continue;
+        const delta=rest.get(source).q.clone().invert().multiply(joint(source).quaternion);
+        const twist=2*Math.atan2(delta.y*Math.sign(delta.w||1),Math.abs(delta.w));
+        joint(id).quaternion.copy(rest.get(id).q).multiply(Q().setFromAxisAngle(V(0,1,0),twist*.65));
+        constrain(id);
+      }
+    }
     const transforms={},solvedPose={offset:pose.offset,rotations:{}};
     for(const id of joints){
       const obj=joint(id);
@@ -197,7 +235,7 @@ function create(T,doc,skin=0){
       if(Math.abs(delta.w)<1-1e-10)solvedPose.rotations[id]=new T.Euler().setFromQuaternion(delta).toArray().slice(0,3).map(T.MathUtils.radToDeg);
       transforms[id]={rotation:obj.quaternion.toArray(),translation:obj.position.toArray(),position:pos(obj).toArray(),orientation:quat(obj).toArray()};
     }
-    return {weights:{...r.appearance,...pose.weights},transforms,balance,warnings,solvedPose};
+    return {weights,transforms,balance,warnings,solvedPose};
   }
   function checkRig(r){
     validate(r);

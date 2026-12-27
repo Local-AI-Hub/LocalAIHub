@@ -13,15 +13,19 @@ def require(ok,message):
         print('HUB_ERROR '+message,flush=True)
         raise ValueError(message)
 
-cfg=json.load(open(sys.argv[1],encoding='utf8'))
+cfg={}
 session=None
 
 def foreground(file):
     global session
     with Image.open(file) as im:
         require(im.width*im.height<=40000000,'Use images under 40 megapixels')
+        orientation=im.getexif().get(274,1)
+        original=im.size
         pic=ImageOps.exif_transpose(im).convert('RGBA')
-        pic.thumbnail((1024,1024))
+        oriented=pic.size
+        size=2048 if cfg['engine']=='human' else 1024
+        pic.thumbnail((size,size))
     a=np.array(pic)
     method=cfg['isolation']
     if method=='auto':
@@ -58,7 +62,17 @@ def foreground(file):
         require(mask.mean()<.985,'Background separation failed. Try subject segmentation or a cutout')
     a[:,:,3]=np.where(mask,a[:,:,3],0)
     result=Image.fromarray(a)
-    return result.crop(result.getbbox()),method
+    box=result.getbbox()
+    if cfg['engine']=='triposr':
+        region=result.crop(box)
+        fit=ImageOps.contain(region,(435,435),Image.Resampling.LANCZOS)
+        cfg['transform']=dict(exif=orientation,original=original,oriented=oriented,maskSize=pic.size,
+            crop=box,fit=fit.size,scale=[fit.width/region.width,fit.height/region.height],
+            offset=[(512-fit.width)//2,(512-fit.height)//2],canvas=512)
+        cfg['mask']=result.getchannel('A')
+    if cfg['engine']=='human':
+        return result.crop(box),method,box[0]==0 or box[1]==0 or box[2]==pic.width or box[3]==pic.height
+    return result.crop(box),method
 
 def reconstruct(images):
     from skimage.measure import marching_cubes
@@ -119,18 +133,87 @@ def reconstruct(images):
     mesh.export(cfg['output'],file_type='glb')
     return dict(resolution=n,vertices=len(verts),faces=len(faces),watertight=bool(mesh.is_watertight))
 
-stage('Separating foreground from background')
-pairs=[foreground(f) for f in cfg['files']]
-imgs=[p[0] for p in pairs]
-imgs[0].save(cfg['cutout'])
-result=dict(views=len(imgs),methods=[p[1] for p in pairs],engine=cfg['engine'],device='CPU',peakReservedMB=0)
-if cfg['engine']!='triposr':
-    stage('Intersecting subject silhouettes and projecting colors')
-    result.update(reconstruct(imgs))
-if os.name=='nt':
-    import ctypes as c
-    buf=(c.c_size_t*12)()
-    if c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1),c.byref(buf),c.sizeof(buf)):
-        result['peakWorkingSetMB']=round(buf[1]/1048576)
-result['seconds']=round(time.perf_counter()-started,3)
-print('HUB_RESULT '+json.dumps(result),flush=True)
+def review():
+    folder=cfg['dir']
+    scores=[]
+    warnings=[]
+    best=-1
+    selected=None
+    for role,file in cfg['files'].items():
+        stage('Checking '+role+' image')
+        if role=='face':
+            with Image.open(file) as image:
+                require(image.width*image.height<=40000000,'Use a portrait under 40 megapixels.')
+                pic=ImageOps.exif_transpose(image).convert('RGB')
+                pic.thumbnail((1536,1536))
+                pic.save(os.path.join(folder,'face.png'))
+            continue
+        try:
+            pic,method,clipped=foreground(file)
+        except ValueError:
+            if role.startswith('sample'):
+                continue
+            raise
+        if role in ('side','back'):
+            require(pic.height>=96 and .07<pic.width/pic.height<1.55,'Use upright full-body side and back photographs.')
+            if clipped:
+                warnings.append('The '+role+' silhouette touches the frame. Check the crop.')
+            pic.save(os.path.join(folder,role+'.png'))
+            continue
+        small=np.asarray(pic.resize((192,384)))
+        mask=small[:,:,3]>128
+        gray=small[:,:,:3].mean(axis=2)
+        interior=nd.binary_erosion(mask,iterations=2)
+        if interior.sum()<100 or pic.height<128 or not .15<pic.width/pic.height<1.55:
+            continue
+        sharp=float(nd.laplace(gray)[interior].std())
+        brightness=float(gray[interior].mean())
+        spans=np.diff(np.pad(mask.astype(int),((0,0),(1,1))),axis=1)
+        runs=(spans==1).sum(axis=1)
+        arms=float((runs[100:195]>=3).mean())
+        legs=float((runs[260:365]>=2).mean())
+        score=round(20*min(sharp/14,1)+20*(not clipped)+20*arms+20*legs+20*min(1,brightness/80,(255-brightness)/65))
+        at=cfg['times'][int(role[6:])] if role.startswith('sample') else None
+        scores.append(dict(seconds=at,score=score))
+        if score>best:
+            best=score
+            selected=dict(score=score,seconds=at,brightness=round(brightness),sharpness=round(sharp,2),
+                          clipped=clipped,armsClear=arms>.22,legsClear=legs>.45,isolation=method)
+            pic.save(os.path.join(folder,'front.png'))
+    require(selected,'Choose a larger, upright full-body view with a clear background.')
+    with Image.open(os.path.join(folder,'front.png')) as body:
+        w,h=body.size
+        # Include some margin above the head for the detector.
+        crop=Image.new('RGB',(round(h*.29),round(h*.29)),(128,128,128))
+        crop.paste(body,((crop.width-w)//2,round(h*.045)),body)
+        crop.save(os.path.join(folder,'head.png'))
+    if selected['clipped']:warnings.append('Subject touches the frame. Include the head and both shoes.')
+    if not selected['armsClear']:warnings.append('Arms overlap the body. Check estimated sleeves and hands or retake with arms apart.')
+    if not selected['legsClear']:warnings.append('Legs overlap. Stand with feet apart for more accurate proportions.')
+    if selected['sharpness']<3:warnings.append('Low image detail. Use a sharper, evenly lit photograph.')
+    if not 48<selected['brightness']<220:warnings.append('Check exposure and avoid strong backlighting.')
+    suggestions=dict(side='Add a side view for body depth.',back='Add a rear view for clothing.',face='Add a close-up for facial detail.')
+    print('HUB_RESULT '+json.dumps(dict(selected=selected,candidates=scores,warnings=warnings,
+          suggestions=[v for k,v in suggestions.items() if k not in cfg['files']])),flush=True)
+
+if __name__=='__main__':
+    cfg=json.load(open(sys.argv[1],encoding='utf8'))
+    if cfg['engine']=='human':
+        review()
+        sys.exit(0)
+    stage('Separating foreground from background')
+    pairs=[foreground(f) for f in cfg['files']]
+    imgs=[p[0] for p in pairs]
+    imgs[0].save(cfg['cutout'])
+    result=dict(views=len(imgs),methods=[p[1] for p in pairs],engine=cfg['engine'],device='CPU',peakReservedMB=0)
+    if 'transform' in cfg:result['transform']=cfg['transform']
+    if cfg['engine']!='triposr':
+        stage('Intersecting subject silhouettes and projecting colors')
+        result.update(reconstruct(imgs))
+    if os.name=='nt':
+        import ctypes as c
+        buf=(c.c_size_t*12)()
+        if c.windll.psapi.GetProcessMemoryInfo(c.c_void_p(-1),c.byref(buf),c.sizeof(buf)):
+            result['peakWorkingSetMB']=round(buf[1]/1048576)
+    result['seconds']=round(time.perf_counter()-started,3)
+    print('HUB_RESULT '+json.dumps(result),flush=True)

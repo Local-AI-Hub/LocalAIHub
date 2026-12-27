@@ -5279,7 +5279,12 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
     onToast(details.length ? `${result.template?.name || 'Starter pipeline'} created. ${details[0]}` : `${result.template?.name || 'Starter pipeline'} created.`, result.readiness?.status === TEMPLATE_STATUS.MISSING_REQUIREMENTS ? 'error' : 'success');
   }
   function addNode(type) {
-    const nextNode = createPositionedNode(type, draft.nodes);
+    const measured=new Map();
+    graphSurfaceRef.current?.querySelectorAll('[data-node-layout-id]').forEach(element=>{
+      // offset dimensions stay in graph coordinates at every zoom level.
+      measured.set(element.dataset.nodeLayoutId,{width:element.offsetWidth,height:element.offsetHeight});
+    });
+    const nextNode = createPositionedNode(type, draft.nodes, measured);
     logPipelineBuilderRendererEvent('Pipeline node added from palette.', { nodeId: nextNode.id, nodeType: type }, 'info');
     setDraft((current) => ({
       ...current,
@@ -9287,6 +9292,7 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                             className={`absolute rounded-[28px] border bg-[#0f1825]/96 shadow-soft ${selectedNodeId === node.id ? 'border-cyan-300/45' : 'border-white/10'}`}
                             data-canvas-interactive="true"
                             data-pipeline-node-card="true"
+                            data-node-layout-id={node.id}
                             key={node.id}
                             onClick={() => { setSelectedEdgeId(''); setSelectedNodeId(node.id); }}
                             onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); openNodeInspector(node.id); }}
@@ -9366,7 +9372,10 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                           </div>
                         );
                       }) : (
-                        <div className="flex h-full items-center justify-center px-6 text-center text-sm leading-7 text-slate-400">Add a few nodes from the palette to start building a pipeline.</div>
+                        <div className="flex h-full items-center justify-center px-6 text-center text-sm leading-7 text-slate-400"><div><p>Choose a starting input or add a node from the palette.</p><div className="mt-3 flex flex-wrap justify-center gap-2" data-canvas-interactive="true">
+                          <button className="ghost-button" onClick={()=>addNode('imageInput')}>Add image input</button>
+                          <button className="ghost-button" onClick={()=>addNode('videoInput')}>Add video input</button>
+                        </div></div></div>
                       )}
                     </div>
                   </div>

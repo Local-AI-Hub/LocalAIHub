@@ -117,4 +117,31 @@ function visibleObjects(scene){
     return true;
   });
 }
-module.exports={visibleObjects,shot:require("./stage.cjs").shot,types,channels,title,apply,evaluate,validate};
+// Studio and Blender compose rotations in intrinsic XYZ order. Build a
+// Z-up view first, then decompose into the same order used by both renderers.
+function threeQuarter(scene,frame,T){
+  const nodes=new Map(),bounds=new T.Box3();
+  for(const raw of visibleObjects(scene)){
+    const o=evaluate(raw,frame),node=new T.Object3D();
+    node.position.fromArray(o.position);
+    node.rotation.set(...o.rotation.map(T.MathUtils.degToRad));
+    node.scale.fromArray(o.scale);
+    nodes.set(o.id,node);
+  }
+  for(const o of scene.objects)if(nodes.has(o.id))nodes.get(o.parent)?.add(nodes.get(o.id));
+  for(const o of scene.objects){
+    const node=nodes.get(o.id);
+    if(!node||o.lamp||['camera','group','plane'].includes(o.type))continue;
+    node.updateWorldMatrix(true,false);
+    const box=new T.Box3(new T.Vector3(-.5,-.5,o.rig?0:-.5),new T.Vector3(.5,.5,o.rig?1.9:.5));
+    bounds.union(box.applyMatrix4(node.matrixWorld));
+  }
+  const center=bounds.getCenter(new T.Vector3());
+  const distance=Math.max(5,bounds.getSize(new T.Vector3()).length()*.58/Math.sin(Math.PI*24/180));
+  const camera=new T.PerspectiveCamera(48);
+  camera.up.set(0,0,1);
+  camera.position.copy(center).addScaledVector(new T.Vector3(1,-1,.8).normalize(),distance);
+  camera.lookAt(center);
+  return {position:camera.position.toArray(),rotation:camera.rotation.toArray().slice(0,3).map(T.MathUtils.radToDeg),fov:48};
+}
+module.exports={threeQuarter,visibleObjects,shot:require("./stage.cjs").shot,types,channels,title,apply,evaluate,validate};

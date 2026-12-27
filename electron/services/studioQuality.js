@@ -25,6 +25,24 @@ function detect(rows,cuts=[]){
   return 1+distance(x[node.axis]<=node.pivot?node.left:node.right,x);
  }
  for(const group of groups.values()){
+  // Compare each interior frame with both neighbours. A persistent transition
+  // or fast pan is less suspicious than a one-frame flash or detail loss.
+  for(const [i,r] of group.entries()){
+   const a=r.after,b=group[i-1]?.after,c=group[i+1]?.after;
+   const flags=r.flags=[...(r.camera?.flags||[])];
+   delete r.anomaly;
+   if(a.spread<.005)flags.push('flat');
+   if(a.mean<.055)flags.push('dark');
+   if(a.clipped>.2)flags.push('clipped');
+   if(a.coverage===0)flags.push('empty');
+   if(!b||!c||group[i-1].frame+1!==r.frame||group[i+1].frame-1!==r.frame)continue;
+   if(Math.abs(b.mean-c.mean)<.055&&Math.abs(a.mean-(b.mean+c.mean)/2)>.14)flags.push('flash');
+   if(a.detail<.4*Math.min(b.detail,c.detail)&&Math.min(b.detail,c.detail)>.012)flags.push('detail loss');
+   if(a.tiles?.length&&a.tiles.length===b.tiles?.length&&a.tiles.length===c.tiles?.length){
+    const diff=(x,y)=>x.tiles.reduce((s,v,j)=>s+Math.abs(v-y.tiles[j]),0)/x.tiles.length;
+    if(diff(b,c)<.045&&Math.min(diff(a,b),diff(a,c))>.105)flags.push('visual jump');
+   }
+  }
   if(group.length<12)continue;
   const points=group.map(({after:a})=>[a.mean,a.spread,a.clipped]);
   const size=Math.min(128,points.length);
@@ -39,6 +57,7 @@ function detect(rows,cuts=[]){
   }
   group.forEach((r,i)=>r.anomaly=+(2**(-scores[i]/48/cost(size))).toFixed(4));
  }
- return rows.filter(x=>x.anomaly>.68||x.after.spread<.005||x.after.mean<.055||x.after.clipped>.2);
+ for(const row of rows)if(row.anomaly>.68)row.flags.push('shot outlier');
+ return rows.filter(x=>x.flags.length);
 }
 module.exports={detect};

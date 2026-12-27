@@ -1,10 +1,11 @@
 import React,{useEffect,useRef,useState} from 'react';
 import composite from '../../electron/shared/photoComposite.cjs';
 
-export function useCompositePreview(project,active){
+export function useCompositePreview(project,active,saving=false){
   const [state,setState]=useState({});
   useEffect(()=>{
     if(!active||!project){setState({});return;}
+    if(saving)return;
     let live=true,timer,version;
     const linked=project.recipe.strokes.some(s=>s.shape==='linked'&&!s.hidden);
     async function refresh(){
@@ -13,14 +14,17 @@ export function useCompositePreview(project,active){
         if(!live)return;
         if(!r.ok)throw Error(r.message);
         version=r.data.version;
-        if(r.data.url)setState({url:r.data.url});
-      }catch(e){if(live)setState({error:e.message});}
+        if(r.data.url)setState({url:r.data.url,id:project.id,revision:project.revision});
+        else setState(old=>old.error?{...old,error:null}:old);
+      }catch(e){if(live)setState(old=>({...old,id:project.id,url:old.id===project.id?old.url:null,error:e.message}));}
       if(live&&linked)timer=setTimeout(refresh,2500);
     }
     timer=setTimeout(refresh,130);
     return ()=>{live=false;clearTimeout(timer);};
-  },[project?.id,project?.revision,active]);
-  return state;
+  },[project?.id,project?.revision,active,saving]);
+  if(!active||!project)return {};
+  if(state.id!==project.id)return {pending:true};
+  return {...state,pending:saving||state.revision!==project.revision};
 }
 
 export default function PhotoComposite({recipe,setRecipe,project,layer,select,openChild,maskForSelection,w,h}){

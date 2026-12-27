@@ -1,3 +1,4 @@
+import IntegerField from './IntegerField';
 import React,{useEffect,useRef,useState} from 'react';
 
 export function Audition({frame,length,fps,quality,prepare,pause,report,revision}){
@@ -52,7 +53,7 @@ export function ClipPrecision({t,track,clip,label,apply}){
   const [delta,setDelta]=useState(1);
   const main=t.tracks[0];
   return <details open><summary>Precision trim and sync</summary>
-    <label>Offset (frames)<input type="number" step="1" value={delta} onChange={e=>setDelta(+e.target.value)}/></label>
+    <label>Offset (frames)<IntegerField value={delta} onCommit={setDelta}/></label>
     <button disabled={!delta||clip.gap||track.kind==='title'||!!clip.syncId} onClick={()=>apply({kind:'slipClip',id:clip.id,deltaFrames:delta})}>Slip source</button>
     {track===main&&<button disabled={!delta||main.clips[0]===clip} onClick={()=>apply({kind:'rollEdit',id:clip.id,deltaFrames:delta})}>Roll incoming cut</button>}
     {track!==main&&!clip.cutId&&<label>Sync to picture<select value={clip.syncId||''} onChange={e=>apply(e.target.value?{kind:'linkClip',id:clip.id,anchorId:e.target.value}:{kind:'unlinkClip',id:clip.id})}>

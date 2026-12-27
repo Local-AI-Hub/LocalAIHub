@@ -42,13 +42,13 @@ export default function CameraPhoto({project,action,locked,error,progress,cancel
     <fieldset disabled={locked}>
       <legend>Develop a camera file</legend>
       {!bin&&<p>Install or link darktable in Store, then <button onClick={()=>pick('status')}>Check again</button></p>}
-      <div><button onClick={()=>pick('raw')}>Choose RAWâ€¦</button>
+      <div><button onClick={()=>pick('raw')}>Choose RAW…</button>
         <button disabled={!file||!bin} onClick={()=>pick('launch')}>Edit in darktable</button>
-        <button disabled={!file} onClick={()=>pick('xmp')}>Choose XMPâ€¦</button></div>
+        <button disabled={!file} onClick={()=>pick('xmp')}>Choose XMP…</button></div>
       {!!versions.length&&<label>Development history<select value={version} onChange={e=>{setVersion(e.target.value);setXmp('');}}>
-        <option value="">New import</option>{versions.map((v,i)=><option key={v.id} value={v.id}>v{i+1} Â· {v.original.split(/[\\/]/).pop()} Â· {new Date(v.createdAt).toLocaleString()}</option>)}</select></label>}
-      {file&&<><p>{file}</p><small>Settings Â· {xmp||selected?.sidecarPath||(selected?'Saved defaults':'Adjacent RAW.xmp if present, otherwise darktable defaults')}</small>
-        {selected&&<small>16-bit master Â· {selected.masterPath}</small>}</>}
+        <option value="">New import</option>{versions.map((v,i)=><option key={v.id} value={v.id}>v{i+1} · {v.original.split(/[\\/]/).pop()} · {new Date(v.createdAt).toLocaleString()}</option>)}</select></label>}
+      {file&&<><p>{file}</p><small>Settings · {xmp||selected?.sidecarPath||(selected?'Saved defaults':'Adjacent RAW.xmp if present, otherwise darktable defaults')}</small>
+        {selected&&<small>16-bit master · {selected.masterPath}</small>}</>}
       <p>For lens corrections, edit in darktable and save its XMP sidecar before returning. Each development creates a new TIFF and a 16-bit Hub image. The RAW stays unchanged.</p>
       <div><button disabled={!bin||!file} onClick={()=>develop('developRaw')}>{selected?'Redevelop placement':project.blankCanvas?'Develop as source':'Develop as new layer'}</button>
         {selected&&<><button disabled={!bin||!!xmp} onClick={()=>develop('developRaw',true)}>Use latest RAW.xmp</button>
@@ -59,11 +59,11 @@ export default function CameraPhoto({project,action,locked,error,progress,cancel
       <legend>CMYK soft proof</legend>
       <p>Choose a printer ICC or ICM file for the press and paper. This reduced 8-bit preview uses relative colorimetric conversion on white. It cannot simulate paper white or calibrate your display.</p>
       <label><input type="checkbox"/> Flag large color shifts in magenta on the next proof</label>
-      <small>Approximate gamut warning Â· at least 16 of 255 levels of change in any RGB channel after the CMYK round trip.</small>
-      <div><button onClick={()=>pick('profile')}>Choose profile and previewâ€¦</button></div>
-      {proof&&<div>{[['original','sRGB'],['proof',proof.name+(proof.warn?' Â· warnings':'')]].map(([key,title])=><figure key={key}><figcaption>{title}</figcaption><img alt={title} src={proof[key]}/></figure>)}</div>}
+      <small>Approximate gamut warning · at least 16 of 255 levels of change in any RGB channel after the CMYK round trip.</small>
+      <div><button onClick={()=>pick('profile')}>Choose profile and preview…</button></div>
+      {proof&&<div>{[['original','sRGB'],['proof',proof.name+(proof.warn?' · warnings':'')]].map(([key,title])=><figure key={key}><figcaption>{title}</figcaption><img alt={title} src={proof[key]}/></figure>)}</div>}
     </fieldset>
     {(error||message)&&<p role="status">{error||message}</p>}
-    {locked&&<p role="status">{progress||'Preparing photoâ€¦'} <button onClick={cancel}>Cancel job</button></p>}
+    {locked&&<p role="status">{progress||'Preparing photo…'} <button onClick={cancel}>Cancel job</button></p>}
   </dialog>;
 }

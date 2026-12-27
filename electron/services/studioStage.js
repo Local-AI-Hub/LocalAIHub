@@ -20,6 +20,7 @@ function plan(scene,p){
   const list=selected(),axis='xyz'.indexOf(p.axis??'x');
   check(axis>=0&&axis<3);
   const parent=p.task==='collect'?add('group',p.name||'Collection',[0,0,0],unit,undefined,{parent:list[0].parent}):null;
+  const names=new Set(scene.objects.map(o=>o.name.toLowerCase()));
   for(const o of list){
    const step=number(p.step??1,.001,1000);
    if(parent){edit(o.id,{parent});continue;}
@@ -30,7 +31,13 @@ function plan(scene,p){
     const {id,type,constraintFrames,...patch}=o;
     for(let i=1;i<number(p.count??3,2,50,true);i++){
      const position=o.position.slice();position[axis]+=i*step;
-     add(type,o.name,position,o.scale,o.color,{...patch,position});
+     let suffix=2,name;
+     do{
+      const end=' '+suffix++;
+      name=o.name.slice(0,120-end.length).trimEnd()+end;
+     }while(names.has(name.toLowerCase()));
+     names.add(name.toLowerCase());
+     add(type,name,position,o.scale,o.color,{...patch,position,name});
     }
    }else edit(o.id,{position:o.position.map((v,i)=>p.task==='snap'?Math.round(v/step)*step:i===axis?list[0].position[i]:v)});
   }

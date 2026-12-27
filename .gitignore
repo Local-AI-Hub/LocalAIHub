@@ -27,3 +27,4 @@ AppData/
 **/agent-connection.json
 /motion-study-*/
 /runtimes/
+/private-benchmarks/

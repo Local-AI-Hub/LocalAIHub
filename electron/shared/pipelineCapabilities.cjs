@@ -763,13 +763,19 @@ function getOperationDrivenToolIdsForPipelineOperation(operationId) {
 
 function studioReadiness(node,state){
   const c=node.config||{},missing=[];
-  const needsBlender=!(node.type==='studioPhysics'&&c.task==='collisions')&&
+  const needsBlender=node.type!=='humanoitCharacter'&&!(node.type==='studioPhysics'&&c.task==='collisions')&&
     !(node.type==='characterPreparation'&&c.method==='packageCharacter'&&!c.options?.avatar?.garment);
+  if(node.type==='photogrammetry'&&(!state.external?.colmap||!state.external?.openmvs))missing.push('link COLMAP and OpenMVS in Studio');
+  if(node.type==='depthShot'&&!state.external?.depth){
+    if(!state.environments?.some(e=>e.id==='triposr'))missing.push('link Depth Anything Small or install TripoSR for supplied depth');
+    else if(!c.flat)missing.push('connect a depth map or link Depth Anything Small');
+  }
   if(needsBlender&&!state.blenderReady)missing.push('link Blender');
   if(c.engine==='triposr'&&c.mode==='lowVram'&&state.environments?.find(e=>e.id===c.environment)?.cuda===false)missing.push('select CPU mode or a CUDA environment');
   if(c.environment&&!state.environments?.some(e=>e.id===c.environment))missing.push('choose an installed reconstruction environment');
   if(c.engine==='triposr'&&!state.modelReady)missing.push('prepare the TripoSR checkpoint in Studio');
-  if(c.isolation==='subject'&&!state.subjectReady)missing.push('configure U2-Net or choose another mask method');
+  if(node.type==='meshCleanup'&&(c.views?.length||c.preset&&c.preset!=='none')&&!state.environments?.some(e=>e.id==='triposr'))missing.push('install the TripoSR environment for map processing');
+  if((c.isolation==='subject'||c.views?.some(v=>v.isolation==='subject'))&&!state.subjectReady)missing.push('configure U2-Net or choose another mask method');
   return missing.length?'Before running, '+missing.join(', ')+'.':'Local requirements found.';
 }
 module.exports = {

@@ -166,7 +166,7 @@ export default function Studio({initialId,select,onBack,leaveRef,labels,onSelect
     </header>
     {notice&&<p className="editor-notice">{notice} <button onClick={()=>setNotice('')}>Dismiss</button></p>}
     {error&&<p className="editor-notice" role="alert">{error}</p>}
-    {!project?<div className="studio-empty"><h2>3D Studio</h2><p>Create a scene or open a saved project above.</p></div>:
+    {!project?<div className="studio-empty"><h2>3D Studio</h2><p>Start with a blank scene or open a saved project above.</p><button disabled={busy} onClick={()=>run('create',{name:'Scene '+(rows.length+1)},'')}>Create scene</button></div>:
     <div className="studio-layout">
       <fieldset disabled={busy} className="studio-panel">
         {performanceOpen&&<PerformancePanel playing={playing} speed={speed} key={"performance-"+project.id} {...{project,object,frame,jump,play,setEnd,range,setRange,run,edit,setError,Field}}/>}

@@ -185,3 +185,56 @@ select {
 .hover-reveal-port-popover-output {
   right: 0;
 }
+
+/* Keep one scrolling surface per catalog. Size columns to the remaining
+   workspace, including when the navigation rail takes up a column. */
+:root {color-scheme:dark;scrollbar-color:#577189 #0d1725}
+:where(button,summary,a,input,select,textarea,[tabindex]):focus-visible {
+  outline:2px solid #81e6f5 !important;outline-offset:2px;
+}
+:is(.panel,.catalog-shelf,.model-workspace) .text-slate-500 {color:#96aabe}
+.home-actions {grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}
+.home-actions button {display:flex;flex-direction:column;justify-content:flex-start;overflow-wrap:anywhere}
+.catalog-shelf {display:grid;flex:none;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));align-items:stretch}
+.library-shelf {grid-template-columns:repeat(auto-fit,minmax(min(100%,490px),1fr))}
+.catalog-shelf > * {min-width:0;height:auto;overflow:visible;overflow-wrap:anywhere}
+.catalog-shelf :is(.store-card,.library-card) > * {min-width:0}
+.catalog-shelf > :is(.library-card,.store-card) {align-self:start}
+/* Reserve an emblem and three readable fields before sharing a line with actions.
+   Flex wrapping uses the actual action group width, including split launch buttons. */
+.catalog-header {display:flex;flex-wrap:wrap;align-items:flex-start;gap:.5rem;min-width:0}
+.catalog-summary {display:flex;align-items:flex-start;gap:.75rem;min-width:0;flex:1 1 26rem}
+.catalog-settings {display:grid;gap:.5rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr))}
+.catalog-settings > * {min-width:0}
+.catalog-actions {display:flex;align-items:center;flex-wrap:wrap;gap:.375rem;max-width:100%;min-width:0}
+.catalog-actions > * {min-width:0;max-width:100%}
+.catalog-actions .compact-card-button {max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.catalog-metadata,.catalog-details {display:grid;min-width:0;gap:.5rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr))}
+.catalog-details {gap:.75rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
+.catalog-shelf .catalog-metadata .card-meta-value {overflow:visible;text-overflow:clip}
+.catalog-shelf .catalog-metadata .card-meta-box {padding:.45rem .6rem}
+.catalog-header .status-pill {max-width:100%}
+.catalog-shelf :is(h3,.card-meta-value) {white-space:normal;overflow-wrap:anywhere}
+.catalog-shelf button,.compact-card-button {min-height:32px}
+.model-workspace > .panel:first-child {max-height:42vh;overflow:auto}
+.model-workspace > .panel:first-child > div > div:first-child {flex:1 1 255px;min-width:0}
+.model-filters {flex:2 1 460px;grid-template-columns:repeat(auto-fit,minmax(min(100%,202px),1fr))}
+.model-filters > div {grid-column:1/-1}
+.model-filters select {min-width:0;padding:8px 10px;min-height:38px}
+.model-results {grid-auto-rows:max-content;align-content:start}
+.model-results[inert] {opacity:.62}
+.model-results article {overflow-wrap:anywhere;min-width:0;container-type:inline-size}
+.model-results :is(.status-pill,h4) {white-space:normal;overflow-wrap:anywhere;max-width:100%}
+.model-details {grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+.model-details > *, .model-results article :is(select,button) {min-width:0;max-width:100%;overflow-wrap:anywhere}
+@container (max-width:480px) {
+  .model-results article > div:first-child {flex-direction:column}
+}
+@media (max-height:680px), (max-width:1100px) {
+  .model-workspace {overflow-y:auto;display:block}
+  .model-workspace > .panel:first-child {max-height:none;margin-bottom:12px;padding:12px}
+  .model-workspace > div:nth-child(2) {overflow:visible;height:auto}
+  .model-workspace .model-results {overflow:visible}
+  [data-home-page] .panel {padding:16px}
+  .home-actions button {padding:12px}
+}

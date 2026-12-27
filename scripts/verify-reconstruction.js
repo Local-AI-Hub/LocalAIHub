@@ -66,6 +66,7 @@ async function test(root){
     }
     return job;
   }
+  if(process.argv.includes('--human-only'))return require('./verify-human')({root,run,action,dispatch,blender:app.exe,current:()=>scene});
   const filePath=path.join(root,'a.glb'),script=path.join(root,'fixture.py');
   await fs.writeFile(script,`import bpy,bmesh,sys
 from mathutils import Vector
@@ -216,6 +217,7 @@ else:
   await run({action:'skeleton',filePath,skeleton:{type:'custom',bones:[]}},true);
   assert(before.equals(await fs.readFile(filePath)));
   if(!process.env.HUB_GENERATION_TEST_HOME)return;
+  await require('./verify-human')({root,run,action,dispatch,blender:app.exe,current:()=>scene});
   const ffmpeg=require('ffmpeg-ffprobe-static').ffmpegPath;
   const images=['front','side'].map(n=>path.join(root,n+'.png'));
   const video=path.join(root,'spin.mp4');

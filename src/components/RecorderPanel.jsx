@@ -88,14 +88,24 @@ export default function RecorderPanel({ activeRecording, onToast }) {
   const [folderName, setFolderName] = useState('');
   const [page, setPage] = useState(0);
   const [hasNextPage, setHasNextPage] = useState(false);
-  const [mode, setMode] = useState('screen');
-  const [systemAudioEnabled, setSystemAudioEnabled] = useState(false);
-  const [captureTargetType, setCaptureTargetType] = useState('desktop');
-  const [displayId, setDisplayId] = useState('');
-  const [region, setRegion] = useState({ x: 0, y: 0, width: 1280, height: 720 });
-  const [microphoneId, setMicrophoneId] = useState('');
-  const [webcamId, setWebcamId] = useState('');
-  const [fps, setFps] = useState(15);
+  const [prefs]=useState(()=>{
+    try{return JSON.parse(sessionStorage.getItem('hub.recorder.preferences'))||{};}catch{return {};}
+  });
+  const [mode,setMode]=useState(MODES.some(m=>m.id===prefs.mode)?prefs.mode:'screen');
+  const [systemAudioEnabled,setSystemAudioEnabled]=useState(prefs.systemAudioEnabled===true);
+  const [captureTargetType,setCaptureTargetType]=useState(prefs.captureTargetType==='region'?'region':'desktop');
+  const [displayId,setDisplayId]=useState(prefs.displayId||'');
+  const [region,setRegion]=useState(prefs.region||{x:0,y:0,width:1280,height:720});
+  const [microphoneId,setMicrophoneId]=useState(prefs.microphoneId||'');
+  const [webcamId,setWebcamId]=useState(prefs.webcamId||'');
+  const [fps,setFps]=useState([10,15,24,30,60].includes(prefs.fps)?prefs.fps:15);
+  useEffect(()=>{
+    try{
+      sessionStorage.setItem('hub.recorder.preferences',JSON.stringify({
+        mode,systemAudioEnabled,captureTargetType,displayId,region,microphoneId,webcamId,fps
+      }));
+    }catch{/* Session storage can be disabled. */}
+  },[mode,systemAudioEnabled,captureTargetType,displayId,region,microphoneId,webcamId,fps]);
   const [loadingDevices, setLoadingDevices] = useState(true);
   const [loadingDisplays, setLoadingDisplays] = useState(true);
   const [busy, setBusy] = useState('');
@@ -209,10 +219,11 @@ export default function RecorderPanel({ activeRecording, onToast }) {
         return;
       }
       const nextDisplays = result.data?.displays || [];
-      const preferred = nextDisplays.find((display) => display.primary) || nextDisplays[0] || null;
+      const preferred = nextDisplays.find(display=>display.id===displayId) || nextDisplays.find((display) => display.primary) || nextDisplays[0] || null;
       setDisplays(nextDisplays);
       setDisplayId(preferred?.id || '');
-      if (preferred) setRegion(buildDefaultRegion(preferred));
+      if (preferred) setRegion(existing=>preferred.id===displayId && existing && typeof existing==='object'
+        ?existing:buildDefaultRegion(preferred));
     } finally {
       setLoadingDisplays(false);
     }

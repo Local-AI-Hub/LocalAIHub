@@ -68,7 +68,7 @@ function sample(r,f,pose){
         if(keys[mid][0]<f)i=mid+1;else hi=mid;
       }
       const [b,y]=keys[i],[a,x]=keys[Math.max(0,i-1)];
-      let u=a===b?1:(f-a)/(b-a);
+      let u=a===b?1:Math.min(1,Math.max(0,(f-a)/(b-a)));
       if(d.curve==='smooth')u=u*u*(3-2*u);
       if(d.curve==='hold'&&u<1)u=0;
       const v=x.map((n,j)=>n+(y[j]-n)*u);

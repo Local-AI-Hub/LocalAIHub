@@ -23,6 +23,8 @@ function getDraftEdgeExample(schema, pipeline) {
 }
 
 function createOperations(deps) {
+  const editorTools = async () => deps.editorInventory
+    ? deps.editorInventory() : [await deps.blenderTool?.()].filter(Boolean);
   const runs = new Map();
   const requests = new Map();
   const jobs = new Map();
@@ -171,6 +173,11 @@ function createOperations(deps) {
           tool = await deps.modelManager.target(args.toolId);
           action = 'uninstall';
           perform = () => deps.modelManager.uninstall(tool, args.removalId);
+        } else if(args.toolId==='humanoit'&&!args.capability&&['launch','stop'].includes(args.action)){
+          tool=(await deps.editorInventory()).find(t=>t.id==='humanoit');
+          if(!tool)throw fault('TOOL_NOT_FOUND','Install or link Humanoit first.');
+          action=args.action;
+          perform=()=>deps.changeToolState(tool,action);
         } else if (require('../shared/darktableCatalog.cjs').isEditorTool(args.toolId) &&
                    (args.action !== 'install' || args.capability)) {
           throw fault('UNSUPPORTED_ACTION', 'Editor integrations support install only. Manage linked editors in Library.');
@@ -206,19 +213,23 @@ function createOperations(deps) {
           const installed = new Set(rows.map(t=>t.id));
           for(const {id,name} of await deps.catalog())if(!installed.has(id))rows.push({id,name,installed:false,status:'available'});
         }
-        const editors = deps.editorInventory ? await deps.editorInventory() : [await deps.blenderTool?.()].filter(Boolean);
+        const editors = await editorTools();
         const inventory = new Map(rows.map(row => [row.id,row]));
         for (const editor of editors) inventory.set(editor.id,editor);
         for (const row of inventory.values()) {
           if (require('../shared/darktableCatalog.cjs').isEditorTool(row.id)) {
-            row.lifecycleActions = row.installed ? [] : ['install'];
+            row.lifecycleActions = row.installed ? (row.id==='humanoit'?['launch','stop']:[]) : ['install'];
           }
         }
         return [...inventory.values()].sort((a,b)=>a.name.localeCompare(b.name));
       }
       case 'hub_models': {
         const tool = (await deps.listTools()).find(t => t.id === args.toolId);
-        if (!tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');
+        if (!tool || require('../shared/darktableCatalog.cjs').isEditorTool(args.toolId)) {
+          const editor = (await editorTools()).find(t => t.id === args.toolId);
+          if (editor?.installed) return []; // Editor tools have no managed model inventory.
+          if (editor || !tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');
+        }
         const inventory = await deps.listModels(tool);
         return inventory.slice(args.offset || 0, args.limit ? (args.offset || 0) + args.limit : undefined)
           .map(model => ({ ...model, removalId: removalId(tool, model) }));

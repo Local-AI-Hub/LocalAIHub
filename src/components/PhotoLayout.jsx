@@ -1,3 +1,4 @@
+import IntegerField from './IntegerField';
 import photoLimits from '../../electron/shared/photoLimits.cjs';
 import React from 'react';
 
@@ -13,8 +14,7 @@ export function cropFromCorners(anchor,point,size,ratio){
 }
 
 function PixelField({label,value,onCommit}){
-  return <label>{label} <input key={value} className="store-input w-24" type="number" step="1" defaultValue={value}
-    onBlur={e=>{if(e.target.value!==''&&+e.target.value!==value)onCommit(Math.round(+e.target.value));}}/></label>;
+  return <label>{label} <IntegerField className="store-input w-24" value={value} onCommit={onCommit}/></label>;
 }
 export default function PhotoLayout({recipe,setRecipe,w,h,ratio,setRatio,snap,setSnap,align,report,cropOnly=false}){
   const crop=recipe.crop;
@@ -26,7 +26,7 @@ export default function PhotoLayout({recipe,setRecipe,w,h,ratio,setRatio,snap,se
     if(ratio&&key==='width')c.height=pixels/(ratio*h);
     if(ratio&&key==='height')c.width=pixels*ratio/w;
     if(c.x<0||c.y<0||c.width*w<1||c.height*h<1||c.x+c.width>1.000001||c.y+c.height>1.000001)return report('Keep the crop inside the source image.');
-    setRecipe({...recipe,crop:c});
+    report('');setRecipe({...recipe,crop:c});
   }
   if(cropOnly)return (
     <div className="flex flex-wrap items-center gap-2"><strong>Crop</strong>
@@ -47,7 +47,7 @@ export default function PhotoLayout({recipe,setRecipe,w,h,ratio,setRatio,snap,se
     <div className="canvas-guides"><strong>Guides</strong><div className="photo-actions">
       {['x','y'].map(axis=><button key={axis} disabled={guides.length>=64} onClick={()=>setRecipe({...recipe,guides:[...guides,{axis,position:.5}]})}>Add {axis==='x'?'vertical':'horizontal'}</button>)}
       </div><label><input type="checkbox" checked={snap} onChange={e=>setSnap(e.target.checked)}/> Snap to guides and center</label>
-      {guides.map((g,i)=><span className="canvas-guide" key={i}><PixelField label={g.axis==='x'?'Vertical (px)':'Horizontal (px)'} value={Math.round(g.position*(g.axis==='x'?w:h))} onCommit={v=>setRecipe({...recipe,guides:guides.map((item,j)=>i===j?{...g,position:Math.max(0,Math.min(1,v/(g.axis==='x'?w:h)))}:item)})}/><button aria-label="Remove guide" onClick={()=>setRecipe({...recipe,guides:guides.filter((_,j)=>i!==j)})}>Ã—</button></span>)}
+      {guides.map((g,i)=><span className="canvas-guide" key={i}><PixelField label={g.axis==='x'?'Vertical (px)':'Horizontal (px)'} value={Math.round(g.position*(g.axis==='x'?w:h))} onCommit={v=>setRecipe({...recipe,guides:guides.map((item,j)=>i===j?{...g,position:Math.max(0,Math.min(1,v/(g.axis==='x'?w:h)))}:item)})}/><button aria-label="Remove guide" onClick={()=>setRecipe({...recipe,guides:guides.filter((_,j)=>i!==j)})}>×</button></span>)}
     </div>
     <label>Align selected layer to crop <select value="" onChange={e=>align(e.target.value)}><option value="">Choose edge or center</option>{['left','horizontal center','right','top','vertical center','bottom'].map(v=><option key={v}>{v}</option>)}</select></label>
   </div></details>;

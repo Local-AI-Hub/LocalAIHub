@@ -8,6 +8,14 @@ Choose a motion and draft. Inspect tracking gaps, target misses, peak rotation a
 
 For MCP, call **hub_performance_view** with action **body**, projectId, revision, objectId, frame, end and a body object. Use the returned plan with action check, then **hub_performance_edit** action direct at the same revision. For carry use action place with both plan and prop. An object can have 16 transform layers and a rig can have 100 directions. Shorten unusually dense drafts to fit the bridge.
 
+### Natural motion and corrections
+
+Natural gait and gesture timing (`body.natural`, default true) uses measured leg lengths, a planted interval around each walking step, ankle roll, pelvic rotation, opposing shoulder motion and eased arm swing. Gesture accents include a wind-up and a delayed wrist response. Expressiveness ranges from 0 to 1 and defaults to 0.7. Keep the existing style, breathing and weight transfer controls for pace and character.
+
+Limit poses and correct contact (`assist`) defaults on for walking, running, turning and gesturing. It estimates lateral load from mapped body parts during walking, leaves room for knee flexion, and moves free wrists outside a torso capsule. It also lifts low feet on capture or refinement when planting is enabled. Explicit contact targets take priority over wrist clearance. Rest-relative rotation caps are conservative estimates for spine, chest, head, neck, forearm, shin and wrist. Authored rig limits take priority. IK can still require larger angles. Check reach warnings and the transitions into and out of a plan. Collision review remains necessary for clothing, props and other actors.
+
+Enable Coordinate face, gaze and posture (`coordinated`) to use the existing face director with the chosen emotion, look toward a reach target and add breath and speech accents. Custom face options override the defaults. For example, include `{"motion":"walk","natural":true,"assist":true,"expressiveness":0.65,"coordinated":true,"face":{"emotion":"warm","targetId":"partner"}}` as the body argument. Use the actual partner ID. Diagnostics include measured leg length, step distance, cadence and counts of adjustments. These settings affect new drafts. Existing performances stay unchanged.
+
 ### Paths and actions
 
 A body example for a walk with dialogue and a hand pose follows.

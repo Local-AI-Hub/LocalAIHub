@@ -10,8 +10,8 @@ function ProviderCard({ provider, opening, onOpenChat, onOpenSettings }) {
 
   return (
     <article className="library-card h-full border border-cyan-400/15 bg-cyan-400/[0.04]">
-      <div className="flex shrink-0 flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
+      <div className="catalog-header">
+        <div className="catalog-summary">
           <div className="tool-emblem bg-cyan-300/15 text-cyan-100">CL</div>
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -20,7 +20,7 @@ function ProviderCard({ provider, opening, onOpenChat, onOpenSettings }) {
               <span className="status-pill border-cyan-300/25 bg-cyan-300/10 text-cyan-100">Cloud</span>
             </div>
             <HoverRevealText className="line-clamp-2 text-sm leading-5 text-slate-300" revealClassName="hover-reveal-card-popover" rootClassName="mt-2 block min-w-0 max-w-3xl" text={providerDescription} />
-            <div className="mt-2 grid min-w-0 gap-2 md:grid-cols-3">
+            <div className="catalog-metadata mt-2">
               <div className="card-meta-box">
                 <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Connection</p>
                 <p className="card-meta-value" title={provider.maskedKey ? 'Saved credential configured' : 'Not connected'}>{provider.maskedKey || 'Not connected'}</p>
@@ -42,7 +42,7 @@ function ProviderCard({ provider, opening, onOpenChat, onOpenSettings }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="catalog-actions">
           <button className="primary-button compact-card-button" disabled={opening} onClick={() => onOpenChat(provider.id)} type="button">
             {opening ? 'Opening...' : 'Open chat'}
           </button>

@@ -355,7 +355,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
       const clock=require('../shared/editorClock.cjs');
       const nativeRate=clock.rates.find(rate=>Math.abs(rate-meta?.fps)<0.00001);
       const fps=nativeRate||30;
-      const frames=nativeRate && meta.frameCount || Math.max(1,Math.round((meta?.durationSeconds||defaults.duration)*fps));
+      const frames=meta?require('../shared/sourceFrames.cjs').sourceFrames(meta,fps):Math.max(1,Math.round(defaults.duration*fps));
       if(frames>clock.limit(fps))throw Error('Choose a source of up to two hours or import a shorter selection.');
       const clip={id:randomUUID(),filePath:null,inFrame:0,frames,start:defaults.start,end:meta?defaults.start:defaults.end};
       let settings;
@@ -582,8 +582,12 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
         if(prior.timeline)require("../shared/editorTimeline.cjs").keepLockedCuts(prior.timeline,next.timeline);
         if(prior.timeline)checkLocked(checkedRecipe(previous.type,prior).timeline.tracks,next.timeline?.tracks||[],'track');
         assets.normalizedBin(p.working);
-        if(prior.timeline&&(next.timeline.tracks.some(t=>t.clips.some(c=>c.fx?.ramp||c.speed||c.freeze))||args.action==='batch'&&args.operations.some(o=>['appendInterview','switchAngle','setSourceRange','trimClip','insertClip','overwriteClip','slipClip','rollEdit'].includes(o.kind))))
-          await require('./editorTrimHandles').checkSourceHandles(prior.timeline,next.timeline,p.working.asset.filePath);
+        if(prior.timeline&&next.timeline){
+          const trimBatch=args.action==='batch'&&args.operations.some(o=>['appendInterview','switchAngle','setSourceRange','trimClip','insertClip','overwriteClip','slipClip','rollEdit'].includes(o.kind));
+          const retimed=next.timeline.tracks.some(t=>t.clips.some(c=>c.fx?.ramp||c.speed||c.freeze));
+          if(args.action==='edit'||trimBatch||retimed)
+            await require('./editorTrimHandles').checkSourceHandles(prior.timeline,next.timeline,p.working.asset.filePath,!trimBatch&&!retimed);
+        }
         edit(p.working,next);
         break;
       case 'moveGroup': {
@@ -691,7 +695,22 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const sidecarPath=recipe.delivery?.captionSidecar?await require('./editorSidecar').writeSidecar(output.filePath,recipe):undefined;
     return {projectId:p.id,revision:p.revision,runId,filePath:output.filePath,sidecarPath};
   }
+  const previews=new Map();
   async function proxy(args){
+    const id=args.projectId, current=previews.get(id);
+    if(args.cancel){
+      if(current&&current.token===args.token)current.controller.abort();
+      return {canceled:true};
+    }
+    if(!args.token)return renderProxy(args);
+    current?.controller.abort();
+    const job={token:args.token,controller:new AbortController()};
+    previews.set(id,job);
+    try{return await renderProxy(args,job.controller.signal);}
+    catch(error){if(job.controller.signal.aborted)throw Error('Preview canceled.');throw error;}
+    finally{if(previews.get(id)===job)previews.delete(id);}
+  }
+  async function renderProxy(args,signal){
     const p=await read(args.projectId);
     if(p.revision!==args.revision)throw Error('Reload the latest timeline before previewing.');
     const doc=p.working, t=recipeOf(doc).timeline;
@@ -701,7 +720,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     await assertNoReparsePointTraversal(paths().tempRoot,dir);
     await fs.ensureDir(dir);
     const size=args.size??640;
-    if(![360,640,960].includes(size))throw Error('Choose a supported preview size.');
+    if(![360,640,720,960].includes(size))throw Error('Choose a supported preview size.');
     const luts=[...new Set(t.tracks.flatMap(tr=>tr.clips.map(c=>c.grade?.lut?.filePath).filter(Boolean)))];
     const stamps=await Promise.all(luts.map(async file=>{
       const stat=await fs.stat(file).catch(()=>null);
@@ -713,8 +732,11 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     if(!await exists(out)){
       const temp=path.join(dir,randomUUID()+'.mp4');
       try{
+        signal?.throwIfAborted();
         const probe=await require('./mediaCompositionService').probeVideoFile(doc.asset.filePath);
-        await require('./editorSequenceRender').renderSequence(t,doc.asset,probe,temp,{proxy:true,proxySize:size});
+        signal?.throwIfAborted();
+        await require('./editorSequenceRender').renderSequence(t,doc.asset,probe,temp,{proxy:true,proxySize:size,signal});
+        signal?.throwIfAborted();
         await fs.rename(temp,out);
       }finally{await fs.remove(temp);}
     }

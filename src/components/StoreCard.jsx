@@ -25,9 +25,9 @@ function StoreCard({ manifest, compatibility, progress, busy, installedTool, onI
   const capabilities = getInstallCapabilities(manifest);
   return (
     <article className="store-card h-full">
-      <div className="flex min-h-0 flex-col gap-2 overflow-y-auto">
-        <div className="flex shrink-0 flex-wrap items-start justify-between gap-2 overflow-hidden">
-          <div className="flex min-w-[min(100%,12rem)] flex-1 items-start gap-3">
+      <div className="flex min-w-0 flex-col gap-2">
+        <div className="catalog-header">
+          <div className="catalog-summary">
             <div className="tool-emblem">{manifest.icon}</div>
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -39,7 +39,7 @@ function StoreCard({ manifest, compatibility, progress, busy, installedTool, onI
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap justify-end gap-1.5">
+          <div className="catalog-actions">
             {extraActions}
             {capabilities.map((capability) => {
               const installed = capabilityIsInstalled(installedTool, capability.id);
@@ -68,7 +68,7 @@ function StoreCard({ manifest, compatibility, progress, busy, installedTool, onI
 
         <details className="shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-slate-950/35 px-3 py-2 text-sm text-slate-300">
           <summary className="cursor-pointer text-xs font-semibold uppercase tracking-[0.18em] text-slate-400">Install details</summary>
-          <div className="mt-3 grid gap-3 lg:grid-cols-2">
+          <div className="catalog-details mt-3">
             <div>
               <p className="text-[10px] uppercase tracking-[0.18em] text-slate-500">Install plan</p>
               <p className="mt-1 line-clamp-3 leading-5" title={installPlanText(manifest)}>{installPlanText(manifest)}</p>

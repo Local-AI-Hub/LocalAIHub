@@ -454,14 +454,14 @@ function resolveUpdateDownloadCachePath(toolState, managedPaths, updateEntry) {
   );
 }
 
-async function readExecutableProductVersion(targetPath) {
+async function readExecutableProductVersion(targetPath, timeoutMs = 0) {
   if (!targetPath || !(await fs.pathExists(targetPath))) {
     return '';
   }
 
   const escapedPath = String(targetPath).replace(/'/g, "''");
   const result = await runCommand('powershell.exe', ['-NoProfile', '-Command', `$item = Get-Item -LiteralPath '${escapedPath}'; @($item.VersionInfo.ProductVersion, $item.VersionInfo.FileVersion) | ForEach-Object { $_ }`], {
-    allowFailure: true,
+    allowFailure: true, timeoutMs,
   }).catch(() => null);
 
   const versions = String(result?.stdout || '')
@@ -3633,6 +3633,84 @@ async function materializeExecutableInstallerTool(manifest, paths, options = {})
   }
 }
 
+// The bootstrapper can exit before a second setup process finishes.
+// Never infer a successful update from exit status or a cached inventory entry.
+async function runGuidedUpdate(manifest, archivePath, installerArgs, options) {
+  const { logger, signal, expectedVersion, previousVersion, errorMessage } = options;
+  const launch = options.launch || runInstallerExecutableFile;
+  const probe = options.probe || (async () => {
+    invalidateDiscoveryCache();
+    return detectOfficialDesktopUpdateToolState(manifest, archivePath, logger, {
+      timeoutMs: 0,
+      discoverTools: () => syncDiscoveredTools({ force: true, persist: false }),
+    });
+  });
+  const readVersion = options.readVersion || (file => readExecutableProductVersion(file, 10000));
+  const timeout = options.timeoutMs ?? getInstallerMaterializationTimeout(manifest);
+  const poll = options.pollMs ?? POST_UPDATE_VERSION_RECONCILE_POLL_MS;
+  const name = manifest.name;
+  const progress = (stage, percent, message) =>
+    reportProgress(options.onProgress, { toolId: manifest.id, stage, percent, message, cancelable: stage !== 'verified' });
+  const stopped = (reason) => new Error(reason + ' Setup may still be open. Finish or cancel it there, then refresh the Library before retrying.');
+  let timer, delay, cancel, closed = false, detectedVersion = '';
+  const deadline = new Promise((_, reject) => {
+    cancel = () => reject(stopped('Stopped waiting for ' + name + '.'));
+    timer = setTimeout(() => reject(stopped('Timed out verifying ' + name +
+      '. Detected ' + (detectedVersion || 'no confirmed version') +
+      (expectedVersion ? ', expected ' + expectedVersion : '') + '.')), timeout);
+  });
+  if (signal?.aborted) cancel();
+  else signal?.addEventListener('abort', cancel, { once: true });
+
+  async function monitor() {
+    if (signal?.aborted) return deadline;
+    const run = await launch(archivePath, installerArgs, logger, errorMessage, { windowsHide: false });
+    // Observe completion even if the user stops waiting during launch.
+    const completion = createTrackedPromise(run.completion);
+    if (closed) return;
+    progress('awaiting-installer', 60, 'Finish the visible ' + name + ' setup. Check the taskbar for a prompt. Stop waiting leaves setup running.');
+    await logger.info('Launched visible guided update.', { pid: run.pid, launchMethod: run.launchMethod, timeout, previousVersion, expectedVersion });
+    if (closed) return;
+    await run.completion.catch(() => null);
+    if (closed) return;
+    if (completion.error) {
+      if ([1602, 1223].includes(Number(completion.error.code))) throw new Error(name + ' setup was canceled.');
+      throw completion.error;
+    }
+    await logger.info('Guided launcher exited. Checking for a completed installation or handoff.', { pid: run.pid });
+    if (closed) return;
+    progress('verifying', 85, 'Finish any remaining setup windows. Checking the installed ' + name + ' version' +
+      (expectedVersion ? ' for ' + expectedVersion : '') + '. Stop waiting leaves setup running.');
+    while (!closed) {
+      const state = await probe();
+      if (closed) return;
+      detectedVersion = '';
+      if (state) {
+        const executable = state.launchProfile?.executable || state.executablePath;
+        detectedVersion = normalizeVersionText(await readVersion(executable)) ||
+          normalizeVersionText(state.windowsUninstallDetected && state.windowsUninstallDisplayVersion);
+        if (closed) return;
+        const advanced = !previousVersion || compareVersionText(detectedVersion, previousVersion) > 0;
+        const reached = expectedVersion ? compareVersionText(detectedVersion, expectedVersion) >= 0 : Boolean(previousVersion);
+        if (detectedVersion && advanced && reached) {
+          progress('verified', 95, 'Detected ' + name + ' ' + detectedVersion + '. Saving the verified version.');
+          await logger.info('Verified installed version after guided setup.', { detectedVersion, expectedVersion });
+          return { toolState: { ...state, installedVersion: detectedVersion }, detectedVersion };
+        }
+      }
+      await new Promise(resolve => { delay = setTimeout(resolve, poll); });
+    }
+  }
+  try {
+    return await Promise.race([deadline, monitor()]);
+  } finally {
+    closed = true;
+    clearTimeout(timer);
+    clearTimeout(delay);
+    signal?.removeEventListener('abort', cancel);
+  }
+}
+
 async function updateExecutableInstallerTool(manifest, paths, options = {}) {
   const { appDir, archivePath, installDir, venvDir } = paths;
   const installerArgs = resolveInstallerArgs(manifest, installDir, appDir);
@@ -3644,6 +3722,9 @@ async function updateExecutableInstallerTool(manifest, paths, options = {}) {
     expectManagedInstall
     && Boolean(manifest?.installInstructions?.updateViaArchiveExtraction)
     && path.extname(archivePath).toLowerCase() === '.exe';
+  if (!expectManagedInstall && isGuidedOfficialInstallerManifest(manifest)) {
+    return runGuidedUpdate(manifest, archivePath, installerArgs, { ...options, expectedVersion, previousVersion, errorMessage });
+  }
   let recoveredFromArchive = updateViaArchiveExtraction;
 
   if (updateViaArchiveExtraction) {
@@ -6031,6 +6112,8 @@ async function updateToolInstallation(toolState, options = {}) {
         {
           errorMessage: `Local AI Hub could not run the ${manifest.name} updater.`,
           expectManagedInstall: isManagedInstall,
+          signal: options.signal,
+          onProgress: options.onProgress,
           expectedVersion,
           logger,
           previousVersion,
@@ -6041,20 +6124,9 @@ async function updateToolInstallation(toolState, options = {}) {
         ...materializedUpdate.toolState,
         downloadCachePath,
       };
-      if (usesGuidedOfficialInstaller && !isManagedInstall) {
-        const discoveredTools = await syncDiscoveredTools({ force: true });
-        const detectedTool = discoveredTools[manifest.id];
-        if (detectedTool) {
-          updatedState = {
-            ...updatedState,
-            ...detectedTool,
-            downloadCachePath,
-          };
-        }
-      }
       resolvedInstalledVersion = normalizeVersionText(materializedUpdate.detectedVersion || updatedState.installedVersion || '');
       if (materializedUpdate.detectionWarning) {
-        updatedState.lastUpdateMessage = materializedUpdate.detectionWarning;
+        throw new Error(materializedUpdate.detectionWarning);
       }
     } else if (installKind === 'pip-package') {
       const pythonResolution = await resolveManagedPythonRuntime(
@@ -6187,10 +6259,12 @@ async function updateToolInstallation(toolState, options = {}) {
       await upsertTool({
         ...failedState,
         lastError: readableMessage,
-        lastUpdateMessage: null,
-        status: failedState.status === 'running' ? 'running' : 'error',
+        lastUpdateMessage: isGuidedOfficialInstallerManifest(manifest) ? readableMessage : null,
+        status: isGuidedOfficialInstallerManifest(manifest) ? failedState.status : (failedState.status === 'running' ? 'running' : 'error'),
       }).catch(() => null);
-      await refreshInstalledToolUpdates([failedState]).catch(() => null);
+      if (!isGuidedOfficialInstallerManifest(manifest)) {
+        await refreshInstalledToolUpdates([failedState]).catch(() => null);
+      }
     }
 
     await logger.error('Update failed.', {
@@ -6208,6 +6282,10 @@ async function installDarktable(installRoot,progress) {
 }
 
 module.exports = {
+  async installHumanoit(installRoot,progress){
+    return require('./humanoit').action('install',{root:await resolvePreferredInstallRoot(installRoot),
+      download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'humanoit',toolName:'Humanoit'})});
+  },
   async installBlender(installRoot,progress){
     return require('./blenderService').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
       download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'blender',toolName:'Blender'})});
@@ -6224,6 +6302,7 @@ module.exports = {
   uninstallTool,
   updateToolInstallation,
   _test: {
+    updateExecutableInstallerTool,
     buildComfyUiDependencyFailureMessage,
     buildComfyUiDependencyVerificationScript,
     buildCompanionOnlyPreservedState,

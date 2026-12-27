@@ -97,7 +97,8 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
         setReport(null);
         if(data.diagnostics){
           const d=data.diagnostics;
-          summarize([d.plants+' plants',d.filled+' landmarks filled',d.missing.length+' missing frames',d.partial.length+' partial frames',
+          summarize([...(d.gait?[d.gait.steps+' steps at '+Math.round(d.gait.stepsPerMinute)+' per minute',Math.round(d.gait.stride*100)+' cm per step']:[]),
+            ...(d.adjustments?Object.entries(d.adjustments).filter(([,v])=>v).map(([k,v])=>k+' adjustments '+v):[]),d.plants+' plants',d.filled+' landmarks filled',d.missing.length+' missing frames',d.partial.length+' partial frames',
             'Peak '+d.peakDegrees.toFixed(1)+'° at '+(d.peakFrame??range[0]),'Max miss '+Math.round(d.maxError*1000)+' mm',
             ...d.warnings,...d.issues.slice(0,4).map(x=>x.limb+' at '+x.frame)].join(' · '));
           return;

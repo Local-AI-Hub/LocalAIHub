@@ -91,6 +91,15 @@ async function test(root){
     assert.equal(combined.plan.keys[5].weights.jawOpen,.9);
     assert.equal(combined.plan.keys[6].weights.eyeBlinkLeft,1);
     assert((await face('combine')).cues.length);
+    await assert.rejects(face('calibrate',{calibration:{jawOpen:{neutral:.8,peak:.1}}}));
+    tracker.detect=async()=>Array.from({length:30},(_,i)=>({jawOpen:i<3?.2:i===5?.5:.8}));
+    const learned=await face('calibrate',{neutralFrames:3});
+    scene.revision=learned.revision;
+    assert.deepEqual(learned.calibration,{jawOpen:{neutral:.2,peak:.8}});
+    const calibrated=await face('combine',{phonemes,captureMix:1,smoothing:0});
+    assert.equal(calibrated.plan.keys[5].weights.jawOpen,.5);
+    assert.equal(calibrated.plan.keys[2].weights.jawOpen,0);
+    scene.revision=(await face('calibrate',{calibration:{}})).revision;
   }finally{tracker.detect=detect;}
   const lines=[{speaker:'a',listener:'b',frame:0,end:14,phonemes,emotion:'warm'},
     {speaker:'b',listener:'a',frame:15,end:29,words,response:'concerned'}];

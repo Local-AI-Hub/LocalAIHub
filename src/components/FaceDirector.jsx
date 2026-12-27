@@ -1,8 +1,11 @@
 import React,{useEffect,useState} from 'react';
 
-export function FaceDirector({project,object,mapping,setMapping,query,onDraft,setError,voice,offset,cues,setCues,range,
+export function FaceDirector({bias,setBias,project,object,mapping,setMapping,query,onDraft,setError,voice,offset,cues,setCues,range,
   reload,targetId,x,y,crop,smoothing}){
   const [frame,end]=range;
+  const [profile,editProfile]=useState('');
+  useEffect(()=>{editProfile('');inspect(undefined);},[object.id]);
+  const [neutral,setNeutral]=useState(5);
   const [rig,inspect]=useState(),[channel,select]=useState('jawOpen'),[bone,joint]=useState(''),[angles,rotate]=useState([20,0,0]);
   const [morph,shape]=useState(''),[gain,amplify]=useState(1),[threshold,trigger]=useState(0);
   const [lead,anticipate]=useState(1),[model,choose]=useState('base'),[timing,setTiming]=useState('');
@@ -23,24 +26,31 @@ export function FaceDirector({project,object,mapping,setMapping,query,onDraft,se
     try{
       if(action==='queue'){
         const list=JSON.parse(lines);
-        list.push({speaker:object.id,listener:listener||undefined,frame,end,emotion,response,...speech()});
+        list.push({speaker:object.id,listener:listener||undefined,frame,end,emotion,response,asymmetry:bias,...speech()});
         write(JSON.stringify(list,null,2));return;
       }
       const batch=['previewDialogue','dialogue'].includes(action);
-      const args=batch?{lines:JSON.parse(lines)}:action==='recognize'?{...audio,model,lead}:
+      const args=action==='saveCalibration'?{calibration:JSON.parse(profile)}:action==='calibrate'?{neutralFrames:neutral,crop:crop.trim()?JSON.parse(crop):undefined}:
+        action==='resetCalibration'?{calibration:{}}:action==='validate'?{expressionMap:map()}:batch?{lines:JSON.parse(lines)}:action==='recognize'?{...audio,model,lead}:
         ['controls','bind'].includes(action)?{expressionMap:map()}:
         {expressionMap:map(),...speech(),emotion,x,y,targetId:targetId||undefined,
           ...(action==='combine'?{captureMix:mix,smoothing,crop:crop.trim()?JSON.parse(crop):undefined}:{})};
-      const result=await query(action,args);
+      const result=await query(['resetCalibration','saveCalibration'].includes(action)?'calibrate':action,args);
+      if(result.calibration)editProfile(JSON.stringify(result.calibration,null,2));
       if(result.words)setTiming(JSON.stringify(result.words,null,2));
       if(result.cues)setCues(result.cues);
       if(result.plan)onDraft(result);
       if(action==='controls')inspect(result);
-      if(action==='bind'||action==='dialogue')await reload();
+      if(action==='bind'||action==='dialogue'||result.calibration&&action!=='controls')await reload();
+      if(action==='validate'){
+        report(result.joints+' joints. Finger joints left '+result.hands.left+'/15, right '+result.hands.right+'/15. '+(result.missing.length?'Missing controls '+result.missing.join(', '):'All '+result.probes+' facial probes responded.'));
+        return;
+      }
+      if(result.calibration)report(Object.keys(result.calibration).length+' calibrated channels.');
       if(result.summary)report((action==='dialogue'?'Applied':'Preview')+' · '+result.summary.map(s=>s.objectId+' '+s.start+'–'+s.end+(s.unmapped.length?' missing '+s.unmapped.join(', '):'')).join(' / '));
       else if(result.missing?.length)report('Missing face samples at '+result.missing.slice(0,20).join(', '));
       else if(action==='bind')report('Saved bindings on this character.');
-    }catch(e){setError(e instanceof SyntaxError?'Check the JSON in mappings, timing, crop or turns.':e.message);}
+    }catch(e){setError(e instanceof SyntaxError?'Check the JSON in calibration, mappings, timing, crop or turns.':e.message);}
     finally{wait(false);}
   }
   function assign(value,add=false){
@@ -53,6 +63,16 @@ export function FaceDirector({project,object,mapping,setMapping,query,onDraft,se
     {['neutral','warm','focused','concerned','surprised'].map(n=><option key={n}>{n}</option>)}</select></label>;
   return <fieldset disabled={busy}>
     <details><summary>Face rig and secondary controls</summary>
+      <button onClick={()=>run('validate')}>Check face and hand controls</button>
+      <details><summary>Calibrate this actor</summary>
+        <p>Start the selected video range with a relaxed face, then blink, smile and open your mouth.</p>
+        <label>Neutral frames<input type="number" min="1" value={neutral} onChange={e=>setNeutral(+e.target.value)}/></label>
+        <button disabled={!project.reference} onClick={()=>run('calibrate')}>Learn from recording</button>
+        <label>Channel ranges from Inspect controls<textarea rows={4} value={profile} onChange={e=>editProfile(e.target.value)} placeholder='{"jawOpen":{"neutral":0.1,"peak":0.8}}'/></label>
+        <button disabled={!profile.trim()} onClick={()=>run('saveCalibration')}>Save edited ranges</button>
+        <button onClick={()=>run('resetCalibration')}>Clear calibration</button>
+      </details>
+      <label>Expression balance, left to right ({bias})<input type="range" min="-1" max="1" step=".05" value={bias} onChange={e=>setBias(+e.target.value)}/></label>
       <button onClick={()=>run('controls')}>Inspect controls</button>
       {rig&&<>
         <p>Review suggested axes before saving. Add destinations for detail shapes or separate teeth. Child bones inherit jaw motion.</p>

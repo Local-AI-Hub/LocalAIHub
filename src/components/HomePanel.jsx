@@ -25,7 +25,7 @@ function ChecklistItem({ completed, label, optional = false }) {
 
 function QuickAction({ description, label, onClick }) {
   return (
-    <button className="rounded-2xl border border-white/10 bg-slate-950/30 p-4 text-left transition hover:border-cyan-300/30 hover:bg-white/5" onClick={onClick} type="button">
+    <button className="rounded-2xl border border-white/10 bg-slate-950/30 min-w-0 p-4 text-left transition hover:border-cyan-300/30 hover:bg-white/5" onClick={onClick} type="button">
       <p className="text-base font-semibold text-white">{label}</p>
       <p className="mt-2 text-xs leading-5 text-slate-400">{description}</p>
     </button>
@@ -122,7 +122,7 @@ export default function HomePanel({
             <p className="text-xs uppercase tracking-[0.22em] text-slate-500">Quick actions</p>
             <h3 className="mt-2 text-2xl font-semibold text-white">Choose what to do next</h3>
           </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+          <div className="home-actions mt-4 grid gap-3">
             {quickActions.map((action) => (
               <QuickAction key={action.label} {...action} onClick={() => onNavigate(action.tab, action.target)} />
             ))}
