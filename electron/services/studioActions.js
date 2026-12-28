@@ -44,6 +44,7 @@ async function action(args){
     const scene=await studio({action:'open',projectId:args.projectId});
     if(scene.revision!==args.revision)throw Error('Reload the scene before rendering.');
     const options=settings(scene,args);
+    await require('./studioPipeline').autoPreview(options);
     const blender=await require('./blenderService').discover(paths);
     if(!blender)throw Error('Link Blender from the Library or install it first.');
     const status=jobs.start(blender,{studio:scene,settings:options});
@@ -69,15 +70,18 @@ async function findBlender(){
   return require('./blenderService').discover(require('./configService').getAppPaths());
 }
 async function blenderTool(){
-  if(await findBlender())return {id:'blender',name:'Blender',installed:true,status:jobs.busy()?'running':'ready',
+  if(await findBlender())return {id:'blender',name:'Blender',installed:true,status:jobs?.busy()?'running':'ready',
     capabilities:{operations:['hub_blender','hub_studio_action'],headless:true}};
 }
 async function blender(args){
   const job=jobs.status();
   if(args.action==='status'||args.action==='cancel'){
-    if(args.jobId&&args.jobId!==job.id)throw Error('That Blender job is no longer current.');
+    if(args.jobId&&args.jobId!==job.id){
+      const other=jobs.status(args.jobId);
+      if(other.id!==args.jobId)throw Error('That Blender job is no longer current.');
+    }
     if(args.action==='cancel'&&(!args.jobId||!jobs.cancel(args.jobId)))throw Error('Choose a running Blender job.');
-    return jobs.status();
+    return jobs.status(args.jobId);
   }
   const app=await findBlender();
   if(!app)throw Error('Install or link Blender in the Hub first.');
@@ -89,7 +93,7 @@ async function blender(args){
   }
   const {selectionId,scene,camera,start,end,format,draft}=args;
   if(!selectionId||!scene||!camera)throw Error('Inspect the file and select a scene and camera first.');
-  return jobs.start(app,{selectionId,scene,camera,start,end,format,draft});
+  return jobs.start(app,{selectionId,scene,camera,start,end,format,draft,queue:args.queue});
 }
 module.exports={busy:()=>!!jobs?.busy(),settings,action,blender,blenderTool,setJobs:value=>{jobs=value;}};
 

@@ -1257,7 +1257,93 @@ async function verifyMediaEditorsAndWords() {
   assert((await fsp.readFile(burned.subtitlePath,'utf8')).includes('0:00:02.00,0:00:02.80'));
 }
 
+async function verifyTracks() {
+  await fsp.mkdir(TEST_STORAGE_ROOT,{recursive:true});
+  const {createNode,createEmptyPipeline,createEdge}=pipelineSchema;
+  const node=(type,config={})=>createNode(type,{id:type,config});
+  const edge=(a,b,port)=>createEdge(a,port,b,port);
+  async function execute(nodes,edges,expected='completed') {
+    const {runId}=await runPipeline(createEmptyPipeline({id:'track-test',name:'Tracks',nodes,edges}));
+    const run=await waitFor('track test',()=>{
+      const x=getActiveRunSnapshot();
+      if(x?.runId===runId&&['completed','failed'].includes(x.status))return x;
+    });
+    assert.equal(run.status,expected,run.message);
+    return run;
+  }
+  const files=[0,1,2].map(i=>path.join(TEST_STORAGE_ROOT,'clip'+i+'.mp4'));
+  for(const i of [0,1,2])await runFfmpeg(['-y','-f','lavfi','-i','color=s=96x64:r=30:d=1',
+    ...(i===1?[]:['-f','lavfi','-i','sine=frequency='+(i?997:440)+':sample_rate='+(i?44100:48000)+':duration='+(i?1.2:.6),'-ac',i?'1':'2']),
+    '-c:v','libx264',files[i]],'clip');
+  const input=filePath=>node('videoInput',{filePath});
+  const sound=edge('videoInput','audioOutput','audio');
+  const a=await execute([input(files[0]),node('audioOutput')],[sound]);
+  assert(a.nodeStates.videoInput.outputs.audio.audioExtraction.durationSeconds>0);
+  assert.match((await execute([input(files[1]),node('audioOutput')],[sound],'failed')).message,/audio track/i);
+  const silent=await execute([input(files[1]),node('videoOutput')],[edge('videoInput','videoOutput','video')]);
+  assert(!silent.nodeStates.videoInput.outputs.audio);
+  const testBranch=createEmptyPipeline({id:'intentional',name:'Intentional',nodes:[
+    input(files[0]),node('validation',{mode:'user'}),node('videoOutput'),createNode('videoOutput',{id:'other'})],
+    edges:[createEdge('videoInput','video','validation','input'),createEdge('validation','pass','videoOutput','video'),createEdge('validation','fail','other','video')]});
+  const {pause}=await runUntilValidationPause(testBranch,'validation','inactive output');
+  await resumePipelineValidation(pause.runId,{decision:'fail',nodeId:'validation',requestId:pause.pendingValidation.requestId});
+  const inactive=await waitFor('branch',()=>{
+    const r=getActiveRunSnapshot();
+    if(['completed','failed'].includes(r.status))return r;
+  });
+  assert.equal(inactive.status,'completed',inactive.message);
+  assert.equal(inactive.nodeStates.videoOutput.status,'skipped');
+  assert.equal(inactive.terminalResults.length,1);
+  assert.equal(inactive.nodeStates.other.status,'completed');
+  const graph=require('../electron/services/studioGraph'),original=graph.execute;
+  try {
+    graph.execute=async()=>({outputs:{}});
+    const filePath=path.join(TEST_STORAGE_ROOT,'empty.png');
+    await createSyntheticImage(filePath);
+    const missing=await execute([node('imageInput',{filePath}),node('imageTo3D',{engine:'rounded'}),node('imageOutput')],
+      [edge('imageInput','imageTo3D','image'),createEdge('imageTo3D','mask','imageOutput','image')],'failed');
+    assert.match(missing.message,/required content/);
+  } finally {graph.execute=original;}
+  const aborted=AbortSignal.abort();
+  await assert.rejects(require('../electron/services/videoConcat').inspect(files[0],aborted));
+  async function stitch(paths,normalize=true,expected='completed') {
+    const src=node('collectionInput',{itemType:'video',items:paths.map(filePath=>({filePath}))});
+    const norm=node('normalizeVideoCollection',{sizeMode:'custom',width:640,height:360,fps:30,outputFormat:'mp4'});
+    return execute([src,...(normalize?[norm]:[]),node('videoStitch'),node('videoOutput')],
+      [...(normalize?[edge(src.id,norm.id,'collection')]:[]),edge(normalize?norm.id:src.id,'videoStitch','collection'),edge('videoStitch','videoOutput','video')],expected);
+  }
+  await stitch(files,false,'failed');
+  const quiet=await stitch([files[1],files[1]],false);
+  assert(!(await mediaUtilityService.probeVideoFile(quiet.nodeStates.videoStitch.outputs.video.filePath)).audioPresent);
+  async function checkMarker(paths,start){
+    const run=await stitch(paths);
+    const file=run.nodeStates.videoStitch.outputs.video.filePath;
+    const raw=path.join(TEST_STORAGE_ROOT,'marker.raw');
+    await runFfmpeg(['-y','-i',file,'-af','aresample=48000:async=1:first_pts=0','-ac','1','-f','s16le',raw],'decode');
+    const buf=await fsp.readFile(raw),samples=new Int16Array(buf.buffer,buf.byteOffset,buf.length/2);
+    let crossings=0;
+    for(let i=(start+.15)*48000|0;i<((start+.65)*48000|0);i++)if(samples[i]<=0&&samples[i+1]>0)crossings++;
+    const onset=samples.findIndex((x,i)=>i>(start-.4)*48000&&Math.abs(x)>300)/48000;
+    console.log({onset,hz:crossings*2,seconds:samples.length/48000});
+    assert(Math.abs(onset-start)<.05&&Math.abs(crossings*2-997)<5);
+  }
+  await checkMarker(files,2);
+  await checkMarker([files[1],files[2],files[1]],1);
+  if(process.argv[3]){
+    const original=path.resolve(process.argv[3]);
+    const both=await execute([input(original),node('audioOutput'),node('videoOutput')],
+      [sound,edge('videoInput','videoOutput','video')]);
+    assert.equal(both.terminalResults.length,2);
+    const {audio,video}=both.nodeStates.videoInput.outputs;
+    assert.equal(video.filePath,original);
+    assert.equal(audio.audioExtraction.sampleRate,48000);
+    assert(Math.abs(audio.audioExtraction.durationSeconds-205/24)<.05);
+    await checkMarker(process.argv.slice(3),10.53);
+  }
+}
+
 async function main() {
+  if(process.argv[2]==='--tracks')return verifyTracks();
   await verifyMediaEditorsAndWords();
   await cleanupActiveRun();
   verifySchemaAndUiContracts();

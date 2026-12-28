@@ -855,7 +855,7 @@ async function buildPipelineContext(definition = {}) {
 async function analyzeWithCurrentContext(definition) {
   const context = await buildPipelineContext(definition);
   return {
-    analysis: analyzePipeline(definition, context),
+    analysis: await require('./pipelinePreflight').inspect(analyzePipeline(definition, context),definition),
     context,
   };
 }
@@ -1319,6 +1319,8 @@ function resetLoopSegmentForRetry(run, graph, loopNodeId, nextAttempt) {
     nodeState.outputs = {};
     nodeState.preview = '';
     nodeState.selectedBranch = '';
+    delete nodeState.partial;
+    delete nodeState.inactiveBranch;
     nodeState.destinationPath = '';
     nodeState.validation = null;
     applyNodeLoopState(nodeState, getNodeLoopState(run, graph, segmentNodeId));
@@ -1633,7 +1635,18 @@ function getMissingRequiredInputs(node, graph, resultsByNodeId, run = null) {
   return getPipelineNodePorts(node, 'input')
     .filter((port) => port.required)
     .filter((port) => getNodeInputArtifacts(node.id, port.id, graph, resultsByNodeId, run).length === 0)
-    .map((port) => port.label);
+    .map(port => {
+      const edges = getIncomingEdgesForPortKey(graph, node.id + ':' + port.id);
+      const inactive = edges.length > 0 && edges.every(({source}) => {
+        const state = run.nodeStates[source.nodeId];
+        if (state?.status === 'skipped') return state.inactiveBranch === true;
+        if (['pass','fail'].includes(state?.selectedBranch)) {
+          return ['pass','fail'].includes(source.portId) && source.portId !== state.selectedBranch;
+        }
+        return ['retry','collecting','retry-terminated'].includes(state?.selectedBranch);
+      });
+      return { label: port.label, inactive };
+    });
 }
 
 async function buildArtifactMessageContentPart(artifact, partType = 'file') {
@@ -7941,24 +7954,12 @@ function buildVideoStitchSourceReference(entry, artifact, sourcePath, index) {
   };
 }
 
-function ensureCompatibleVideoClip(reference, candidate, itemLabel) {
-  const mismatches = [];
-  const refExtension = String(path.extname(reference.artifactPath || '') || '').toLowerCase();
-  const candidateExtension = String(path.extname(candidate.artifactPath || '') || '').toLowerCase();
-  if (candidateExtension !== '.mp4') mismatches.push('MP4 container');
-  if (refExtension && candidateExtension && candidateExtension !== refExtension) mismatches.push('container extension');
-  if (reference.size && candidate.size && reference.size !== candidate.size) mismatches.push('frame size');
-  if (reference.fps && candidate.fps && Number(reference.fps) !== Number(candidate.fps)) mismatches.push('fps');
-  if (mismatches.length) {
-    throw new Error(itemLabel + ' is not concat-compatible with the first clip (' + mismatches.join(', ') + '). Video Stitch currently stream-copies matching MP4 clips only; regenerate or normalize the collection before stitching.');
-  }
-}
-
 async function writeVideoConcatManifest(directoryPath, sourceItems) {
   const manifestPath = path.join(directoryPath, 'video-stitch.ffconcat');
   const lines = ['ffconcat version 1.0'];
   for (const item of sourceItems) {
     lines.push("file '" + formatFfmpegConcatPath(item.artifactPath) + "'");
+    lines.push('duration ' + item.durationSeconds.toFixed(6));
   }
   await fs.writeFile(manifestPath, lines.join('\n') + '\n', 'utf8');
   return manifestPath;
@@ -7971,7 +7972,9 @@ async function executeVideoStitchNode(node, graph, run) {
   const orderedEntries = (Array.isArray(sourceCollection.items) ? sourceCollection.items : []).filter((entry) => entry?.artifact).sort((left, right) => (Number(left.index || 0) || 0) - (Number(right.index || 0) || 0));
   if (!orderedEntries.length) throw new Error('Video Stitch received an empty video collection. Generate or select at least one video clip before stitching.');
   const sourceItems = [];
-  let referenceItem = null;
+  const tracks = [];
+  const concat = require('./videoConcat');
+  const signal = activeRunAbortController?.signal;
   let totalDurationSeconds = 0;
   for (let index = 0; index < orderedEntries.length; index += 1) {
     const entry = orderedEntries[index];
@@ -7983,11 +7986,18 @@ async function executeVideoStitchNode(node, graph, run) {
     const sourcePath = path.resolve(rawPath);
     if (!(await fs.pathExists(sourcePath))) throw new Error(itemLabel + ' points to a video file Local AI Hub cannot find. Regenerate that item or choose the file again before stitching.');
     if (String(path.extname(sourcePath) || '').toLowerCase() !== '.mp4') {
-      throw new Error(itemLabel + ' is not an MP4 file. Video Stitch currently uses ffmpeg concat stream-copy for matching MP4 clips only.');
+      throw new Error(itemLabel + ' is not an MP4 file. Normalize the collection to matching MP4 clips first.');
     }
     const sourceRef = buildVideoStitchSourceReference(entry, artifact, sourcePath, index);
-    if (!referenceItem) referenceItem = sourceRef;
-    else ensureCompatibleVideoClip(referenceItem, sourceRef, itemLabel);
+    const track = await concat.inspect(sourcePath, signal);
+    if (tracks.length && tracks[0].signature !== track.signature) {
+      throw new Error(itemLabel + ' is not concat-compatible with the first clip. Normalize the collection to matching video and audio tracks first.');
+    }
+    tracks.push(track);
+    sourceRef.durationSeconds = track.duration;
+    sourceRef.size = track.video.width + 'x' + track.video.height;
+    const [num,den] = track.video.avg_frame_rate.split('/').map(Number);
+    sourceRef.fps = num / den;
     const durationSeconds = Number(sourceRef.durationSeconds || 0) || 0;
     if (durationSeconds > 0) totalDurationSeconds += durationSeconds;
     sourceItems.push(sourceRef);
@@ -7996,18 +8006,27 @@ async function executeVideoStitchNode(node, graph, run) {
   const outputPath = await createVideoStitchOutputPath(run.directories, node);
   const manifestPath = await writeVideoConcatManifest(run.directories.artifactsDir, sourceItems);
   const ffmpegPath = resolveFfmpegPath();
-  const commandResult = await runCommand(ffmpegPath, ['-y', '-f', 'concat', '-safe', '0', '-i', manifestPath, '-c', 'copy', '-movflags', '+faststart', outputPath], { allowFailure: true });
+  // AAC priming and end padding accumulate on a raw packet copy, even
+  // with identical headers. Select by segment PTS, then align samples
+  // to the picture clock. Never re-encode compatible picture streams.
+  const align = tracks.length > 1 && tracks[0].audio?.codec_name === 'aac';
+  const audioArgs = align ? ['-c:a','aac','-af',
+    'aselect=concatdec_select,aresample=async=1:min_hard_comp=0.0001:first_pts=0,apad,atrim=duration=' + totalDurationSeconds] : ['-c:a','copy'];
+  const commandResult = await runCommand(ffmpegPath, ['-y','-f','concat','-safe','0','-segment_time_metadata','1',
+    '-i',manifestPath,'-c:v','copy',...audioArgs,'-movflags','+faststart',outputPath], { allowFailure:true,signal });
   if (Number(commandResult.code || 0) !== 0 || !(await fs.pathExists(outputPath))) {
-    const failureLine = firstNonEmptyLine(commandResult.stderr) || firstNonEmptyLine(commandResult.stdout);
-    throw new Error('Video Stitch could not concatenate these clips with ffmpeg stream-copy concat. In this pass, clips need matching MP4 container, codec, resolution, and fps. ' + (failureLine || 'Normalize the clips and try again.'));
+    throw new Error('Video Stitch could not join the video and audio tracks. Normalize the clips and try again.');
   }
 
+  const verified = await concat.validate(outputPath,tracks,signal);
   const roundedTotalDuration = totalDurationSeconds > 0 ? Math.round(totalDurationSeconds * 100) / 100 : null;
   const videoStitch = {
+    verifiedDurationSeconds: verified.duration,
+    audioSampleRate: Number(verified.audio?.sample_rate) || null,
     concatManifestPath: manifestPath,
     concatMode: 'ffmpeg-concat-demuxer',
     createdBy: { nodeId: String(node.id || '').trim(), nodeLabel: String(node.label || '').trim(), nodeType: String(node.type || 'videoStitch').trim() },
-    ffmpegMode: 'stream-copy',
+    ffmpegMode: align ? 'video-copy-aac-aligned' : 'stream-copy',
     operationId: 'videoStitch',
     outputFormat: 'mp4',
     sourceCollection: { directoryPath: String(sourceCollection.directoryPath || '').trim(), displayName: String(sourceCollection.displayName || '').trim(), itemCount: Number(sourceCollection.itemCount || orderedEntries.length) || orderedEntries.length, itemKind: String(sourceCollection.itemKind || PORT_KIND_VIDEO).trim() || PORT_KIND_VIDEO, manifestPath: String(sourceCollection.manifestPath || '').trim(), summary: String(sourceCollection.summary || '').trim() },
@@ -8078,6 +8097,7 @@ async function executeExtractVideoFrameNode(node, graph, run, reportProgress) {
 async function executeExtractAudioNode(node, graph, run, reportProgress) {
   const sourceVideo = getNodeInputArtifact(node.id, 'video', graph, run.resultsByNodeId, run);
   return extractAudioFromVideoArtifact(sourceVideo, {
+    cancelSignal: activeRunAbortController?.signal,
     displayName: node.label || 'Extracted audio',
     node,
     outputFormat: node.config?.outputFormat || 'auto',
@@ -9629,11 +9649,19 @@ async function executeNode(node, graph, run, contextMaps, reportProgress) {
       kind,
       role: 'input',
     });
+    const outputs = { [outputPortId]: artifact };
+    let message = 'Prepared the ' + node.label.toLowerCase() + ' input.';
+    if (node.type === 'videoInput' && graph.outgoingEdgesByNode.get(node.id)?.some(edge =>
+      edge.source.portId === 'audio' && graph.reachableNodeIds.has(edge.target.nodeId))) {
+      const decoded = await extractAudioFromVideoArtifact(artifact, {
+        node, reportProgress, runDirectories: run.directories, outputFormat: 'wav',
+        cancelSignal: activeRunAbortController?.signal,
+      });
+      outputs.audio = decoded.outputs.audio;
+      message += ' Decoded the first audio track as WAV.';
+    }
     return {
-      message: `Prepared the ${node.label.toLowerCase()} input.`,
-      outputs: {
-        [outputPortId]: artifact,
-      },
+      message, outputs,
       preview: summarizeArtifact(artifact),
     };
   }
@@ -10390,10 +10418,16 @@ async function executeActiveRun(graph, context) {
 
       const missingInputs = getMissingRequiredInputs(node, graph, activeRun.resultsByNodeId, activeRun);
       const nodeIsHeavyLocal = isHeavyLocalPipelineNode(node);
+      if (missingInputs.length && !missingInputs.some(port => port.inactive)) {
+        activeRun.currentNodeId = nodeId;
+        throw new Error(node.label + ' did not receive required content for ' +
+          missingInputs.map(port => port.label).join(', ') + '. Check the connected source outputs.');
+      }
       if (missingInputs.length) {
         nodeState.status = 'skipped';
+        nodeState.inactiveBranch = true;
         nodeState.finishedAt = new Date().toISOString();
-        nodeState.message = `Skipped because ${missingInputs.join(', ')} did not receive content from the active branch.`;
+        nodeState.message = `Skipped because ${missingInputs.map(port => port.label).join(', ')} did not receive content from the active branch.`;
         emitPipelineEvent();
         index += 1;
         continue;
@@ -10439,6 +10473,10 @@ async function executeActiveRun(graph, context) {
       nodeState.status = 'completed';
       nodeState.finishedAt = new Date().toISOString();
       nodeState.message = result.message || 'Completed.';
+      if(result.partial===true) {
+        nodeState.partial=true;
+        (activeRun.warnings??=[]).push(node.label + ': ' + result.message);
+      }
       nodeState.preview = result.preview || '';
       nodeState.outputs = activeRun.resultsByNodeId[nodeId].outputs;
       nodeState.validation = result.validation || null;
@@ -10486,8 +10524,15 @@ async function executeActiveRun(graph, context) {
       throw cleanupError;
     }
 
+    const inactiveOutputs = activeRun.terminalNodeIds.length > 0 &&
+      activeRun.terminalNodeIds.every(id => activeRun.nodeStates[id]?.inactiveBranch);
+    if (!activeRun.terminalResults.length && !inactiveOutputs) {
+      throw new Error('The pipeline produced no final output. Check the required inputs and output connections.');
+    }
+    if (inactiveOutputs) (activeRun.warnings??=[]).push('No output was saved because all output branches were inactive.');
     activeRun.status = 'completed';
-    activeRun.message = [activeRun.pipelineName + ' finished successfully.', ...(activeRun.warnings || [])].join(' ');
+    activeRun.message = [activeRun.pipelineName + (Object.values(activeRun.nodeStates).some(state=>state.partial)
+      ? ' finished with partial results.' : ' finished successfully.'), ...(activeRun.warnings || [])].join(' ');
     activeRun.finishedAt = new Date().toISOString();
     activeRunAbortController = null;
     emitPipelineEvent();

@@ -9,14 +9,14 @@ const {assertNoReparsePointTraversal:safe}=require('./pathSafetyService');
 
 async function diagnose(scene,start,end){
   const operations=[];
-  const report={revision:scene.revision,name:scene.name,start,end,fps:scene.fps,camera:scene.camera,
+  const report={revision:scene.revision,name:scene.name,start,end,fps:scene.fps,camera:require('../shared/stage.cjs').shot(scene,start),cuts:(scene.stage?.shots||[]).filter(([f])=>f>start&&f<=end),
     frames:end-start+1,characters:[],issues:[],errors:0,warnings:0,eligible:0,redundant:0,savedBytes:0};
   function issue(o,at,message,error=false,count=1){
     report[error?'errors':'warnings']+=count;
     const row={objectId:o?.id??null,frame:at,message,error};
     if(error||report.issues.length<100)report.issues.push(row);
   }
-  if(!scene.camera)issue(null,start,'No active camera for a camera render.');
+  if(!report.camera)issue(null,start,'No active camera for a camera render.');
   for(const o of scene.objects){
     const {before,removed,bytes,patch}=reduce(o,start,end);
     report.eligible+=before;report.redundant+=removed;report.savedBytes+=bytes;

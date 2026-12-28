@@ -8,7 +8,7 @@ const {evaluate}=require('../electron/shared/studio.cjs');
   try{
     const {dispatch}=createOperations({studio:createStudio(root)});
     const read=projectId=>dispatch('hub_studio_read',projectId?{projectId}:{});
-    const edit=args=>dispatch('hub_studio_edit',args);
+    const edit=args=>dispatch('hub_studio_edit',{detail:'full',...args});
     const {id}=await edit({action:'create',name:'Orbit test'});
     const update=(revision,...operations)=>edit({action:'update',projectId:id,revision,operations});
     const change=patch=>({op:'edit',id:'subject',patch});

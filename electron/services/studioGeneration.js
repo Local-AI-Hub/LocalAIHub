@@ -123,6 +123,15 @@ async function work(args,signal,started){
     const input=avatar||character||generate?null:await media(args.filePath,dependencies);
     const config=path.join(dir,'job.json');
     let source;
+    const folder=outputRoot?path.join(outputRoot,job.id):path.join(paths().runtimesRoot,'pipeline-runs','studio-'+job.id,'outputs');
+    async function prepareFolder(){
+      await safe(outputRoot||paths().runtimesRoot,folder);
+      await fs.ensureDir(folder);
+    }
+    async function checkpointStage(){
+      await prepareFolder();
+      await refinement.publish({job,dir,source,destination:folder,settings:record,inputs,started,checkpoint:true});
+    }
     if(args.action==='openPackage'){
       check(!args.avatar&&!args.objectId&&!args.name,'Open the saved package before editing it.');
     }
@@ -210,6 +219,12 @@ async function work(args,signal,started){
       if(generate)Object.assign(record,{reconstruction:{engine:'triposr',isolation:'auto',...args.reconstruction},mode,resolution,environment:args.environment||'triposr',checkpoint:field?digest:undefined});
       if(!inputs.length)inputs.push({path:args.filePath,sha256:await computeFileSha256(args.filePath)});
       job.warnings=[];
+      if(job.preparation?.comparison)job.warnings.push(job.preparation.comparison.note);
+      if(generate&&(bake||refining)){
+        signal.throwIfAborted();
+        await media(source);
+        await checkpointStage();
+      }
       if(cleanup.repair.uv&&material==='preserve'&&input?.model?.materials?.some(m=>m.pbrMetallicRoughness?.baseColorTexture)){
         cleanup.repair={...cleanup.repair,uv:false};
         job.warnings.push('Kept the UV mapping used by the existing color texture.');
@@ -246,8 +261,10 @@ async function work(args,signal,started){
             cleanup.repair={...cleanup.repair,uv:false};
             job.warnings.push('Skipped UV generation above the 200,000 face limit.');
           }
-          job.bake={status:'fallback',elapsedSeconds:(Date.now()-begin)/1000};
-          job.warnings.push((err.code?'Could not write the atlas.':err.message)+' Kept vertex colors.');
+          if(err.code)throw err;
+          job.partial=true;
+          job.bake={status:'fallback',reason:err.message,elapsedSeconds:(Date.now()-begin)/1000};
+          job.warnings.push(err.message+' Kept vertex colors.');
         }
       }
       if(!job.mesh){
@@ -255,14 +272,16 @@ async function work(args,signal,started){
         job.mesh=await blender(cleanup);
         await media(output);
       }
+      if(args.action==='cleanup'&&dependencies.size===1){
+        const original=path.join(dir,'original'+path.extname(args.filePath).toLowerCase());
+        await fs.copyFile(args.filePath,original);
+        check(await computeFileSha256(original)===inputs[0].sha256,'The source changed. Retry cleanup.');
+        source=original;
+      }
       if(refining){
-        if(bake&&job.bake.status==='fallback'&&needsAtlas){
-          job.warnings.push('Skipped surface refinement because no field atlas was available.');
-        }else{
-          await refinement.refine({args,o:refine,job,dir,signal,inputs,config,output,worker,helper,
-            python:py(args.environment||'triposr'),segment:reconstruction.segment,
-            blender:()=>worker(app.exe,['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-exit-code','1','-P',helper('studio_lod.py'),'--',config],signal)});
-        }
+        await refinement.refine({args,o:refine,job,dir,signal,inputs,config,output,worker,helper,checkpoint:checkpointStage,
+          python:py(args.environment||'triposr'),segment:reconstruction.segment,
+          blender:()=>worker(app.exe,['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-exit-code','1','-P',helper('studio_lod.py'),'--',config],signal)});
       }
       job.inspection=job.mesh.inspection;
       job.warnings.push(...refinement.warnings(job.inspection),...job.mesh.warnings);
@@ -272,9 +291,7 @@ async function work(args,signal,started){
     signal.throwIfAborted();
     if(args.action==='openPackage'){job.filePath=args.filePath;return;}
     job.status='publishing';
-    const folder=outputRoot?path.join(outputRoot,job.id):path.join(paths().runtimesRoot,'pipeline-runs','studio-'+job.id,'outputs');
-    await safe(outputRoot||paths().runtimesRoot,folder);
-    await fs.ensureDir(folder);
+    await prepareFolder();
     const file=path.join(folder,avatar?'Character.gltf':(fitting||procedural?'Character-':'Prop-')+job.id.slice(0,8)+'.glb');
     if(args.action==='imageRig'){
       const raw=path.join(folder,'Unrigged-'+job.id.slice(0,8)+'.glb');
@@ -288,12 +305,6 @@ async function work(args,signal,started){
     await fs.rename(output,file);
     job.filePath=file;
     if(record){
-      if(args.action==='cleanup'&&dependencies.size===1){
-        const original=path.join(dir,'original'+path.extname(args.filePath).toLowerCase());
-        await fs.copyFile(args.filePath,original);
-        check(await computeFileSha256(original)===inputs[0].sha256,'The source changed. Retry cleanup.');
-        source=original;
-      }
       await refinement.publish({job,dir,source,destination:folder,settings:record,inputs,started});
     }
     if(avatar)await fs.writeJson(path.join(folder,'character.json'),{name:job.avatar.name,created:Date.now()});
@@ -323,8 +334,8 @@ async function action(args){
     const job=selected.recordPath?await refinement.read(paths().runtimesRoot,selected.id):selected;
     check(job,'The saved refinement is unavailable. Check Outputs.');
     const asset=(!args.variant||args.variant==='final')?job.filePath:
-      ['raw','textured','high','geometry','photo','detail'].includes(args.variant)?job[args.variant+'Path']:null;
-    check(args.jobId&&job.status==='completed'&&asset,'Complete a prop first.');
+      ['raw','textured','high','geometry','photo','detail','pbr'].includes(args.variant)?job[args.variant+'Path']:null;
+    check(args.jobId&&['completed','partial'].includes(job.status)&&asset,'Complete a prop first.');
     check(!job.rig||job.rig.passed||args.acceptWarnings===true,'Review the rig warnings and explicitly accept them before importing.');
     const patch=job.rig?{name:job.avatar?.name||'Studio character',source:job.filePath,rig:job.profile||{skin:0,map:job.map},clip:-1}:{name:'Studio prop',source:asset};
     return studio({action:'update',projectId:args.projectId,revision:args.revision,operations:[{op:'add',id:randomUUID(),type:job.rig?'skeleton':'asset',patch}]});
@@ -343,8 +354,8 @@ async function action(args){
   job={id:randomUUID(),action:args.action,status:'running',message:'Checking local files'};
   const started=Date.now();
   work(args,signal,started).then(()=>{
-    job.status=signal.aborted?'canceled':'completed';
-    job.message=signal.aborted?'Canceled':job.textured===false?'Saved geometry only. Texture unavailable.':args.action==='openPackage'?'Package ready':(job.filePath||job.videoPath)?'Saved to Outputs':args.action==='reviewHuman'?'Capture review complete':['analyze','inspect'].includes(args.action)?'Mesh analysis complete':'Checkpoint verified';
+    job.status=signal.aborted?'canceled':job.partial?'partial':'completed';
+    job.message=signal.aborted?'Canceled':job.partial?'Partial result. Check the saved stages and warnings.':job.textured===false?'Saved geometry only. Texture unavailable.':args.action==='openPackage'?'Package ready':(job.filePath||job.videoPath)?'Saved to Outputs':args.action==='reviewHuman'?'Capture review complete':['analyze','inspect'].includes(args.action)?'Mesh analysis complete':'Checkpoint verified';
   },err=>{
     job.status=signal.aborted?'canceled':'failed';
     job.message=signal.aborted?'Canceled':err.code||err.name==='TypeError'?'Could not complete this step. Check the connection, files and disk space.':err.message;
@@ -370,7 +381,8 @@ async function generateForRun(args,dir,signal,progress){
     result=await call({action:'status',jobId:result.id});
   }
   signal?.throwIfAborted();
-  check(result.status==='completed',result.message);
+  check(result.status==='completed'||result.status==='partial'&&result.filePath,
+    result.message+(result.recordPath?' Verified checkpoints: '+result.recordPath:''));
   return result;
 }
 module.exports={action,generateForRun,busy:()=>active};

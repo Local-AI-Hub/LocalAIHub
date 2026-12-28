@@ -2,7 +2,7 @@
 // receive local, validated inputs and never share the interactive generation ID.
 const fs=require('fs-extra'),path=require('path');
 const {randomUUID,createHash}=require('crypto');
-const {studio}=require('./studioService');
+const {pipelineStudio:studio}=require('./studioService');
 const stage=require('./studioActions');
 const generation=require('./studioGeneration');
 const {media,portable}=require('./studioMedia');
@@ -54,8 +54,9 @@ async function execute({node,input,dir,signal,progress,review}){
   a.studio={type:kind,...pick(value,['projectId','revision','key'])};
   return a;
  };
- const finish=(outputs,message='Studio step completed.')=>({outputs,message,preview:summarizeArtifact(Object.values(outputs)[0])});
- const saveScene=async(s,r={})=>finish({scene:await file(ref(s),'scene3d'),report:asReport({...ref(s),...r})});
+ const finish=(outputs,message='Studio step completed.',partial=false)=>({outputs,message,partial,preview:summarizeArtifact(Object.values(outputs)[0])});
+ const saveScene=async(s,r={})=>{
+  return finish({scene:await file(ref(s),'scene3d'),report:asReport({...ref(s),...r})});};
  const job=async args=>generation.generateForRun(args,dir,signal,progress);
  const accept=async(a,context)=>{
   const choice=await review(a,context);
@@ -76,8 +77,23 @@ async function execute({node,input,dir,signal,progress,review}){
    blend:await buildFileArtifact(result.blendPath,{kind:'file'}),report:asReport({...result.shot,warnings:result.warnings})});
  }
  if(type==='humanoitCharacter'){
-  const {filePath,fit}=await require('./humanoit').exportCharacter(dir,c,signal);
-  const packaged=await job({action:'packageCharacter',filePath});
+  let filePath,fit;
+  const source=c.nativeGlb||c.portableGlb;
+  if(source){
+    check(!(c.nativeGlb&&c.portableGlb),'Choose only one character source.');
+    const files=new Set();
+    check(/\.glb$/i.test(source),'Choose a portable GLB export.');
+    const {model,binary}=await media(source,files,true);
+    check(files.size===1&&model.skins?.length,'Use a self-contained rigged GLB with embedded images.');
+    filePath=path.join(dir,randomUUID()+'.glb');
+    const details=c.nativeGlb?require('./humanoit').inspectAnimation(model):null;
+    await fs.writeFile(filePath,binary,{flag:'wx'});
+    fit={source:'portable GLB',meshes:model.meshes.length,images:model.images?.length||0,joints:model.skins[0].joints.length,materials:model.materials?.length||0,...details};
+  }else ({filePath,fit}=await require('./humanoit').exportCharacter(dir,c,signal));
+  // Validate and bind the original binary. Re-encoding a textured GLB as
+  // base64 glTF here would expand it by a third and discard the binary copy.
+  const packaged={};
+  await require('./characterPackage').prepare({action:'packageCharacter',filePath},{job:packaged,inspectOnly:true});
   const character=await modelArtifact(filePath,dir,packaged);
   if(!packaged.rig?.passed)await accept(character,{studioWarnings:packaged.rig?.warnings||['Review Humanoit deformation.']});
   return finish({character,report:asReport({...character.studio,fit})});
@@ -109,7 +125,8 @@ async function execute({node,input,dir,signal,progress,review}){
    }
    const result=await job(args);
    const model=await modelArtifact(result.filePath,dir,result);
-   const report={...model.studio,...pick(result,['mesh','preparation','benchmark','bake','warnings','recordPath','rawPath','texturedPath','inspection','stages','highPath','photoPath','detailPath','quadPath','refinement']),...pick(result.rig,['joints','passed','warnings','unweighted','deformations'])};
+   if(result.partial)model.studio.refinement=pick(result,['partial','failures','selectedStage','finalTriangles','recordPath']);
+   const report={...model.studio,...pick(result,['partial','failures','selectedStage','finalTriangles','mesh','preparation','benchmark','bake','warnings','recordPath','rawPath','texturedPath','inspection','stages','highPath','geometryPath','photoPath','detailPath','pbrPath','quadPath','refinement']),...pick(result.rig,['joints','passed','warnings','unweighted','deformations'])};
    if(result.rig&&!result.rig.passed)await accept(model,{studioWarnings:result.rig.warnings||['Review deformation before use.']});
    return {model,report,cutout:result.cutoutPath};
   }
@@ -120,11 +137,13 @@ async function execute({node,input,dir,signal,progress,review}){
     const {model,report}=await generate(image);
     models.push(model);reports.push(report);
    }
-   return finish({models:createArtifactCollection(models,{itemKind:'file'}),report:asReport(reports)});
+   return finish({models:createArtifactCollection(models,{itemKind:'file'}),report:asReport(reports)},
+     reports.some(r=>r.partial)?'Partial refinement. See the batch report for saved stages.':undefined,reports.some(r=>r.partial));
   }
   const {model,report,cutout}=await generate(images?.[0]||input('image')?.filePath||input('video')?.filePath||input('mesh')?.filePath);
   return finish({[type==='characterPreparation'?'character':'mesh']:model,report:asReport(report),
-    ...(cutout?{mask:await buildFileArtifact(cutout,{kind:'image'})}:{})});
+    ...(cutout?{mask:await buildFileArtifact(cutout,{kind:'image'})}:{})},
+    report.partial?'Partial refinement. '+report.warnings.join(' ')+' Verified checkpoints: '+report.recordPath:undefined,!!report.partial);
  }
  if(type==='studioScene'){
   if(c.folderPath)return saveScene(await portable(c.folderPath,{mode:'open'},studio));
@@ -181,26 +200,33 @@ async function execute({node,input,dir,signal,progress,review}){
   const {bones}=await stage.action({action:'rig',...ref(s),objectId:c.objectId,frame:0});
   return createHash('sha256').update(JSON.stringify([s.fps,bones.map(b=>[b.id,b.name,b.parent])])).digest('hex');
  }
- if(type==='motionCapture3D'||type==='facialMotion'){
+ if(type==='bodyMotion'||type==='motionCapture3D'||type==='facialMotion'){
   const rig=await signature();
   const base={objectId:c.objectId,frame:c.start,end:c.end};
   let draft;
-  if(type==='motionCapture3D'){
+  if(type==='bodyMotion'){
+   draft=await performance.action({...ref(s),action:'body',...base,body:{...extra,motion:c.motion}});
+  }else if(type==='motionCapture3D'){
    s=await performance.action({...ref(s),action:'link',filePath:input('video').filePath});
    draft=await performance.action({...ref(s),action:'capture',...base,mode:c.mode,smoothing:c.smoothing,crop:extra.crop});
   }else{
    check(['speech','expression','blink','gaze'].includes(c.action),'Choose a facial performance.');
-   if(c.action==='speech')check(input('audio')||extra.words||extra.phonemes,'Connect audio or supply timed speech.');
+   if(c.action==='speech')check(input('audio')||extra.words||extra.phonemes||extra.cues,'Connect audio or supply timed speech.');
    draft=await require('./facialAnimation').action({...extra,...ref(s),action:c.action,...base,weights:c.weights,filePath:input('audio')?.filePath});
   }
   check(draft.plan?.keys?.length,'No usable motion was detected.');
   const {plan,...report}=draft;
-  return finish({motion:await file({rig,plan},'motion'),report:asReport(report)});
+  const affinity=type==='bodyMotion'?{scene:await fs.readJson(source.filePath),actor:c.objectId}:undefined;
+  return finish({motion:await file({rig,plan,affinity},'motion'),report:asReport(report)});
  }
  if(type==='applyMotion'||type==='retargetMotion'){
   let result;
   if(type==='applyMotion'){
-   const {rig,plan}=await fs.readJson(input('motion').filePath);
+   const {rig,plan,affinity}=await fs.readJson(input('motion').filePath);
+   if(affinity){
+     const upstream=await fs.readJson(source.filePath);
+     check(affinity.scene.projectId===upstream.projectId&&affinity.scene.revision===upstream.revision&&affinity.actor===c.objectId,'Apply body motion to the same upstream scene, revision and actor.');
+   }
    check(rig===await signature(),'Apply the motion to its matching skeleton and frame rate before retargeting.');
    result=await performance.action({...ref(s),action:'direct',objectId:c.objectId,plan});
   }else result=await stage.action({...pick(c,['objectId','sourceId','start','end','at','rootScale','mapping','clip']),...ref(s),action:'transferMotion'});
@@ -233,6 +259,10 @@ async function execute({node,input,dir,signal,progress,review}){
    await edit([add('model',input('mesh'))]);
   }
   const quality={...pick(c,['engine','device','textureLimit','lod','denoise','qc','correct','passes']),...pick(extra,['threads','noise','blur','transparent','bounces','subject'])};
+  if(type==='studioPreview'&&quality.engine==='auto'){
+    delete quality.engine;
+    if(quality.device==='cpu')delete quality.device;
+  }
   const row=await render({...pick(c,['mode','size','samples','start','end']),quality,name});
   const manifest=await file(row,'renderset');
   return finish({render:manifest,...await delivery(row,manifest)});
@@ -265,4 +295,4 @@ async function execute({node,input,dir,signal,progress,review}){
  }
  throw Error('Choose a Studio pipeline operation.');
 }
-module.exports={execute};
+module.exports={execute:args=>require('./studioService').withPipelineCopies(()=>execute(args))};

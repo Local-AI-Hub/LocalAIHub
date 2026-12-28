@@ -55,7 +55,7 @@ export function Reconstruction({filePath,model,settings,change,request,setError,
       <option value="relief">Brightness relief · CPU</option><option value="hull">Visual hull · CPU</option>
     </select></label>
     <label>Subject isolation<select value={recon.isolation||'auto'} onChange={e=>patch({isolation:e.target.value,threshold:undefined})}>
-      <option value="auto">Alpha or border color</option><option value="alpha">Existing alpha</option><option value="border">Border color</option>
+      <option value="auto">{engine==='triposr'?'Automatic (compare uncertain borders with local subject mask)':'Alpha or border color'}</option><option value="alpha">Existing alpha</option><option value="border">Border color</option>
       <option value="subject" disabled={!info?.subjectReady}>U²-Net · local weights</option>
     </select></label>
     {number('Threshold',recon.threshold??(recon.isolation==='subject'?.5:.18),.01,1,.01,threshold=>patch({threshold}))}

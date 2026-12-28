@@ -325,9 +325,11 @@ async function extractAudioFromVideoArtifact(videoArtifact, options = {}) {
   );
 
   const ffmpegPath = resolveFfmpegPath();
+  throwIfCancelled(options,operationLabel);
   const command = buildAudioCommandArgs(sourcePath, outputPath);
   const commandResult = await runCommand(ffmpegPath, command.args, { allowFailure: true, signal: getCancelSignal(options), abortMessage: operationLabel + ' was cancelled.' });
   if (Number(commandResult.code || 0) !== 0 || !(await fs.pathExists(outputPath))) {
+    throwIfCancelled(options,operationLabel);
     if (isMissingAudioStreamFailure(commandResult)) {
       throw new Error('Extract Audio could not find an audio track in this video. Choose a video with audio and try again.');
     }
@@ -340,6 +342,7 @@ async function extractAudioFromVideoArtifact(videoArtifact, options = {}) {
     kind: PORT_KIND_AUDIO,
     role: 'generated',
   });
+  if (!(artifact.audio?.durationSeconds > 0)) throw new Error('The first audio track contains no readable audio.');
   artifact.audioExtraction = {
     audio: artifact.audio || null,
     backend: 'ffmpeg',
@@ -630,14 +633,14 @@ function getVideoDefaultsForFormat(outputFormat) {
 async function normalizeVideoSettings(sourceArtifact, sourcePath, options = {}) {
   const outputFormat = normalizeVideoOutputFormat(options.outputFormat, 'Normalize Video');
   const sizeMode = String(options.sizeMode || 'matchFirst').trim() === 'custom' ? 'custom' : 'matchFirst';
-  const probe = await probeVideoFile(sourcePath);
+  const probe = await probeVideoFile(sourcePath,getCancelSignal(options));
   const width = sizeMode === 'custom'
     ? roundEven(options.width, 1280)
-    : roundEven(getArtifactVideoMetric(sourceArtifact, 'width') || probe.width || options.width || 1280, 1280);
+    : roundEven((probe.rotated ? probe.height : probe.width) || getArtifactVideoMetric(sourceArtifact, 'width') || options.width || 1280, 1280);
   const height = sizeMode === 'custom'
     ? roundEven(options.height, 720)
-    : roundEven(getArtifactVideoMetric(sourceArtifact, 'height') || probe.height || options.height || 720, 720);
-  const fps = Math.max(1, Number(options.fps || getArtifactVideoMetric(sourceArtifact, 'fps') || probe.fps || 30) || 30);
+    : roundEven((probe.rotated ? probe.width : probe.height) || getArtifactVideoMetric(sourceArtifact, 'height') || options.height || 720, 720);
+  const fps = Math.max(1, Number(options.fps || probe.fps || getArtifactVideoMetric(sourceArtifact, 'fps') || 30) || 30);
   const formatDefaults = getVideoDefaultsForFormat(outputFormat);
   return {
     audioCodec: formatDefaults.audioCodec,
@@ -652,12 +655,12 @@ async function normalizeVideoSettings(sourceArtifact, sourcePath, options = {}) 
 }
 
 function buildVideoNormalizeCommandArgs(sourcePath, outputPath, settings) {
-  const filter = 'scale=' + settings.width + ':' + settings.height + ':force_original_aspect_ratio=decrease,pad=' + settings.width + ':' + settings.height + ':(ow-iw)/2:(oh-ih)/2:black,fps=' + settings.fps + ',format=' + settings.pixelFormat;
+  const filter = 'scale=' + settings.width + ':' + settings.height + ':force_original_aspect_ratio=decrease,pad=' + settings.width + ':' + settings.height + ':(ow-iw)/2:(oh-ih)/2:black,fps=' + settings.fps + ',setsar=1,format=' + settings.pixelFormat;
   const args = [
     '-y',
     '-i', sourcePath,
     '-map', '0:v:0',
-    '-map', '0:a:0?',
+    ...(settings.visualOnly ? ['-an'] : ['-map','0:a:0?']),
     '-vf', filter,
     '-c:v', settings.videoCodec,
   ];
@@ -681,7 +684,7 @@ async function normalizeSingleVideoArtifact(videoArtifact, options = {}) {
   const operationLabel = 'Normalize Video';
   const sourcePath = await resolveSourceVideoPath(videoArtifact, operationLabel);
   const settings = await normalizeVideoSettings(videoArtifact, sourcePath, options);
-  const sourceProbe = await probeVideoFile(sourcePath);
+  const sourceProbe = await probeVideoFile(sourcePath,getCancelSignal(options));
   const outputPath = await nextOutputPath(options.runDirectories, options.node, 'video', '.' + settings.outputFormat);
 
   options.reportProgress?.(
@@ -748,6 +751,14 @@ async function normalizeVideoCollectionArtifact(sourceCollection, options = {}) 
   const collectionRef = buildCollectionReference(sourceCollection);
   const firstSourcePath = await resolveSourceVideoPath(orderedEntries[0].artifact, operationLabel);
   const settings = await normalizeVideoSettings(orderedEntries[0].artifact, firstSourcePath, options);
+  const probes = [];
+  for (const {artifact} of orderedEntries) {
+    throwIfCancelled(options, operationLabel);
+    probes.push(await probeVideoFile(await resolveSourceVideoPath(artifact,operationLabel),getCancelSignal(options)));
+  }
+  const includeAudio = probes.some(probe => probe.audioPresent);
+  settings.audioSampleRate = includeAudio ? 48000 : null;
+  settings.audioChannels = includeAudio ? 2 : 0;
   const ffmpegPath = resolveFfmpegPath();
   const normalizedItems = [];
   const orderedSourceItems = [];
@@ -764,10 +775,31 @@ async function normalizeVideoCollectionArtifact(sourceCollection, options = {}) 
     const sourcePath = index === 0 ? firstSourcePath : await resolveSourceVideoPath(sourceArtifact, operationLabel);
     const sourceItem = buildSourceItemReference(entry, sourceArtifact, sourcePath, index);
     orderedSourceItems.push(sourceItem);
-    const sourceProbe = await probeVideoFile(sourcePath);
+    const sourceProbe = probes[index];
     const outputPath = await nextOutputPath(options.runDirectories, options.node, 'video-' + String(index + 1).padStart(3, '0'), '.' + settings.outputFormat);
-    const command = buildVideoNormalizeCommandArgs(sourcePath, outputPath, settings);
-    const commandResult = await runCommand(ffmpegPath, command.args, { allowFailure: true, signal: getCancelSignal(options), abortMessage: operationLabel + ' was cancelled.' });
+    // Use the encoded picture duration. Source container duration may include
+    // a longer soundtrack, and frame-rate conversion rounds to whole frames.
+    const visual = includeAudio ? outputPath + '.visual.' + settings.outputFormat : outputPath;
+    const command = buildVideoNormalizeCommandArgs(sourcePath, visual, {...settings,visualOnly:true});
+    const signal = getCancelSignal(options);
+    const opts = { allowFailure:true, signal, abortMessage:operationLabel + ' was cancelled.' };
+    let commandResult;
+    try {
+      commandResult = await runCommand(ffmpegPath, command.args, opts);
+      if (includeAudio && commandResult.code === 0) {
+        const {durationSeconds} = await probeVideoFile(visual,signal);
+        if (!(durationSeconds > 0 && Number.isFinite(durationSeconds))) throw new Error('Could not measure the normalized video duration.');
+        const audio = sourceProbe.audioPresent ? ['-i',sourcePath] : ['-f','lavfi','-i','anullsrc=r=48000:cl=stereo'];
+        commandResult = await runCommand(ffmpegPath, [
+          '-y','-i',visual,...audio,'-map','0:v:0','-map','1:a:0','-c:v','copy',
+          '-af','aresample=48000:async=1:first_pts=0,apad,atrim=duration='+durationSeconds,
+          '-ac','2','-ar','48000','-c:a',settings.audioCodec,
+          ...(settings.outputFormat==='webm'?[]:['-movflags','+faststart']),outputPath
+        ],opts);
+      }
+    } finally {
+      if (includeAudio) await fs.remove(visual);
+    }
     if (Number(commandResult.code || 0) !== 0 || !(await fs.pathExists(outputPath))) {
       const failureLine = firstNonEmptyLine(commandResult.stderr) || firstNonEmptyLine(commandResult.stdout);
       throw new Error(operationLabel + ' could not normalize video item ' + String(index + 1) + '. ' + (failureLine || 'Try a different video file or regenerate the source item.'));
@@ -775,7 +807,9 @@ async function normalizeVideoCollectionArtifact(sourceCollection, options = {}) 
 
     const videoNormalization = {
       audioCodec: settings.audioCodec,
-      audioHandling: sourceProbe.audioPresent ? 'reencoded-' + settings.audioCodec : 'none',
+      audioSampleRate: includeAudio ? 48000 : null,
+      audioChannels: includeAudio ? 2 : 0,
+      audioHandling: sourceProbe.audioPresent ? 'reencoded-' + settings.audioCodec : includeAudio ? 'silence' : 'none',
       backend: 'ffmpeg',
       backendLabel: 'Bundled ffmpeg',
       container: settings.outputFormat,

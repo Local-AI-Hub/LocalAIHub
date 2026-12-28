@@ -14,7 +14,7 @@ async function test(root){
   let p=await svc.create({type:'sceneEditor',recipe:{timeline:{id:id(),settings:{width:160,height:90,fps:25},autoLength:true,
     tracks:['visual','narration','music'].map(kind=>({kind,id:id(),clips:[]}))}}});
   const call=async(fields)=>{
-    const args={projectId:p.id,revision:p.revision,...fields};
+    const args={detail:'full',projectId:p.id,revision:p.revision,...fields};
     validateArguments('hub_editor_update',args);
     const out=await dispatch('hub_editor_update',args);if(out.recipe)p=out;return out;
   };
@@ -26,7 +26,9 @@ async function test(root){
   assert.deepEqual(silent.shots.map(s=>[s.inFrame,s.endFrame]),[[0,17],[17,50],[50,75]]);
   for(const s of silent.shots){
     const jpg=path.join(root,s.index+'.jpg');
-    await fs.writeFile(jpg,Buffer.from(s.thumbnail.split(',')[1],'base64'));
+    assert(!s.thumbnail);
+    const {preview}=await call({action:'footage',assetId,footage:{mode:'sheet'},thumbnailIndex:s.index});
+    await fs.writeFile(jpg,Buffer.from(preview.data,'base64'));
     const px=ff('-i',jpg,'-vf','scale=1:1','-pix_fmt','gray','-f','rawvideo','-')[0];
     assert.equal(px>128,s.index===1);
   }

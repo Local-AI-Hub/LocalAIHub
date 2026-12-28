@@ -5,7 +5,7 @@ const installers = {humanoit:'installHumanoit',darktable:'installDarktable', aud
 async function installedEditor(id) {
   if(id==='humanoit'){
     const s=await require('./humanoit').action('status');
-    if(s.bin)return {id,name:editorName(id),installed:true,status:s.running?'running':s.configured?'configured':'setup required'};
+    if(s.bin)return {id,name:editorName(id),installed:true,address:s.address,problem:s.problem,status:s.problem?'unavailable':s.running?'running':s.configured?'configured':'setup required'};
     return;
   }
   if (id === 'blender') return require('./studioActions').blenderTool();
@@ -28,4 +28,21 @@ async function installEditor(id, progress) {
   return {installActionMessage:editorName(id) + ' is ready in Library.'};
 }
 
-module.exports = {editorInventory, installEditor};
+async function diagnose(id){
+  const tool=await installedEditor(id).catch(()=>null);
+  if(!tool)return {toolId:id,installed:false,ready:false,status:'unavailable',message:'Install or relink this editor in Library.'};
+  const result={toolId:id,installed:true,status:tool.status,address:tool.address,ready:false};
+  if(tool.problem||tool.status==='setup required')return {...result,message:tool.problem||'Finish official setup in Library.'};
+  try{
+    if(id==='blender'&&tool.status!=='running'){
+      const blender=require('./blenderService');
+      const app=await blender.discover(require('./configService').getAppPaths());
+      result.version=(await blender.check(app)).version;
+    }
+    if(id==='humanoit'&&tool.status!=='running')await require('./humanoit').action('check');
+    return {...result,ready:true,message:'Local editor '+tool.status+'.'};
+  }catch{
+    return {...result,message:id==='humanoit'?'Wait for active exports or verify Node.js and official asset setup in Library.':'The background check failed. Verify the editor installation or relink it in Library.'};
+  }
+}
+module.exports = {editorInventory, installEditor,diagnose};

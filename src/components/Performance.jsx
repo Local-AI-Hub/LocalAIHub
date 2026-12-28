@@ -97,7 +97,9 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
         setReport(null);
         if(data.diagnostics){
           const d=data.diagnostics;
-          summarize([...(d.gait?[d.gait.steps+' steps at '+Math.round(d.gait.stepsPerMinute)+' per minute',Math.round(d.gait.stride*100)+' cm per step']:[]),
+          summarize([...(d.calibration?[d.calibration.inliers+'/'+d.calibration.total+' matches',d.calibration.medianPx.toFixed(2)+' px median, '+d.calibration.p90Px.toFixed(2)+' px P90',d.calibration.parallaxDegrees.toFixed(1)+' degrees parallax']:[]),
+            ...(d.clap?['Aligned seconds '+d.sourceSeconds.map(x=>x.toFixed(3)).join(' / ')]:[]),
+            ...(d.hingeDegrees?['Hinge '+d.hingeDegrees.toFixed(1)+' degrees']:[]),...(d.gait?[d.gait.steps+' steps at '+Math.round(d.gait.stepsPerMinute)+' per minute',Math.round(d.gait.stride*100)+' cm per step']:[]),
             ...(d.adjustments?Object.entries(d.adjustments).filter(([,v])=>v).map(([k,v])=>k+' adjustments '+v):[]),d.plants+' plants',d.filled+' landmarks filled',d.missing.length+' missing frames',d.partial.length+' partial frames',
             'Peak '+d.peakDegrees.toFixed(1)+'° at '+(d.peakFrame??range[0]),'Max miss '+Math.round(d.maxError*1000)+' mm',
             ...d.warnings,...d.issues.slice(0,4).map(x=>x.limb+' at '+x.frame)].join(' · '));

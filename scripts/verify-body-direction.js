@@ -29,7 +29,7 @@ async function test(root){
     }
     await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'body-test',version:'1'}});
     client.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-    const dispatch=async(name,args)=>(await rpc('tools/call',{name,arguments:args})).structuredContent.result;
+    const dispatch=async(name,args)=>(await rpc('tools/call',{name,arguments:['hub_performance_view','hub_performance_edit','hub_studio_edit','hub_blender'].includes(name)?{detail:'full',...args}:args})).structuredContent.result;
     await roundTrip(dispatch);
   }finally{client.kill();await bridge.stop();}
   async function roundTrip(dispatch){
@@ -48,7 +48,28 @@ async function test(root){
   const args=()=>({objectId:'a',projectId,revision:scene.revision,frame:0,end:48});
   const view=(action,params)=>dispatch('hub_performance_view',{action,...args(),...params});
   const body=(motion,options={},params={})=>view('body',{body:{motion,...options},...params});
+  for(const target of [[-.45,-.24,1.24],[-.35,-.81,1.1],[-.35,-1,1.1],[-.35,-3,1.1]]){
+    const pair=[];
+    for(const assist of [false,true]){
+      const d=(await body('reach',{target,assist})).diagnostics;
+      pair.push([d.maxError,d.hingeDegrees,d.peakDegrees]);
+    }
+    console.log('Reach',target,pair);
+    if(target[1]===-.81)assert(pair[0][0]>.3&&pair[1][0]<.05&&pair[1][1]<48&&pair[1][2]<25);
+    if(target[1]===-.24)assert.deepEqual(pair[0],pair[1]);
+    if(target[1]===-3)assert(pair[1][0]>1);
+  }
   const apply=(action,params)=>dispatch('hub_performance_edit',{action,...args(),...params});
+  const {camera,intersection}=require('../electron/services/bodyCapture');
+  for(const aspect of [16/9,1,9/16])for(const fovAxis of ['vertical','horizontal']){
+    const v=2*Math.tan(Math.PI/9),fov=fovAxis==='vertical'?40:360*Math.atan(v*aspect/2)/Math.PI;
+    const front=camera({position:[0,-4,1],lookAt:[0,0,1],fovAxis,aspect,fov});
+    const side=camera({position:[4,0,1],lookAt:[0,0,1],fovAxis,aspect,fov});
+    for(const y of [0,.667]){
+      const p=intersection(front([.5+.2/(4+y)/aspect/v,.5-.3/(4+y)/v]),side([.5+y/3.8/aspect/v,.5-.3/3.8/v]),.001);
+      assert(Math.hypot(p.x-.2,p.y-y,p.z-1.3)<1e-6);
+    }
+  }
   const {reconstruct}=require('../electron/services/bodyCapture');
   const cameras=[{position:[0,-4,1],lookAt:[0,0,1],fov:90},{position:[4,0,1],lookAt:[0,0,1],fov:90}];
   const views=cameras.map((c,j)=>Array.from({length:5},(_,i)=>({image:Array.from({length:33},(_,k)=>{
@@ -119,6 +140,31 @@ async function test(root){
     console.log(motion,r.diagnostics.maxError,report.peakDegrees,report.warningCount,r.plan.keys.at(-1).offset);
     if(motion==='walk')assert.equal(r.plan.keys.at(-1).offset[1],-1);
     if(motion==='sit')assert(r.plan.keys.at(-1).offset[2]<-.3);
+  }
+  await assert.rejects(body('walk',{balance:'yes'}),/balance.*0.*1/);
+  for(const [distance,steps,end] of [[3,6,80],[10,18,240]]){
+    const draft=await view('body',{body:{motion:'walk',distance,steps},end,detail:'compact'});
+    assert(!draft.plan&&draft.planId&&draft.keyCount===end+1);
+    const {plan}=await view('draft',{planId:draft.planId,limit:250});
+    const {report}=await view('check',{planId:draft.planId});
+    const z=plan.keys.map(k=>k.offset[2]);
+    console.log('gait',distance,'drop',Math.min(...z.slice(0,16)),Math.min(...z.slice(16,-16)),Math.min(...z.slice(-16)),'peak',report.peakDegrees,'plant',draft.diagnostics.maxError,'bytes',JSON.stringify(plan).length,JSON.stringify(draft).length);
+    assert(Math.abs(plan.keys.at(-1).offset[1]+distance)<.001);
+    assert(Math.min(...z)>-.16&&draft.diagnostics.maxError<.002);
+    await assert.rejects(view('check',{objectId:'cup',planId:draft.planId}));
+    if(distance===10){
+      const result=await apply('direct',{planId:draft.planId});
+      scene.revision=result.revision;
+      await assert.rejects(view('check',{planId:draft.planId}));
+      let frame=end;
+      for(const motion of ['idle','gesture','turn','reach']){
+        const next=await body(motion,motion==='reach'?{target:[.3,-10,1.4]}:{},{frame,end:frame+24});
+        assert(next.diagnostics.continuedFrom&&Math.abs(next.plan.keys[0].offset[1]+10)<.1);
+        scene.revision=(await apply('direct',{planId:next.planId})).revision;
+        frame+=25;
+      }
+      for(let i=0;i<5;i++)await edit('undo');
+    }
   }
   const alive=await body('walk',{steps:4,coordinated:true,face:{emotion:'warm'}});
   assert(alive.diagnostics.gait.legLength>0&&alive.diagnostics.gait.steps===4);

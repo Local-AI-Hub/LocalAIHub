@@ -508,6 +508,7 @@ async function executeRender(input, options) {
     await fs.ensureDir(outputDir);
     const stagingSummary = await copyCompositionProjectSafely(projectRoot, stagedRoot, options.limits || {});
     await assertRealPathInside(workRoot, path.join(stagedRoot, 'index.html'), 'Local AI Hub refused to stage a HyperFrames project that crosses a symlink or junction.');
+    await require('./hyperFramesOutput').verifyStaged(stagedRoot);
     const localScan = await scanStagedCompositionForRemoteReferences(stagedRoot, options.limits || {});
     const { renderHtml } = await inlineLocalScriptsForHyperFramesLint(stagedRoot);
 

@@ -2541,6 +2541,12 @@ async function saveOutput(artifact, runDirectories, options = {}) {
     runId: String(options.runId || '').trim(),
     title,
   };
+  if (artifact?.kind==='file' && artifact.hyperFramesComposition && artifact.hyperFramesFiles) {
+    const folder = await nextAvailableDirectoryPath(runDirectories.outputsDir,title+'-hyperframes');
+    options.allocated?.(folder);
+    const saved = await require('./hyperFramesOutput').publish(artifact,runDirectories,folder);
+    return applyFinalOutputMetadata(saved,finalOutputOptions);
+  }
   if (isCompositionArtifact(artifact)) {
     return persistCompositionArtifact(runDirectories, artifact, {
       baseName: title,

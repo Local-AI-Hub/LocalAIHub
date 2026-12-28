@@ -17,7 +17,6 @@ cfg={}
 session=None
 
 def foreground(file):
-    global session
     with Image.open(file) as im:
         require(im.width*im.height<=40000000,'Use images under 40 megapixels')
         orientation=im.getexif().get(274,1)
@@ -30,9 +29,8 @@ def foreground(file):
     method=cfg['isolation']
     if method=='auto':
         method='alpha' if a[:,:,3].min()<64 else 'border'
-    if method=='alpha':
-        mask=a[:,:,3]>96
-    elif method=='subject':
+    def subject(threshold):
+        global session
         if session is None:
             import onnxruntime as ort
             opts=ort.SessionOptions()
@@ -42,7 +40,12 @@ def foreground(file):
         x=((rgb-[.485,.456,.406])/[.229,.224,.225]).transpose(2,0,1)[None].astype('float32')
         score=session.run([session.get_outputs()[0].name],{session.get_inputs()[0].name:x})[0].squeeze()
         score=(score-score.min())/max(float(np.ptp(score)),1e-6)
-        mask=np.asarray(Image.fromarray(score).resize(pic.size))>cfg['threshold']
+        return np.asarray(Image.fromarray(score).resize(pic.size))>threshold
+
+    if method=='alpha':
+        mask=a[:,:,3]>96
+    elif method=='subject':
+        mask=subject(cfg['threshold'])
     else:
         rgb=a[:,:,:3].astype(np.float32)
         edge=np.concatenate([rgb[0],rgb[-1],rgb[:,0],rgb[:,-1]])
@@ -51,6 +54,29 @@ def foreground(file):
         seed[[0,-1],:]=True
         seed[:,[0,-1]]=True
         mask=~nd.binary_propagation(seed&similar,mask=similar)
+        # A border-connected support surface is ambiguous. Compare one local
+        # candidate before inference, never recursing or altering explicit masks.
+        if cfg['isolation']=='auto' and cfg['engine']=='triposr':
+            def edge_share(m):
+                return float(np.concatenate([m[0],m[-1],m[:,0],m[:,-1]]).mean())
+            contact=edge_share(mask)
+            if contact>.05 or mask.mean()>=.985 or mask.sum()<=32:
+                decision=dict(borderContact=round(contact,4),borderArea=round(float(mask.mean()),4),
+                              note='Uncertain border mask. Check the cutout or choose a mask method.')
+                cfg['comparison']=decision
+                if cfg.get('segment') and os.path.isfile(cfg['segment']):
+                    try:
+                        candidate=subject(.5) & (a[:,:,3]>32)
+                        area=float(candidate.mean())
+                        overlap=float((mask & candidate).sum()/max(1,candidate.sum()))
+                        touches=edge_share(candidate)
+                        decision.update(subjectArea=round(area,4),subjectContact=round(touches,4),overlap=round(overlap,4))
+                        if (.015<area<.9 and candidate.sum()>32 and touches<.02 and
+                                (mask.sum()<=32 or (overlap>.7 and area>mask.mean()*.18))):
+                            mask,method=candidate,'subject'
+                            decision['note']='Subject mask reduced border contact. Check for missing fine details.'
+                    except Exception:
+                        decision['note']='Subject comparison unavailable. Check the border mask.'
     mask &= a[:,:,3]>32
     labels,count=nd.label(mask)
     sizes=np.bincount(labels.ravel())
@@ -207,6 +233,7 @@ if __name__=='__main__':
     imgs[0].save(cfg['cutout'])
     result=dict(views=len(imgs),methods=[p[1] for p in pairs],engine=cfg['engine'],device='CPU',peakReservedMB=0)
     if 'transform' in cfg:result['transform']=cfg['transform']
+    if 'comparison' in cfg:result['comparison']=cfg['comparison']
     if cfg['engine']!='triposr':
         stage('Intersecting subject silhouettes and projecting colors')
         result.update(reconstruct(imgs))

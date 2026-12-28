@@ -2,6 +2,27 @@ const {visibleObjects}=require('../shared/studio.cjs');
 const {randomUUID}=require('crypto');
 const {number,check}=require('../shared/stage.cjs');
 const {evaluate}=require('../shared/studio.cjs');
+// Rig offsets are already in world units (character.solve adds them
+// after applying the object matrix). Bake to ordinary editable tracks so
+// viewport, render, auto-focus and scene interchange use the same samples.
+function tracking(scene,subject,p,start,duration){
+ const {world}=require('./characterService');
+ const {poseAt}=require('../shared/character.cjs');
+ const rig=subject.rig&&require('../shared/performance.cjs').compile(subject.rig);
+ const radius=number(p.smoothing??0,0,12,true);
+ check(duration<10000&&start+duration<=100000,'Shorten the tracking range to fit the position track.');
+ const points=Array.from({length:duration+1},(_,tick)=>{
+  const f=start+tick,m=world(scene,subject,f).elements;
+  const delta=rig?poseAt(rig,f,subject.curve).offset:[0,0,0];
+  return [m[12]+delta[0],m[13]+delta[1],m[14]+(p.vertical===true?delta[2]:0)];
+ });
+ return points.map((point,i)=>{
+  const n=Math.min(radius,i,duration-i);
+  if(!n)return point;
+  const range=points.slice(i-n,i+n+1);
+  return point.map((_,j)=>range.reduce((sum,row)=>sum+row[j],0)/range.length);
+ });
+}
 function plan(scene,p){
  const ops=[],find=id=>scene.objects.find(o=>o.id===id),obj=find(p.id);
  const edit=(id,patch)=>ops.push({op:'edit',id,patch});
@@ -169,26 +190,37 @@ function plan(scene,p){
   // Cache obstacle transforms across camera angles and dialogue participants.
   const sightlines=new Map();
   const cameras=ids.map((id,i)=>{
-   const subject=find(id);check(subject&&!subject.parent,'Frame a top-level object or group.');
-   const [x,y,z]=evaluate(subject,p.frame??0).position;
+   const mode=p.rootMotion??'off';
+   check(['off','aim','follow'].includes(mode),'Choose off, aim or follow for root motion.');
+   const subject=find(id);check(subject&&(mode!=='off'||!subject.parent),'Frame a top-level object or enable root tracking.');
+   const follow=mode==='follow';
    const height=p.height??(subject.rig?1.5:0),fov=number(p.fov??40,5,150);
    const distance=number(p.span??2.4,.01,1000)/(2*Math.tan(fov*Math.PI/360));
    const travel=number(p.travel??0,-1000,1000),duration=number(p.duration??72,1,10000,true);
    const start=number(p.frame??0,0,100000,true);
+   const path=mode!=='off'&&tracking(scene,subject,p,start,duration);
+   const [x,y,z]=path?path[0]:evaluate(subject,start).position;
    const origin=[x,y,z+number(height,-1000,1000)];
-   const parent=add('group','Camera rig',origin,unit,undefined,travel?{curve:'smooth',tracks:{position:[[start,origin],[start+duration,[x+travel,y,z+height]]]}}:{});
+   const {weight}=require('../shared/animation.cjs');
+   const aimTarget=path?add('group','Tracking target '+subject.name.slice(0,40),[x,y,z],unit,undefined,
+     {curve:'linear',tracks:{position:path.map((v,t)=>[start+t,v])}}):id;
+   const eyeAt=t=>{
+    const [a,b,c]=follow?path[t]:[x,y,z];
+    return [a+travel*weight(t/duration,'smooth'),b,c+height];
+   };
+   const keys=follow?path.map((_,t)=>[start+t,eyeAt(t)]):[[start,origin],[start+duration,eyeAt(duration)]];
+   const parent=add('group','Camera rig',origin,unit,undefined,travel||follow?{curve:follow?'linear':'smooth',tracks:{position:keys}}:{});
    let offset=[(i%2?-.28:.28)*distance,-distance,.08];
    if(p.avoid!==false){
     const T=require('three'),{world}=require('./characterService');
-    const {weight}=require('../shared/animation.cjs');
     const intervals=Math.min(12,duration);
     const samples=Array.from({length:intervals+1},(_,j)=>{
      const tick=Math.round(duration*j/intervals),f=start+tick;
      if(!sightlines.has(f))sightlines.set(f,visibleObjects(scene)
       .filter(o=>o.visible&&['box','sphere','cylinder'].includes(o.type))
       .map(o=>({id:o.id,inverse:world(scene,o,f).invert()})));
-     const aim=new T.Vector3(...evaluate(subject,f).position);aim.z+=height;
-     return {aim,dx:travel*weight(tick/duration,'smooth'),obstacles:sightlines.get(f)};
+     const aim=new T.Vector3(...(path?path[tick]:evaluate(subject,f).position));aim.z+=height;
+     return {aim,base:eyeAt(tick),obstacles:sightlines.get(f)};
     });
     const box=new T.Box3(new T.Vector3(-.51,-.51,-.51),new T.Vector3(.51,.51,.51));
     const side=i%2?-1:1;
@@ -196,9 +228,9 @@ function plan(scene,p){
     for(const azimuth of [.27,-.27,.63,-.63,1,-1,1.5,-1.5,2.4,-2.4,Math.PI]){
      const candidate=[side*Math.sin(azimuth)*distance,-Math.cos(azimuth)*distance,.08];
      let score=0;
-     for(const {aim,dx,obstacles} of samples){
+     for(const {aim,base,obstacles} of samples){
       if(score>=best)break;
-      const eye=new T.Vector3(...origin).add(new T.Vector3(...candidate));eye.x+=dx;
+      const eye=new T.Vector3(...base).add(new T.Vector3(...candidate));
       for(const {id:other,inverse} of obstacles){
        if(other===id)continue;
        const a=eye.clone().applyMatrix4(inverse),b=aim.clone().applyMatrix4(inverse);
@@ -211,7 +243,7 @@ function plan(scene,p){
      if(!score)break;
     }
    }
-   return add('camera','Coverage '+(i+1),offset,unit,undefined,{parent,fov,aperture:p.aperture??4,aim:{target:id,height,autoFocus:true}});
+   return add('camera','Coverage '+(i+1),offset,unit,undefined,{parent,fov,aperture:p.aperture??4,aim:{target:aimTarget,height,autoFocus:true}});
   });
   ops.push({op:'scene',patch:{camera:cameras[0]}});
   const dialogue=p.task==='dialogue'?ids.flatMap(id=>(find(id).rig?.directions||[])
@@ -219,7 +251,9 @@ function plan(scene,p){
     .map(d=>[d.start,id])).sort((a,b)=>a[0]-b[0]):[];
   const turns=p.turns??(dialogue.length?dialogue.filter(([t],i)=>!i||t!==dialogue[i-1][0]):ids.map((id,i)=>[i*(p.interval??72),id]));
   check(Array.isArray(turns)&&turns.every(t=>Array.isArray(t)&&ids.includes(t[1])),'Choose a participating speaker for each turn.');
-  stage({shots:turns.map(([f,id])=>[f,cameras[ids.indexOf(id)]])});break;
+  const shots=turns.map(([f,id])=>[f,cameras[ids.indexOf(id)]]);
+  if(p.task==='camera')shots.push(...(scene.stage?.shots||[]).filter(([f])=>!shots.some(([at])=>at===f)));
+  stage({shots:shots.sort((a,b)=>a[0]-b[0])});break;
  }
  default:throw Error('Choose a scene construction tool.');
  }

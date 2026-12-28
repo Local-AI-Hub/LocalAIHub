@@ -7,11 +7,11 @@ const tasks={
  light:{kind:'AREA',energy:400,size:3,color:'#ffe8cb',keys:[]},
  environment:{proxies:false,ambient:1,hdri:'',style:'standard',glow:false,outline:false,contrast:false,exposure:0},
  resetSurfaces:{},surface:{slot:-1,color:'#ab9276',metalness:0,roughness:.5,coat:0,glass:0,emission:0,texture:''},
- set:{steps:[{task:'room'},{task:'table'},{task:'light'},{task:'trees',position:[0,4,0]}]},camera:{avoid:true,travel:0,duration:72,span:2.4,height:1.45,fov:40,aperture:4},dialogue:{avoid:true,span:2.4,height:1.45,interval:72},cuts:{shots:[]},
+ set:{steps:[{task:'room'},{task:'table'},{task:'light'},{task:'trees',position:[0,4,0]}]},camera:{rootMotion:'off',smoothing:0,vertical:false,avoid:true,travel:0,duration:72,span:2.4,height:1.45,fov:40,aperture:4},dialogue:{rootMotion:'off',smoothing:0,vertical:false,avoid:true,span:2.4,height:1.45,interval:72},cuts:{shots:[]},
  queue:{name:'Shot',mode:'sequence',size:720,start:0,end:23,samples:4,device:'cpu',engine:'cycles',threads:4,lod:1,textureLimit:1024,bounces:4,noise:.04,denoise:true,transparent:false,blur:false,passes:false,qc:true,correct:false,subject:''},
  save:{name:'Continuity reference'}
 };
-const choices={device:['cpu','auto','cuda','optix','hip','oneapi','metal'],axis:['x','y','z'],kind:['AREA','POINT','SUN','SPOT'],style:['standard','toon','flat'],mode:['still','sequence','mp4','blend','turntable'],engine:['cycles','eevee']};
+const choices={rootMotion:['off','aim','follow'],device:['cpu','auto','cuda','optix','hip','oneapi','metal'],axis:['x','y','z'],kind:['AREA','POINT','SUN','SPOT'],style:['standard','toon','flat'],mode:['still','sequence','mp4','blend','turntable'],engine:['cycles','eevee']};
 const labels={resetSurfaces:'Restore model materials',set:'Build a set',collect:'Group into collection',place:'Place on box',light:'Add or edit light',camera:'Frame selected subject',dialogue:'Dialogue coverage',cuts:'Camera cuts',queue:'Queue render',save:'Save scene state'};
 const label=k=>labels[k]||k[0].toUpperCase()+k.slice(1);
 async function request(args){
@@ -82,7 +82,7 @@ export default function StudioStage({project,id,run,setError,frame,end}){
    {task==='cuts'&&<select value="" onChange={e=>{try{set({...values,shots:JSON.stringify([...JSON.parse(values.shots).filter(([t])=>t!==frame),[frame,e.target.value]].sort((a,b)=>a[0]-b[0]))});}catch{setError('Check the shot list.');}}}><option value="" disabled>Cut at frame {frame}</option>{project.objects.filter(o=>o.type==='camera').map(o=><option value={o.id} key={o.id}>{o.name}</option>)}</select>}
    {Object.entries(values).map(([k,v])=>{
     const change=x=>set({...values,[k]:x});
-    return <label key={k}>{({proxies:'Viewport proxy boxes',avoid:'Avoid blocked sightlines',steps:'Construction steps (JSON)',device:'Cycles device',keys:'Power [[frame, watts]]',shots:'Cuts [[frame, camera ID]]',slot:'glTF material index (−1 for all)',passes:'Multilayer EXR',qc:'Check frames',correct:'Correct exposure',lod:'Mesh ratio',hdri:'Local HDR / EXR path'})[k]||label(k)}
+    return <label key={k}>{({rootMotion:'Bake root motion (aim or follow)',smoothing:'Smoothing radius (0–12 frames)',vertical:'Include vertical rig motion',proxies:'Viewport proxy boxes',avoid:'Avoid blocked sightlines',steps:'Construction steps (JSON)',device:'Cycles device',keys:'Power [[frame, watts]]',shots:'Cuts [[frame, camera ID]]',slot:'glTF material index (−1 for all)',passes:'Multilayer EXR',qc:'Check frames',correct:'Correct exposure',lod:'Mesh ratio',hdri:'Local HDR / EXR path'})[k]||label(k)}
      {k==='steps'||k==='shots'||k==='keys'?<textarea rows={k==='steps'?7:3} style={{width:'100%'}} value={v} onChange={e=>change(e.target.value)}/>:k==='subject'?<select value={v} onChange={e=>change(e.target.value)}><option value="">Camera tracking target</option>{project.objects.filter(o=>!['camera','light'].includes(o.type)).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>:k==='target'?<select value={v} onChange={e=>change(e.target.value)}><option value="">Support surface</option>{project.objects.filter(o=>o.type==='box').map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select>:
       choices[k]?<select value={v} onChange={e=>change(e.target.value)}>{choices[k].map(x=><option key={x}>{x}</option>)}</select>:
       typeof v==='boolean'?<input type="checkbox" checked={v} onChange={e=>change(e.target.checked)}/>:

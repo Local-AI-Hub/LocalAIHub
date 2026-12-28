@@ -1,7 +1,7 @@
 import React,{useState} from 'react';
 
 const actions={walk:'Walk',run:'Run',turn:'Turn',sit:'Sit down',stand:'Stand up',reach:'Reach',carry:'Pick up and move',idle:'Idle',gesture:'Gesture',capture:'One camera',stereo:'Two cameras',refine:'Correct current plan'};
-const cameras=[{position:[0,-4,1],lookAt:[0,0,1],fov:60},{position:[4,0,1],lookAt:[0,0,1],fov:60}];
+const cameras=[{position:[0,-4,1],lookAt:[0,0,1],fov:60,fovAxis:"vertical"},{position:[4,0,1],lookAt:[0,0,1],fov:60,fovAxis:"vertical"}];
 export function BodyDirector({project,object,range,draft,perform,setError,crop,smoothing,pending}){
   const [motion,choose]=useState('walk'),[opts,set]=useState({style:'normal',side:'right',distance:1,expressiveness:.7,breathing:.35,balance:.5,confidence:.55,scale:1});
   const [path,route]=useState(''),[hand,grip]=useState(''),[emotion,feel]=useState(''),[advanced,configure]=useState('');
@@ -38,6 +38,7 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
     <fieldset disabled={pending}>
       <label>Action<select value={motion} onChange={e=>{choose(e.target.value);field('yaw',undefined);}}>{Object.entries(actions).map(([k,v])=><option key={k} value={k}>{v}</option>)}</select></label>
       <p>Frames {range[0]}–{range[1]} · Set timing with In and Out. Check the draft below before applying.</p>
+      {!['capture','stereo','refine'].includes(motion)&&select('Root at start',opts.origin||'continue',v=>field('origin',v),['continue','absolute'])}
       {select('Style',opts.style,v=>field('style',v),['normal','slow','heavy','energetic'])}
       {['walk','run','carry'].includes(motion)&&<>
         {number('distance','Forward meters',-100,100)}
@@ -48,6 +49,7 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
         {flag('follow','Face along path',true)}
       </>}
       {['sit','stand'].includes(motion)&&number('seatHeight','Seated hip height above ankles (m)',.01,3)}
+      {motion==='reach'&&number('contactFrame','Contact frame',range[0],range[1],1)}
       {select('Hand',opts.side,v=>field('side',v),['left','right'])}
       {['reach','carry'].includes(motion)&&<label>Target<select value={opts.targetId||''} onChange={e=>field('targetId',e.target.value)}>
         <option value="">Choose object</option>{project.objects.filter(o=>o.id!==object.id&&(motion!=='carry'||!o.parent)).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
@@ -59,10 +61,13 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
         {flag('root','Include root travel',true)}
       </>}
       {motion==='stereo'&&<>
-        <p>Match both in-points to the same instant. Enter camera locations and aim points in world meters. Use the field of view across the longer image dimension.</p>
+        {flag('selfCalibrate','Estimate camera poses from synchronized upright motion')}
+        {opts.selfCalibrate&&number('baselineMeters','Measured lens separation (m)',.1,30)}
+        {select('Sync first eight seconds',opts.clapSync||'',v=>field('clapSync',v),['','audio','hands'])}
+        <p>Use vertical fields of view. {opts.clapSync?'Include a single clap after both in-points.':'Match both in-points to the same instant.'} {opts.selfCalibrate?'Start upright and move through depth. Position and aim are estimated.':'Enter camera locations and aim points in world meters.'}</p>
         {views.map((c,i)=><details key={i}><summary>Camera {i+1}</summary>
           <button onClick={()=>pick(i)}>Choose video</button><p>{c.filePath}</p>
-          {['inSeconds','fov'].map(k=><label key={k}>{k==='fov'?'FOV degrees':'Sync seconds'}<input type="number" step=".001" value={c[k]??0} onChange={e=>camera(i,{[k]:+e.target.value})}/></label>)}
+          {['inSeconds','fov'].map(k=><label key={k}>{k==='fov'?'Vertical FOV degrees':'Sync seconds'}<input type="number" step=".001" value={c[k]??0} onChange={e=>camera(i,{[k]:+e.target.value})}/></label>)}
           {['position','lookAt'].map(k=><div key={k}>{c[k].map((v,j)=><label key={j}>{k} {'XYZ'[j]}<input type="number" step=".01" value={v} onChange={e=>camera(i,{[k]:c[k].map((x,a)=>a===j?+e.target.value:x)})}/></label>)}</div>)}
         </details>)}
       </>}
@@ -73,7 +78,7 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
       </>}
       {flag('gestures','Add arm gesture')}
       {flag('natural','Natural gait and gesture timing',true)}
-      {flag('assist','Limit poses and correct contact',['walk','run','turn','gesture'].includes(motion))}
+      {flag('assist','Limit poses and correct contact',['walk','run','turn','gesture','reach'].includes(motion))}
       {flag('coordinated','Coordinate face, gaze and posture')}
       {number('expressiveness','Expressiveness',0,1)}
       {select('Fingers',hand,grip,['','relaxed','grip','point','pinch','peace','open','fist','capture'])}

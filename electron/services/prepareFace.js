@@ -31,29 +31,36 @@ function prepare(doc,skin,head,driver){
   for(const [id,node] of doc.nodes.entries()){
     if(node.skin!==skin||node.mesh==null)continue;
     const mesh=doc.meshes[node.mesh],p=mesh?.primitives?.[0];
-    if(!p||mesh.primitives.length!==1||p.extensions||doc.nodes.some(n=>n!==node&&n.mesh===node.mesh)||
+    if(!p||mesh.primitives.some(part=>part.extensions||(part.targets?.length||0)!==(p.targets?.length||0))||doc.nodes.some(n=>n!==node&&n.mesh===node.mesh)||
       doc.animations?.some(a=>a.channels.some(c=>c.target.node===id&&c.target.path==='weights')))continue;
     const existing=p.targets?.length||0;
     if((mesh.extras?.targetNames?.length||0)!==existing||[mesh.weights,node.weights].some(v=>v&&v.length!==existing))continue;
+    const points=[],min=[Infinity,Infinity,Infinity],max=min.map(x=>-x),parts=[];
+    let count=0;
+    for(const part of mesh.primitives){
+    const p=part;
     const xyz=read(p.attributes.POSITION,'VEC3'),joints=read(p.attributes.JOINTS_0,'VEC4'),weights=read(p.attributes.WEIGHTS_0,'VEC4');
     if(!xyz||xyz.count!==joints?.count||xyz.count!==weights?.count)continue;
     scanned+=xyz.count;
     check(scanned<=1500000,'Simplify the character before preparing the face.');
-    const points=[],min=[Infinity,Infinity,Infinity],max=min.map(x=>-x);
+    parts.push({part,start:count,count:xyz.count});
     for(let i=0;i<xyz.count;i++){
       let influence=0;
       for(let j=0;j<4;j++)if(joints.get(i,j)===slot)influence+=weights.get(i,j);
       if(!(influence>=.35&&influence<=1.01))continue;
       const point=[0,1,2].map(k=>xyz.get(i,k));
       point.forEach((v,k)=>{min[k]=Math.min(min[k],v);max[k]=Math.max(max[k],v);});
-      points.push([i,point,influence]);
+      points.push([count+i,point,influence]);
     }
+    count+=xyz.count;
+    }
+    if(parts.length!==mesh.primitives.length)continue;
     const [w,h,d]=max.map((v,k)=>v-min[k]);
     if(points.length<80||!(h>0&&w/h>.35&&w/h<1.6&&d/h>.2&&d/h<1.6))continue;
     const score=points.length*(/head|face|portrait/i.test(mesh.name||'')?4:1);
-    if(!best||score>best.score)best={score,node,mesh,p,points,min,w,h,d,count:xyz.count,existing};
+    if(!best||score>best.score)best={score,node,mesh,p,points,min,w,h,d,count,parts,existing};
   }
-  check(best,'Choose an uncompressed, single-part head with enough head weights and no embedded morph animation, or package without face preparation.');
+  check(best,'Choose an Y-up, forward-facing uncompressed head with enough head weights and no embedded morph animation, or disable prepareFace and use an expression-enabled Humanoit export.');
   const {node,mesh,p,points,min,w,h,d,count,existing}=best;
   const added=[],chunks=[];
   for(const name of names){
@@ -78,9 +85,17 @@ function prepare(doc,skin,head,driver){
       });
     }
     if(![...lo,...hi].every(Number.isFinite)||Math.max(...hi,...lo.map(Math.abs))<h*.001)continue;
-    const bufferView=doc.bufferViews.push({buffer:doc.buffers.length,byteOffset:data.length*chunks.length,byteLength:data.length,target:34962})-1;
+    // glTF requires identical target ordering across all material primitives.
+    for(const {part:p,start,count} of best.parts){
+    const lo=[0,0,0],hi=[0,0,0];
+    for(let j=0;j<count*3;j++){
+      const x=data.readFloatLE(start*12+j*4);
+      lo[j%3]=Math.min(lo[j%3],x);hi[j%3]=Math.max(hi[j%3],x);
+    }
+    const bufferView=doc.bufferViews.push({buffer:doc.buffers.length,byteOffset:data.length*chunks.length+start*12,byteLength:count*12,target:34962})-1;
     const POSITION=doc.accessors.push({bufferView,componentType:5126,count,type:'VEC3',min:lo,max:hi})-1;
     (p.targets??=[]).push({POSITION});
+    }
     chunks.push(data);added.push(name);
   }
   check(added.length,'The head has too little usable front detail for automatic expression shapes.');

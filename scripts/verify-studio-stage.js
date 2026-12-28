@@ -26,6 +26,43 @@ async function test(root){
  ]);
  const camera=avoid=>require('../electron/services/studioStage').plan(blocked,{task:'camera',target:'target',duration:24,avoid}).find(op=>op.type==='camera').patch;
  assert(camera(false).position[0]>0 && camera(true).position[0]<0);
+ const plan=require('../electron/services/studioStage').plan;
+ const options={task:'camera',target:'target',duration:24,rootMotion:'follow'};
+ assert(plan(blocked,options).find(op=>op.type==='camera').patch.position[0]<0);
+ const actor=structuredClone(blocked.objects.find(o=>o.id==='target'));
+ actor.parent='wall';
+ actor.rig={keys:[],layers:[{keys:[{frame:0,rotations:{},offset:[0,-1,1]}],enabled:true,start:0,end:24,weight:.5,mode:'add'}]};
+ const nested={...blocked,objects:[actor,blocked.objects.find(o=>o.id==='wall')]};
+ for(const rootMotion of ['follow','aim']){
+  const [target,rig,cam]=plan(nested,{...options,rootMotion});
+  assert.equal(cam.patch.aim.target,target.id);
+  assert(cam.patch.aim.autoFocus);
+  assert.deepEqual(target.patch.tracks.position[6][1].map(x=>+x.toFixed(6)),[.45,-2.1,3]);
+  if(rootMotion==='follow')assert.equal(rig.patch.tracks.position[6][1][1],-2.1);
+  else assert(!rig.patch.tracks);
+ }
+ if(process.env.HUB_FOLLOW_SCENE){
+  const {scene}=await fs.readJson(process.env.HUB_FOLLOW_SCENE);
+  s=await studio({action:'create',portableScene:scene});
+  const subject=s.objects.find(o=>o.rig).id;
+  const original=structuredClone(s.objects);
+  await call('camera',{target:subject,rootMotion:'follow',frame:33,duration:171,span:2.4,height:.9});
+  assert.deepEqual(s.objects.slice(0,original.length),original);
+  const cam=s.objects.find(o=>o.id===s.camera);
+  const {evaluate}=require('../electron/shared/studio.cjs');
+  const {world}=require('../electron/services/characterService');
+  const T=require('three');
+  for(const frame of [33,168,204]){
+   const point=evaluate(s.objects.find(o=>o.id===cam.aim.target),frame).position;
+   const eye=new T.Vector3().setFromMatrixPosition(world(s,cam,frame));
+   assert(Math.abs(eye.y-point[1]-cam.position[1])<1e-6);
+   const job=await done(await call('queue',{mode:'sequence',start:frame,end:frame,size:320,samples:2,quality:{threads:2,qc:true,subject}}));
+   const [row]=await fs.readJson(job.review.file);
+   console.log(frame,point,row.camera);
+   assert(row.camera.flags.every(v=>v==='near edge'));
+  }
+  return;
+ }
  const samples=Array.from({length:30},(_,frame)=>({frame,after:{mean:frame===14?.74:.4,spread:.1,clipped:0}}));
  assert.deepEqual(require('../electron/services/studioQuality').detect(samples).map(r=>r.frame),[14]);
  const app=await require('../electron/services/blenderService').discover(paths);

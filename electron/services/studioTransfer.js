@@ -39,6 +39,50 @@ function match(source,target,override={}){
   }
   return {entries,unmatched};
 }
+// MPFB standard rig. Explicit choices reserve targets before distribution.
+function mpfb(source,bones,manual={}){
+  check(manual&&typeof manual==='object'&&!Array.isArray(manual),'Supply a mapping object.');
+  const names=new Map(bones.map(b=>[token(b.name),b.id]));
+  const find=(...keys)=>keys.map(k=>names.get(k)).find(Boolean);
+  const spine=['spine05','spine04','spine03','spine02','spine01'].map(k=>find(k)).filter(Boolean);
+  const neck=['neck01','neck02','neck03'].map(k=>find(k)).filter(Boolean);
+  const trunk=source.bones.filter(b=>/^(spine\d*|chest|upperchest)$/.test(token(b.name))||[source.map.spine,source.map.chest].includes(b.id))
+    .sort((a,b)=>token(a.name).replace('chest','z').localeCompare(token(b.name).replace('chest','z')));
+  const used=new Set(),entries=[],unmatched=[];
+  for(const id of Object.keys(manual))check(source.bones.some(b=>String(b.id)===id),'Choose a listed source joint.');
+  for(const b of [...source.bones].sort((a,b)=>Number(Object.hasOwn(manual,b.id))-Number(Object.hasOwn(manual,a.id)))){
+    const role=Object.keys(source.map).find(k=>source.map[k]===b.id);
+    const name=token(b.name),key=role?.toLowerCase()||name;
+    const override=Object.hasOwn(manual,b.id);
+    let ids=[];
+    if(override){
+      const id=manual[b.id];
+      check(id==null||bones.some(t=>t.id===id)&&!used.has(id),'Select a unique listed target bone.');
+      if(id!=null)ids=[id];
+    }else if(trunk.includes(b))ids=spine.filter((_,i)=>Math.floor(i*trunk.length/spine.length)===trunk.indexOf(b));
+    else if(key==='hips')ids=[find('hips','pelvis','root')];
+    else if(key==='neck'&&neck.length)ids=neck;
+    else if(/^(left|right)/.test(key)){
+      const side=key[0],part=key.replace(/^(left|right)(hand(?=.{3,}1$|.{3,}2$|.{3,}3$))?/,'');
+      const finger=/^(thumb|index|middle|ring|pinky|little)([123])$/.exec(part);
+      const chain={arm:'upperarm',forearm:'lowerarm',thigh:'upperleg',shin:'lowerleg'}[part];
+      if(finger){
+        const digit=({thumb:1,index:2,middle:3,ring:4,pinky:5,little:5})[finger[1]];
+        ids=[find('finger'+digit+'0'+finger[2]+side,'finger'+digit+finger[2]+side)];
+      }else if(part==='hand')ids=[find('wrist'+side,'hand'+side)];
+      else if(chain)ids=[find(chain+'01'+side,chain+side),find(chain+'02'+side)];
+      else ids=[find(({shoulder:'clavicle',toebase:'toe1-1',toe:'toe1-1'}[part]||part).replace('-','')+side,'toe'+(part.startsWith('toe')?side:'!'))];
+    }
+    if(!override&&!ids.some(Boolean))ids=[find(name)];
+    ids=ids.filter(id=>id&&!used.has(id));
+    if(!ids.length)unmatched.push(b.name);
+    for(const id of ids){
+      used.add(id);
+      entries.push({from:b.id,to:id,source:b.name,target:id,role,weight:1/ids.length,...(ids.length===2&&/Arm|Forearm|Thigh|Shin/.test(role)?{twist:ids.indexOf(id)===0?'base':'segment'}:{}),confidence:override?'manual':token(id)===name?'exact':'preset'});
+    }
+  }
+  return {entries,unmatched,unmappedTargets:bones.filter(b=>!used.has(b.id)).map(b=>b.name),preset:'mpfb'};
+}
 // Read only animation buffers already checked and inlined by Studio media.
 function clipReader(src,index){
   const {model,rest,map}=src,clip=model.animations?.[index];
@@ -182,17 +226,20 @@ async function blenderJob(scene,args,jobs,app){
     const role=boneRole(b.name);
     if(role)map[role]=Object.hasOwn(map,role)?null:b.id;
   }
-  const {entries,unmatched}=match(src,{bones,map},args.mapping);
-  if(args.action==='mapBlender')return {entries,unmatched,sourceBones:src.bones,targetBones:bones,...clips(src,scene.fps)};
+  const preset=args.preset??(bones.some(b=>token(b.name)==='spine05')&&bones.some(b=>token(b.name)==='spine01')?'mpfb':'standard');
+  check(['mpfb','standard'].includes(preset),'Choose mpfb or standard mapping.');
+  const result=preset==='mpfb'?mpfb(src,bones,args.mapping):match(src,{bones,map},args.mapping);
+  const {entries}=result;
+  if(args.action==='mapBlender')return {...result,sourceBones:src.bones,targetBones:bones,...clips(src,scene.fps)};
   const {frames,fps}=await motion(scene,src,args);
-  const active=entries.filter(e=>frames.some(f=>f.rotations[e.from])).map(e=>String(e.from));
+  const active=[...new Set(entries.filter(e=>frames.some(f=>f.rotations[e.from])).map(e=>String(e.from)))];
   const gain=args.rootScale??1;
   check(Number.isFinite(gain)&&gain>=0&&gain<=100,'Choose root scale from 0 to 100.');
   for(const frame of frames)frame.offset=frame.offset.map(x=>x*gain);
   const translate=entries.some(e=>e.from===src.map.hips)&&frames.some(f=>f.offset.some(Boolean));
   check(active.length||translate,'Map at least one moving joint.');
   check(start+(frames.length-1)*shot.fps/fps<=1048574,'Choose an earlier Blender start frame.');
-  request.character={entries,active,hips:String(src.map.hips),translate,frames,fps};
+  request.character={relative:args.rootMode==="relative",entries,active,hips:String(src.map.hips),translate,frames,fps};
   return jobs.start(app,request);
 }
-module.exports={transfer,load,motion,match,blenderJob};
+module.exports={mpfb,transfer,load,motion,match,blenderJob};

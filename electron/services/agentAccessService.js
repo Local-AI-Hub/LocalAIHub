@@ -38,6 +38,7 @@ function getOperations() {
     importHyperFramesProject: args => require('./hyperFramesProjectService').importHyperFramesProject(args),
     studio: require('./studioService').studio,
     blender: require('./studioActions').blender,
+    editorDiagnostics: require('./agentEditorTools').diagnose,
     editorInventory: require('./agentEditorTools').editorInventory,
     editorProjects: require('./editorProjectService'),
     async previewEditor(run, review, args) {
@@ -94,6 +95,15 @@ async function getAgentAccess() {
     extensionPath: app.isPackaged ? path.join(process.resourcesPath, 'LocalAIHub.mcpb') : path.join(__dirname, '..', '..', 'release', 'LocalAIHub.mcpb'),
     descriptorPath: path.join(config.getAppPaths().configRoot, 'agent-connection.json') };
 }
+let retentionTimer;
+function scheduleRetention(enabled){
+  clearInterval(retentionTimer);
+  if(!enabled)return;
+  const cleanup=()=>require('./managedRemoval').sweep().catch(()=>{});
+  retentionTimer=setInterval(cleanup,86400000);
+  retentionTimer.unref();
+  cleanup();
+}
 function setAgentAccess(enabled) {
   if (typeof enabled !== 'boolean') return Promise.reject(new Error('Choose whether agent access is enabled.'));
   const task = transition.then(async () => {
@@ -104,14 +114,16 @@ function setAgentAccess(enabled) {
     } else {
       await config.updateConfig(current => ({ ...current, agentAccessEnabled: false }));
       await getBridge().stop();
+      operations?.clearSession();
       if (mediaDelivery) await mediaDelivery.stop();
     }
+    scheduleRetention(enabled);
     return getAgentAccess();
   });
   transition = task.catch(() => {});
   return task;
 }
 async function startAgentAccess(onModelChange, onStoreChange) { notifyStoreChange = onStoreChange; notifyModelChange = onModelChange; return setAgentAccess(Boolean((await config.readConfig()).agentAccessEnabled)); }
-async function stopAgentAccess() { await transition; if (bridge) await bridge.stop(); if (mediaDelivery) await mediaDelivery.stop(); }
+async function stopAgentAccess() { await transition; scheduleRetention(false); if (bridge) await bridge.stop(); if (mediaDelivery) await mediaDelivery.stop(); }
 function rememberAgentRun(run) { getOperations().remember(run); }
 module.exports = { getAgentAccess, setAgentAccess, startAgentAccess, stopAgentAccess, rememberAgentRun };

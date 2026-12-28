@@ -26,9 +26,15 @@ scene.view_settings.view_transform='Standard'
 stage=project.get('stage') or {}
 cfg=request.get('quality') or {}
 if cfg.get('engine')=='eevee':
-    r.engine='BLENDER_EEVEE'
+    try:
+        r.engine='BLENDER_EEVEE'
+    except TypeError:
+        try:
+            r.engine='BLENDER_EEVEE_NEXT'
+        except TypeError:
+            r.engine='CYCLES'
     if hasattr(scene,'eevee') and hasattr(scene.eevee,'taa_render_samples'):scene.eevee.taa_render_samples=request['samples']
-device='EEVEE' if r.engine!='CYCLES' else 'CPU'
+device='EEVEE' if r.engine!='CYCLES' else ('CPU fallback (EEVEE unavailable)' if cfg.get('engine')=='eevee' else 'CPU')
 if r.engine=='CYCLES' and cfg.get('device','cpu')!='cpu':
     prefs=bpy.context.preferences.addons['cycles'].preferences
     supported={x[0] for x in prefs.get_device_types(bpy.context)}
@@ -183,7 +189,7 @@ objects={o['id']:o for o in project['objects']}
 for key,o in objects.items():
     typ=o['type']
     root=nodes[key]=empty()
-    root.name=o['name']
+    root.name=('Transform ' if typ=='camera' else '')+o['name']
     root['studio_id']=key
     if o.get('lamp'):
         spec=o['lamp']
@@ -202,6 +208,9 @@ for key,o in objects.items():
         bpy.ops.object.camera_add()
         cam=bpy.context.object
         cameras[key]=cam
+        cam.name=o['name']
+        cam['studio_camera_id']=key
+        cam['studio_name']=o['name']
         cam.parent=root
         cam.data.sensor_fit='VERTICAL'
         cam.data.lens=cam.data.sensor_height/(2*math.tan(radians(o['fov'])/2))
@@ -499,7 +508,10 @@ for i,f in enumerate(range(start,end+1)):
     try:
         bpy.ops.render.render(write_still=True)
     except RuntimeError:
-        if r.engine!='CYCLES' or scene.cycles.device!='GPU':raise
+        if r.engine=='CYCLES' and scene.cycles.device!='GPU':raise
+        if r.engine!='CYCLES':
+            if i or cache: raise  # do not mix engines in a sequence or checkpoint
+            r.engine='CYCLES'
         scene.cycles.device='CPU'
         print('HUB_DEVICE CPU fallback',flush=True)
         bpy.ops.render.render(write_still=True)

@@ -21,6 +21,17 @@ async function verify(dir){
   const red=await fixture('red',()=>[200,40,20,255]);
   const blue=await fixture('blue',()=>[0,0,220,255]);
   const half=await fixture('shape',x=>[120,80,40,x<w/2?128:0]);
+  // Compare the isolated RGBA plate path with the previous transparent
+  // overlay on both transparent and opaque sources, including edge pixels.
+  const {compose}=require('../electron/services/photoCompositeService');
+  const {renderMediaEdit}=require('../electron/services/mediaEditorService');
+  const control=(...args)=>renderMediaEdit(...args.slice(0,7));
+  for(const filePath of [half,background]){
+    const parts=[{...layer('rectangle',{opacity:.45,fill:'#172336'}),points:[[.02,.025],[.9,.92]]},
+      {...layer('image',{filePath:half,opacity:.92}),points:[[.17,.25],[.8,.75]]}];
+    const draw=async render=>(await compose(render,{kind:'image',filePath},{strokes:parts},w,h,dir)).pixels;
+    assert.deepEqual(await draw(renderMediaEdit),await draw(control));
+  }
   const create=(filePath,name)=>api.create({type:'photoEditor',filePath,name});
   function layer(shape,extra={}){return {id:randomUUID(),shape,width:.01,color:'#ffffff',points:[[0,0],[1,1]],...extra};}
   function update(doc,action,extra={}){

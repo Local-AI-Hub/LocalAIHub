@@ -33,7 +33,7 @@ function paintLayer(strokes, width, height) {
   return Buffer.concat([Buffer.from(header), Buffer.from(pixels.buffer)]);
 }
 
-async function renderMediaEdit(type, input, value, directory, signal, previewTime, compositeContext) {
+async function renderMediaEdit(type, input, value, directory, signal, previewTime, compositeContext, isolatedPlate = false) {
   const recipe = validateRecipe(type, value);
   const photo = type === 'photoEditor';
   if (!input?.filePath || !(photo ? ['image'] : ['image','video']).includes(input.kind)) throw new Error('Connect a supported visual input to the editor.');
@@ -111,6 +111,14 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
           const script=await fs.readFile(path.join(__dirname,'paintEditorLayers.ps1'),'utf8');
           await runCommand('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{signal,env:{HUB_PAINT_INPUT:prefix+'.json',HUB_PAINT_OUTPUT:layerPath},errorMessage:'Could not draw the photo layers.'});
         }else await fs.writeFile(layerPath,paintLayer(recipe.strokes,width,height));
+        // The compositor requests a single full-canvas RGBA plate. Drawing
+        // this onto a second fully transparent source adds a redundant
+        // full-resolution encode and decode.
+        if (isolatedPlate && styled && recipe.sourceOpacity===0 && recipe.strokes.length===1) {
+          signal?.throwIfAborted();
+          await fs.rename(layerPath,outputPath);
+          return {destinationPath:outputPath};
+        }
         args.push('-i', layerPath, '-filter_complex', '[1:v]scale=' + w + ':' + h + '[ink];[0:v]'+(sourceOpacity?sourceOpacity+'[base];[base]':'')+'[ink]overlay=format=auto:alpha=straight,' + crop);
       } else args.push('-vf', (sourceOpacity?sourceOpacity+',':'')+crop);
       // Encoder options must follow every input, including the layer image.

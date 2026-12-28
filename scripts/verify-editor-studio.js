@@ -74,7 +74,7 @@ async function verify(root){
   assert.equal(p.sequence.tracks[1].clips[0].at,2);assert.equal(p.sequence.markers[0].frame,12);
   const cfg=p.recipe;cfg.timeline.settings={width:96,height:64,fps:30};await change('edit',{recipe:cfg});
   const {dispatch}=require('../electron/agent/operations.cjs').createOperations({editorProjects:svc});
-  const applyDelivery=async delivery=>p=await dispatch('hub_editor_update',{
+  const applyDelivery=async delivery=>p=await dispatch('hub_editor_update',{detail:'full',
     projectId:p.id,revision:p.revision,action:'edit',recipe:{...p.recipe,delivery}
   });
   await applyDelivery({startFrame:6,endFrame:18});

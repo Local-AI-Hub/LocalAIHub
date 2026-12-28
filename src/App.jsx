@@ -1200,8 +1200,8 @@ export default function App() {
       if (session !== cloudSessionRef.current) return;
       if (!result?.ok) throw new Error(result?.message || 'Local AI Hub could not load models for that cloud provider.');
       setCloudModels(result.data?.models || []);
-      setCloudSelectedModel(result.data?.selectedModel || result.data?.models?.[0]?.id || '');
-      setCloudNotice(`Connected to ${providerMap[providerId]?.name || 'this provider'}.`);
+      setCloudSelectedModel(result.data?.retirement?.retired ? '' : result.data?.selectedModel || result.data?.models?.[0]?.id || '');
+      setCloudNotice(result.data?.notice || `Connected to ${providerMap[providerId]?.name || 'this provider'}.`);
     } catch (error) {
       if (session !== cloudSessionRef.current) return;
       setCloudNotice(error.message);

@@ -2594,6 +2594,14 @@ function PipelineOutputDeletionDialog({ busy, dialog, onClose, onConfirm, onTogg
 function PipelineOutputRow({ folders, onEdit, onMove, busy, onDelete, onOpenPath, onRevealPath, output }) {
   const artifact = output?.artifact || null;
   const outputPath = output?.outputPath || getArtifactStoragePath(artifact);
+  const [importMessage,setImportMessage]=useState('');
+  async function importProject(){
+    setImportMessage('Importing…');
+    try {
+      const result=await window.localAIHub.importHyperFramesProject(output.id);
+      setImportMessage(result.ok ? 'Imported into HyperFrames Projects.' : result.message || 'Import failed.');
+    } catch { setImportMessage('Could not import this project. Check the saved files.'); }
+  }
   return (
     <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2627,6 +2635,7 @@ function PipelineOutputRow({ folders, onEdit, onMove, busy, onDelete, onOpenPath
         {!artifact?.mediaEdit&&artifact?.subtitleBurn?.sourceVideoPath&&(artifact.subtitleBurn.editableCues?.length>0||/\.(srt|vtt)$/i.test(artifact.subtitleBurn.generatedSubtitlePath))&&<button className="ghost-button" onClick={()=>onEdit(output,"sceneEditor",true)}>Edit captions</button>}
         {artifact?.compositionExport?.editorEdit&&!artifact?.mediaEdit&&<button className="ghost-button" onClick={()=>onEdit(output,'sceneEditor',true)}>Open editable timeline</button>}
         {artifact?.mediaEdit && <button className="ghost-button" onClick={() => onEdit(output, artifact.mediaEdit.type, true)}>Reopen saved edits</button>}
+        {artifact?.hyperFramesProject && <><button className="ghost-button" disabled={importMessage==='Importing…'} onClick={importProject}>Import into HyperFrames</button><span role="status">{importMessage}</span></>}
         <button className="ghost-button px-3 py-1.5 text-xs" onClick={() => onOpenPath(outputPath, false)} type="button">
           Open
         </button>
@@ -5732,7 +5741,7 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
 
       const models = (result.data?.models || []).map((model) => buildWizardModelOption(model)).filter((model) => model.id);
       setWizardModelOptions(models);
-      if (!wizardModel && (result.data?.selectedModel || models[0]?.id)) {
+      if (!result.data?.retirement?.retired && !wizardModel && (result.data?.selectedModel || models[0]?.id)) {
         setWizardModel((current) => current || getWizardModelId(result.data?.selectedModel) || models[0]?.id || '');
       }
     } catch (error) {
@@ -8071,7 +8080,7 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                 {selectedNode.type === 'videoStitch' ? (
                   <div className="space-y-4">
                     <div className="rounded-[24px] border border-white/10 bg-white/5 px-4 py-3 text-sm leading-6 text-slate-300">
-                      Concatenate ordered video clips into one final video. This pass writes MP4 output with ffmpeg concat stream-copy, so source clips must already be concat-compatible MP4 files with matching codec, resolution, and fps.
+                      Combine matching MP4 clips without re-encoding the picture. Stitch checks the actual tracks and aligns AAC audio. Use Normalize Video Collection first for mixed formats or missing soundtracks.
                     </div>
                   </div>
                 ) : null}

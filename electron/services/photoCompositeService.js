@@ -129,7 +129,9 @@ async function compose(render,input,recipe,w,h,dir,signal,context,emit){
     }
     const sub=s?{sourceOpacity:0,strokes:[{...layer,atop:false,clipped:false,filters:undefined,opacity:1,hidden:false,
       effects:layer.effects&&{...layer.effects,blend:'normal'}}]}:{strokes:[],sourceEffects:recipe.sourceEffects,adjustments:recipe.adjustments};
-    const {destinationPath}=await render('photoEditor',input,sub,dir,signal);
+    const direct=!emit && ['rectangle','linked','image'].includes(s?.shape) &&
+      !s.filters?.length && !s.effects && !s.warp && !s.layout && !s.rotation && !s.clipped && !s.atop && blendOf(s)==='normal';
+    const {destinationPath}=await render('photoEditor',input,sub,dir,signal,undefined,undefined,direct);
     try{
       const {pixels}=await readPlane(destinationPath,dir,false,undefined,signal);
       await filterStack(pixels,s?s.filters:recipe.sourceFilters,w,h,dir,signal);

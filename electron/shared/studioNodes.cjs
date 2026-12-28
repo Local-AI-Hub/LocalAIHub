@@ -8,6 +8,7 @@ const port=(id,kind=id,required=true,label=id)=>({
 const scene=port('scene','scene3d'),mesh=port('mesh'),actor=port('actor','character');
 const model=port('mesh',['mesh','character']),report=port('report','text');
 const images={...port('images','any'),allowedKinds:['image'],collectionBehavior:'only'};
+const identityKeys='faceWidth forehead temples skullDepth browHeight browArch browDepth eyeSize eyeSpace eyeHeight eyeDepth eyeTilt eyeOpen eyeWidth bridge noseWidth noseLength noseDepth tipAngle cheekbone cheekHeight cheekVolume mouthWidth mouthHeight mouthDepth upperLip lowerLip cornerLift jawWidth jawHeight chinLength chinDepth chinWidth earSize earHeight earDepth earAngle'.split(' ');
 const extras={options:{}};
 function define(type,label,description,inputPorts,outputPorts,configDefaults={}){
  definitions[type]={type,label,description,category:outputPorts.length?'3D Studio':'Outputs',
@@ -16,8 +17,8 @@ function define(type,label,description,inputPorts,outputPorts,configDefaults={})
 const reconstruction={engine:'triposr',environment:'triposr',mode:'lowVram',resolution:96,isolation:'auto',threshold:0,depth:.4,single:false,...extras};
 const render={mode:'still',size:720,samples:4,start:0,end:23,engine:'cycles',device:'cpu',textureLimit:1024,lod:1,denoise:true,qc:true,correct:false,passes:false,...extras};
 const target={objectId:'actor',start:0,end:23,...extras};
-define('humanoitCharacter','Humanoit Character','Fit a local Humanoit body from measurements and export a 52-joint Mixamo GLB with optional expressions. Requires completed official setup in Library.',[],[port('character'),report],
- {heightCm:175,shouldersCm:33.2,muscularity:.2,pose:'a',color:'#929aa8',face:true});
+define('humanoitCharacter','Humanoit Character','Fit a local Humanoit identity with faceValues (-100 to 100), optional expressions, eye and dental anatomy, Mixamo or Godot naming. Requires official setup. For a dressed character supply nativeGlb from Humanoit Animation rig with neutral A bind and embedded textures. Alternatively supply a self-contained portableGlb to preserve its existing materials, accessories, rig and shapes instead of fitting.',[],[port('character'),report],
+ {heightCm:175,shouldersCm:33.2,muscularity:.2,pose:'a',color:'#929aa8',face:true,identity:'neutral',faceValues:{},profile:'mixamo',anatomy:false,portableGlb:'',nativeGlb:''});
 define('photogrammetry','Photo Reconstruction','Register 8–48 overlapping, matching JPEG or PNG photos of one textured rigid object. Requires linked CPU COLMAP and OpenMVS. Enter a centered pinhole focal length in pixels or 0 to estimate it.',[images],[mesh,report],{focalPx:0});
 define('depthShot','Depth Camera Shot','Animate a photo with optional white-near depth or linked Depth Anything Small. Travel is a percentage, limited to 2%. Flat renders a control. Size is the longest edge.',[port('image'),port('depth','image',false)],[port('video'),port('depthMap','image'),port('blend','file'),report],
  {travelX:1.5,travelY:0,frames:48,fps:24,size:720,flat:false});
@@ -35,11 +36,12 @@ define('studioAssembly','Scene Assembly','Add models to a private scene. Use nam
  {actor:'actor',prop:'prop',extra:'extra',steps:[],operations:[],actions:[],fps:24});
 define('studioReview','Studio Review','Pause on a private copy. Open it in Studio, edit and approve the saved revision.',[scene],[scene]);
 define('studioPhysics','Physics Bake','Bake rigid objects or cloth, or inspect contacts. Options accept Studio physics parameters.',[scene],[scene,report],{task:'rigid',id:'prop',start:0,end:48,floor:0,...extras});
+define('bodyMotion','Body Motion','Draft procedural movement on a mapped actor. Connect the motion to Apply Motion on the same scene. Options use body settings.',[scene],[port('motion'),report],{...target,motion:'walk'});
 define('motionCapture3D','Motion Capture','Extract body or face motion from video against a mapped actor.',[scene,port('video')],[port('motion'),report],{...target,mode:'body',smoothing:.35});
 define('facialMotion','Facial Animation','Draft speech from audio or generate an expression, blink or gaze.',[scene,port('audio','audio',false)],[port('motion'),report],{...target,action:'speech',weights:{jawOpen:.5}});
 define('applyMotion','Apply Motion','Apply captured or facial keys to their matching rig. Retarget through a source actor for other rigs.',[scene,port('motion')],[scene,report],{objectId:'actor'});
 define('retargetMotion','Retarget Motion','Transfer authored motion or an embedded clip between mapped actors. Clip -1 uses authored keys.',[scene],[scene,report],{...target,sourceId:'source',clip:-1,at:0,rootScale:1,mapping:{}});
-define('studioPreview','3D Preview','Create a framed thumbnail or a rotating video directly from a model.',[model],[port('image'),port('video'),port('render','renderset')],{...render,mode:'thumbnail'});
+define('studioPreview','3D Preview','Create a framed thumbnail or a rotating video directly from a model.',[model],[port('image'),port('video'),port('render','renderset')],{...render,mode:'thumbnail',engine:'auto'});
 define('studioRender','Studio Render','Queue a private scene in Blender. Output ports follow the chosen format.',[scene],[port('image'),port('video'),port('file'),port('render','renderset')],render);
 define('renderReview','Render Quality Review','Report exposure and unusual frames. Optionally rerender a corrected copy and retain the original.',[port('render','renderset')],[port('render','renderset'),report,port('flagged','text')],{correct:false,failOnIssues:false});
 define('renderDelivery','Render Delivery','Export a reviewed still, movie, Blender file, sequence or EXR manifest. Optionally append media to Video.',[port('render','renderset')],[port('image'),port('video'),port('file')],{format:'image',videoProjectId:'',append:false,seconds:3});
@@ -77,7 +79,8 @@ const surface={frameSpan:range(.5,10),target:integer(0,200000),views:{maxItems:6
 const rules={
  photogrammetry:{focalPx:range(0,100000)},
  depthShot:{travelX:range(-100,100),travelY:range(-100,100),frames:integer(2,240),fps:integer(1,60),size:integer(256,1280)},
- humanoitCharacter:{heightCm:range(135,220),shouldersCm:range(22,54),muscularity:range(0,1),pose:choice('a','relaxed')},
+ bodyMotion:{...frames,motion:choice('walk','run','turn','idle','gesture','reach','sit','stand','stereo')},
+ humanoitCharacter:{identity:choice('neutral','iris','lena','mira','noa','orion','kai','ari'),profile:choice('mixamo','godot'),faceValues:{type:'object',properties:Object.fromEntries(identityKeys.map(k=>[k,range(-100,100)])),additionalProperties:false},heightCm:range(135,220),shouldersCm:range(22,54),muscularity:range(0,1),pose:choice('a','relaxed')},
  imageTo3D:{...reconstructionRules,...surface},batchImageTo3D:{...reconstructionRules,...surface},
  multiView3D:{...hull,angles:{maxItems:16,items:range(-3600,3600)}},
  turntable3D:{...hull,count:integer(3,16),start:{minimum:0},duration:{exclusiveMinimum:0,maximum:600}},
@@ -94,7 +97,7 @@ const rules={
  motionCapture3D:{...frames,mode:choice('body','face'),smoothing:range(0,.95)},
  facialMotion:{...frames,action:choice('speech','expression','blink','gaze')},
  retargetMotion:{...frames,clip:{type:'integer',minimum:-1},at:integer(0,99999),rootScale:range(0,100)},
- studioPreview:{...renderRules,mode:choice('thumbnail','turntable')},studioRender:renderRules,
+ studioPreview:{...renderRules,engine:choice('auto','cycles','eevee'),mode:choice('thumbnail','turntable')},studioRender:renderRules,
  renderDelivery:{format:choice('image','video','file'),seconds:range(.01,3600)}
 };
 function choices(type){
@@ -131,6 +134,10 @@ function validate(node){
    if(error)return error;
   }
  }
+ if(node.type==='humanoitCharacter'&&c.nativeGlb&&(c.portableGlb||! /\.glb$/i.test(c.nativeGlb)))return 'Choose one Animation rig GLB or one portable GLB.';
+ if(node.type==='humanoitCharacter')for(const [k,v] of Object.entries(c.faceValues)){
+   if(!identityKeys.includes(k)||!Number.isFinite(v)||Math.abs(v)>100)return 'Use a supported faceValues field from -100 to 100. Check '+k+'.';
+ }
  if(node.type==='humanoitCharacter'&&!/^#[a-f0-9]{6}$/i.test(c.color))return 'Use a six-digit hex material color such as #929aa8.';
  if('project' in defaults){
   const o=Object.fromEntries(Object.keys(refinement.defaults).map(k=>[k,c[k]]));
@@ -147,7 +154,7 @@ function validate(node){
   if(length>max||length<2&&c.task!=='collisions')return 'Choose '+(c.task==='collisions'?1:2)+' to '+max+' frames for this physics operation.';
  }
  if(['studioRender','studioPreview'].includes(node.type)&&!['still','thumbnail'].includes(c.mode)&&length>10000)return 'Render up to 10,000 frames at a time.';
- if(['facialMotion','motionCapture3D'].includes(node.type)&&length>600)return 'Choose up to 600 performance frames.';
+ if(['bodyMotion','facialMotion','motionCapture3D'].includes(node.type)&&length>600)return 'Choose up to 600 performance frames.';
  if(node.type==='retargetMotion'&&(length>6000||c.end>=100000||c.at+length>100000))return 'Transfer up to 6,000 frames and stay below frame 100,000.';
  if(node.type==='multiView3D'&&(!Array.isArray(c.angles)||c.angles.length===1||c.angles.length>16||!c.angles.every(v=>Number.isFinite(v)&&Math.abs(v)<=3600)))return 'Use automatic angles or enter one angle per view.';
  if(node.type==='meshInput'&&!/\.(glb|gltf)$/i.test(c.filePath||''))return 'Choose a local GLB or glTF model.';

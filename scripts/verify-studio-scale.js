@@ -9,9 +9,9 @@ async function verify(root){
   await bridge.start();
   try{
     const call=(method,args)=>callBridge(method,args,descriptorPath);
-    let p=await call('hub_studio_edit',{action:'create',name:'Dense animation'});
+    let p=await call('hub_studio_edit',{detail:'full',action:'create',name:'Dense animation'});
     const projectId=p.id,objectId='item0';
-    const edit=async(action,operations)=>p=await call('hub_studio_edit',{action,projectId,revision:p.revision,operations});
+    const edit=async(action,operations)=>p=await call('hub_studio_edit',{detail:'full',action,projectId,revision:p.revision,operations});
     const position=Array.from({length:10000},(_,i)=>[i,[i,0.12345,-12.3456]]);
     const layer={id:'extra',name:'Extra',mode:'replace',weight:1,enabled:true,start:0,end:10000,fadeIn:0,fadeOut:0};
     const tracks={position:[...position,[10000,[0,0,0]]]};

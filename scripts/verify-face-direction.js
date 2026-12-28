@@ -29,7 +29,7 @@ async function test(root){
     }
     await rpc('initialize',{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'face-test',version:'1'}});
     client.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');
-    const dispatch=async(name,args)=>(await rpc('tools/call',{name,arguments:args})).structuredContent.result;
+    const dispatch=async(name,args)=>(await rpc('tools/call',{name,arguments:name==='hub_studio_edit'?{...args,detail:'full'}:args})).structuredContent.result;
     await roundTrip(dispatch);
   }finally{client.kill();await bridge.stop();}
   async function roundTrip(dispatch){
@@ -65,6 +65,10 @@ async function test(root){
   assert.deepEqual((await face('controls')).saved,expressionMap);
   const phonemes=[{phone:'P',frame:1},{phone:'AH0',frame:4},{phone:'L',frame:7},{phone:'SIL',frame:11}];
   const {plan}=await face('speech',{phonemes,lead:1});
+  const smooth=(await face('speech',{phonemes,smoothing:.6})).plan.keys;
+  const hard=(await face('speech',{phonemes,smoothing:0})).plan.keys;
+  assert(smooth[6].weights.jawOpen<hard[6].weights.jawOpen);
+  for(const i of [1,2,3,4,7,11,12])assert.deepEqual(smooth[i],hard[i]);
   assert.equal(plan.keys[0].weights.viseme_PP,1);
   assert.equal(plan.keys[3].weights.jawOpen,.92);
   assert.equal(plan.keys[6].rotations[head][0],2);

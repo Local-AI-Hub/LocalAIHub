@@ -155,6 +155,7 @@ async function removePipeline(pipelineId) {
 
 module.exports = {
   buildPipelineSummary,
+  locatePipeline,
   deletePipeline,
   ensurePipelineStorage,
   getPipeline,

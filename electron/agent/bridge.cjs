@@ -5,6 +5,7 @@ const path = require('path');
 const MAX_BYTES = 2 * 1024 * 1024;
 
 function requestTimeout(method,params) {
+  if(['hub_lifecycle','hub_diagnostics'].includes(method))return 300000;
   if(method==='hub_studio_action'&&['production','mapMotion','transferMotion','mapBlender','applyBlender','diagnose','optimize','handoff','previewContact','shareContact'].includes(params?.action))return 300000;
   if(method==='hub_secondary_motion'||method==='hub_studio_generation'||method==='hub_hand_animation')return 300000;
   if(method==='hub_capture_setup'||method==='hub_facial_animation')return 360000;

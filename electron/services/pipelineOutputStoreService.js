@@ -382,6 +382,12 @@ function buildCompositionArtifactFromManifest(directoryPath, manifestPath, manif
 }
 
 async function buildDiscoveredDirectoryArtifact(directoryPath) {
+  const portable = require('./hyperFramesOutput');
+  const file = path.join(directoryPath,portable.marker);
+  if ((await fs.lstat(file).catch(()=>null))?.isFile() && (await fs.stat(file)).size <= 1024*1024) {
+    const data = await readJsonIfExists(file);
+    if (data?.version===1 && Array.isArray(data.files)) return portable.describe(directoryPath,data);
+  }
   const manifestPath = path.join(directoryPath, 'manifest.json');
   const manifest = await readJsonIfExists(manifestPath);
   if (!manifest) {
@@ -879,6 +885,7 @@ module.exports = {
   moveOutputToFolder,
   deleteOutputFolder,
   buildPipelineOutputDeletionPreview,
+  buildPipelineOutputDeletionPlan,
   deletePipelineOutput,
   listPipelineOutputs,
   _test: {

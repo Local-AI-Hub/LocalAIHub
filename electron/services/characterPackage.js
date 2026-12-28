@@ -183,7 +183,7 @@ async function prepare(args,ctx){
     info.human=previous.human;
   }
   model.extras={...model.extras,[key]:info};
-  if(args.action!=='openPackage'){
+  if(args.action!=='openPackage'&&!ctx.inspectOnly){
     await fs.writeJson(output,model);
     check((await fs.stat(output)).size<=128*1024*1024,'Reduce textures to keep the embedded package under 128 MB.');
   }

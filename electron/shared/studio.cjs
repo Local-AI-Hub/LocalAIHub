@@ -82,6 +82,7 @@ function apply(before,operations){
     check(patch&&typeof patch==='object'&&!Array.isArray(patch),'Supply a property patch.');
     if(op==='scene'){
       check(Object.keys(patch).every(k=>['stage','name','camera','fps','light','background','reference'].includes(k)));
+      if(patch.camera&&!patch.stage&&s.stage?.shots?.[0]?.[0]===0)s.stage.shots[0]=[0,patch.camera];
       Object.assign(s,patch); continue;
     }
     let o=s.objects.find(item=>item.id===id);

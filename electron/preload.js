@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('localAIHub', {
   copySystemInfo: () => invoke('diagnostics:copy-system-info'),
   createDiagnosticsBundle: () => invoke('diagnostics:create-bundle'),
   createAssetLibrary: (payload) => invoke('asset-libraries:create', payload),
-  importHyperFramesProject: () => invoke('hyperframes-projects:import'),
+  importHyperFramesProject: outputId => invoke('hyperframes-projects:import', outputId),
   createHyperFramesProject: (payload) => invoke('hyperframes-projects:create', payload),
   createHyperFramesProjectFile: (payload) => invoke('hyperframes-projects:create-file', payload),
   deleteAssetLibrary: (payload) => invoke('asset-libraries:delete', payload),

@@ -50,7 +50,14 @@ async function test(root){
     const srt=await fs.readFile(out.sidecarPath,'utf8');
     assert.match(srt,/00:00:00,000 --> 00:00:00,125/);
     assert.match(srt,/00:00:00,625 --> 00:00:00,750/);
-    if(action!=='exportProRes'){
+    if(action==='exportProRes'){
+      const data=ff('-i',out.filePath,'-pix_fmt','rgb24','-f','rawvideo','pipe:1');
+      const pixel=(n,x,y)=>[...data.subarray(((n*108+y)*192+x)*3,((n*108+y)*192+x)*3+3)];
+      assert(pixel(0,4,4).every(v=>v<6),'gap should be black');
+      assert(data.subarray(0,192*108*3).some(v=>v>160),'missing caption on black');
+      const red=pixel(5,96,54);
+      assert(Math.abs(red[0]-127)<6&&red[1]<6&&red[2]<6,'incorrect alpha matte '+red);
+    }else{
       const data=ff('-i',png?path.join(out.folder,'frame-%06d.png'):out.filePath,'-pix_fmt','rgba','-f','rawvideo','pipe:1');
       const alpha=i=>data[i*192*108*4+3];
       assert.equal(alpha(0),0);
@@ -91,7 +98,7 @@ async function test(root){
       track('visual',[clip(null,6,{correction:{contrast:1},end:{zoom:1.1,x:.5,y:.5}})]),
       track('narration',[]),track('music',[]),track('overlay',[clip(img,1,{at:4})])],
       captions:{id:id(),style:{size:10},cues:[{id:id(),start:0,end:.2,text:'Precision'}]} },
-    delivery:{fps:30}}});
+    delivery:{fps:30,width:1024,height:64}}});
   const target={projectId:gray.id,revision:gray.revision};
   for(const action of ['exportProRes','exportProResAlpha','exportPngSequence']){
     const result=await svc.change({...target,action});

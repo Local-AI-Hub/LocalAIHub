@@ -38,7 +38,7 @@ async function changeToolState(tool, action) {
     const processService = require('./processService');
     if(tool.id==='humanoit'){
       const info=await require('./humanoit').action(action);
-      return {toolId:tool.id,action,status:action==='stop'?'stopped':info.running?'running':'stopped'};
+      return {toolId:tool.id,action,...(info.address?{address:info.address,ready:true,alreadyRunning:tool.status==='running'}:{}),status:action==='stop'?'stopped':info.running?'running':'stopped'};
     }
     const before = await processService.resolveToolStatus(tool);
     if (action === 'stop') {

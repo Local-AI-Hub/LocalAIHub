@@ -26,6 +26,8 @@ function getDraftEdgeExample(schema, pipeline) {
 function createOperations(deps) {
   const editorTools = async () => deps.editorInventory
     ? deps.editorInventory() : [await deps.blenderTool?.()].filter(Boolean);
+  const lifecycle=require('../services/managedRemoval').create(deps);
+  const pages=require('./responses.cjs'),responses=pages.create(deps);
   const runs = new Map();
   const requests = new Map();
   const jobs = new Map();
@@ -50,15 +52,24 @@ function createOperations(deps) {
       edgeIds.add(edge.id);
     }
   }
-  async function execute(name, args) {
+  async function execute(name,args){
+    const {detail,thumbnailIndex,...input}=args;
+    const value=await invoke(name,name.startsWith('hub_performance_')?args:input);
+    return responses.format(name,args,value);
+  }
+  async function invoke(name, args) {
     switch (name) {
+      case 'hub_lifecycle':
+        if([...jobs.values()].some(j=>j.status==='running'))throw Error('Wait for active jobs to finish.');
+        return lifecycle.run(args);
+      case 'hub_result':return responses.result(args);
       case 'hub_studio_generation': return require('../services/studioGeneration').action(args);
       case 'hub_secondary_motion': return require('../services/secondaryMotion').action(args);
       case 'hub_hand_animation': return require('../services/handAnimation').action(args);
       case 'hub_capture_setup': return require('../services/captureRuntime').setup(args);
       case 'hub_facial_animation': return require('../services/facialAnimation').action(args);
       case 'hub_performance_edit':
-      case 'hub_performance_view': return require('../services/performanceService').action(args);
+      case 'hub_performance_view': return responses.performance(args);
       case 'hub_blender': return deps.blender(args);
       case 'hub_studio_action':
         if(args.action==='openPortable')return require('../services/studioMedia').portable(args.folderPath,{mode:'open'},deps.studio);
@@ -66,7 +77,8 @@ function createOperations(deps) {
       case 'hub_studio_read': {
         if(!args.frames){
           const data=await deps.studio({action:args.projectId?'open':'list',projectId:args.projectId});
-          if(!args.projectId||!args.objectId)return data;
+          if(!args.projectId)return pages.list(data,args,'projects');
+          if(!args.objectId)return data;
           const obj=data.objects.find(o=>o.id===args.objectId);
           if(!obj)throw fault('INVALID_ARGUMENT','Choose a scene object.');
           const offset=args.offset??0;
@@ -113,6 +125,13 @@ function createOperations(deps) {
         return deps.inspectMedia(output, args);
       }
       case 'hub_diagnostics': {
+        if(require('../shared/darktableCatalog.cjs').isEditorTool(args.toolId)){
+          if(deps.editorDiagnostics)return deps.editorDiagnostics(args.toolId);
+          const editor=(await editorTools()).find(t=>t.id===args.toolId);
+          const {id=args.toolId,status='unavailable',installed=false,address,problem}=editor||{};
+          return {toolId:id,status,installed,address,ready:installed&&!problem&&status!=='setup required',
+            message:problem||(!installed?'Install or relink this editor in Library.':status==='setup required'?'Finish official setup in Library.':'Local editor '+status+'.')};
+        }
         const tool = (await deps.listTools()).find(t => t.id === args.toolId);
         if (!tool) throw fault('TOOL_NOT_FOUND', 'That tool is not installed.');
         return deps.diagnostics(tool, args.maxChars, args.referenceOffset);
@@ -131,7 +150,7 @@ function createOperations(deps) {
       case 'hub_editor_presets': return deps.editorProjects.presets(args);
       case 'hub_editor_photo_analysis': return deps.editorProjects.analyze(args);
       case 'hub_editor_clip_info': return deps.editorProjects.clipInfo(args);
-      case 'hub_editor_projects': return deps.editorProjects.list();
+      case 'hub_editor_projects': return pages.list(await deps.editorProjects.list(),args,'projects');
       case 'hub_editor_open': return deps.editorProjects.open(args.projectId);
       case 'hub_editor_create': return deps.editorProjects.create(args);
       case 'hub_editor_update': return deps.editorProjects.change({...args,preserveDeliveryRange:true});
@@ -254,7 +273,7 @@ function createOperations(deps) {
           message: 'Configure nodes, then use hub_node_types with each configuration to check its ports before connecting, validating and saving.',
         };
       }
-      case 'hub_pipelines': return deps.store.listPipelines();
+      case 'hub_pipelines': return pages.list(await deps.store.listPipelines(),args,'pipelines');
       case 'hub_get_pipeline': return deps.store.getPipeline(args.pipelineId);
       case 'hub_validate_pipeline': assertDefinition(args.definition); return (await deps.execution.analyzeWithCurrentContext(args.definition)).analysis;
       case 'hub_save_pipeline': {
@@ -313,7 +332,7 @@ function createOperations(deps) {
         if (!output) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
         return deps.moveOutput(output.outputPath, args.folder || '');
       }
-      case 'hub_outputs': return catalog.outputs(await deps.listOutputs(args.runId,args.outputId),args);
+      case 'hub_outputs': return catalog.outputs((await deps.listOutputs(args.runId,args.outputId)).filter(r=>pages.match(r,args.query)),args);
       case 'hub_read_output': {
         const record = (await deps.listOutputs(undefined,args.outputId)).find(o => o.id === args.outputId);
         if (!record) throw fault('OUTPUT_NOT_FOUND', 'That saved output could not be found.');
@@ -345,6 +364,6 @@ function createOperations(deps) {
     mutation = task.catch(() => {});
     return task;
   }
-  return { dispatch, remember };
+  return { dispatch, remember, clearSession(){responses.clear();lifecycle.clear();} };
 }
 module.exports = { createOperations };

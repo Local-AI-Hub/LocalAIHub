@@ -14,6 +14,7 @@ export default function BlenderRender(){
   const [job,setJob]=useState(null);
   const [shot,setShot]=useState({});
   const [format,setFormat]=useState('still');
+  const [queue,setQueue]=useState(null);
   const [draft,setDraft]=useState(true);
   const [chooseFolder,setChooseFolder]=useState(false);
   const [error,setError]=useState('');
@@ -38,7 +39,8 @@ export default function BlenderRender(){
           setChooseFolder(next.chooseFolder);
         }
       }
-      setJob(next);
+      if(next.status==='queued'){setJob(previous=>({...previous,message:'Added to queue '+next.id}));}
+      else setJob(next);
     }catch(e){setError(e.message);}
     finally{if(action!=='job')setBusy(false);}
   }
@@ -61,7 +63,7 @@ export default function BlenderRender(){
     <p>Choose a trusted .blend file. Hub opens a background copy with automatic scripts disabled. The original stays unchanged.</p>
     <button type="button" className={button} disabled={running||busy} onClick={()=>send('inspect')}>Choose .blend file</button>
     {job?.source&&<p className="break-all text-slate-400">{job.source}</p>}
-    {scene&&<fieldset disabled={running||busy} className="min-w-0 space-y-3">
+    {scene&&<fieldset disabled={running&&(!queue||!job.settings?.queue)||busy} className="min-w-0 space-y-3">
       <label className="block">Scene
         <select className={field} value={shot.scene} onChange={e=>setShot(defaultShot(report,e.target.value))}>
           {report.scenes.map(s=><option key={s.name} value={s.name}>{s.name}</option>)}
@@ -103,10 +105,16 @@ export default function BlenderRender(){
           <option value="hub">Pipelines → Outputs</option><option value="custom">Choose a folder on render…</option>
         </select>
       </label>
+      <label><input type="checkbox" checked={!!queue} onChange={e=>setQueue(e.target.checked?{engine:'cycles',device:'cpu',size:720,samples:16,chunk:8,restSeconds:0,softMB:0,stopMB:0,fallback:false,resume:''}:null)}/> Resumable queue (overrides draft)</label>
+      {queue&&<div className="grid grid-cols-2 gap-2">{Object.entries(queue).map(([k,v])=><label key={k}>{k}
+       {['engine','device'].includes(k)?<select className={field} value={v} onChange={e=>setQueue({...queue,[k]:e.target.value})}>{(k==='engine'?['cycles','eevee','workbench']:['cpu','cuda','optix','auto']).map(x=><option key={x}>{x}</option>)}</select>:
+        <input className={field} type={k==='fallback'?'checkbox':k==='resume'?'text':'number'} checked={!!v} value={v} onChange={e=>setQueue({...queue,[k]:k==='fallback'?e.target.checked:k==='resume'?e.target.value:+e.target.value})}/>}</label>)}</div>}
       <p>Camera only. Skips sequencer edits and compositor file outputs. Draft also skips compositing.</p>
-      <button type="button" className="primary-button w-full justify-center" disabled={!shot.camera||!valid}
-        onClick={()=>send('render',{...shot,start,end,format,draft,chooseFolder,selectionId:report.id})}>Render{valid?' '+(end-start+1)+(end===start?' frame':' frames'):''}</button>
+      <button type="button" className="primary-button w-full justify-center" disabled={!shot.camera||!valid||running&&!queue}
+        onClick={()=>send('render',{...shot,start,end,format,draft,queue:queue?{...queue,resume:queue.resume||undefined}:undefined,chooseFolder,selectionId:report.id})}>{running?'Queue':'Render'}{valid?' '+(end-start+1)+(end===start?' frame':' frames'):''}</button>
     </fieldset>}
+    {job?.waiting?.map(item=><button key={item.id} type="button" className={button} onClick={()=>send('cancel',{id:item.id})}>Cancel queued {item.total} frames · {item.id.slice(0,8)}</button>)}
+    {job?.queueId&&<p className="break-all">Resume ID {job.queueId} · {job.review?.issues} flagged frames · peak {job.review?.peakMB||'unknown'} MB</p>}
     {job?.message&&<p role="status" className={job.status==='failed'?'text-amber-200':'text-cyan-100'}>{job.message}</p>}
     {running&&<progress className="w-full" max={job.total||1} value={job.total?job.completed:undefined}/>}
     {running&&<button type="button" className={button} disabled={job.status!=='running'||busy} onClick={()=>send('cancel',{id:job.id})}>Cancel job</button>}

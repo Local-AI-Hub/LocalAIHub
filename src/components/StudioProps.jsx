@@ -37,6 +37,12 @@ export function StudioProps({project,run,setError,object}){
     select(file);
     change('material',/\.gl(tf|b)$/i.test(file)?'preserve':'vertex');
   }
+  function retryDetail(stage){
+    const {target,quads,transfer}=job.refinement.settings.refine;
+    input(stage);
+    configure({...spec.defaults,target,quads,transfer});
+    set(old=>({...old,ratio:1,weld:0,normalize:false,largest:false}));
+  }
   async function pick(model){
     try{
       const r=await window.localAIHub.editorProjects.performance({action:'generationInput',model});
@@ -79,7 +85,7 @@ export function StudioProps({project,run,setError,object}){
         <summary>Saved prop refinements</summary>
         {history?.rows.length===0&&<p>No results on this page.</p>}
         {history?.rows.map(row=><button key={row.id} onClick={()=>request('status',{jobId:row.id})}>
-          {row.name} · {new Date(row.created).toLocaleString()}{row.baked?' · 1K':''}
+          {row.name}{row.partial?' (partial)':''} · {new Date(row.created).toLocaleString()}{row.baked?' · 1K':''}
         </button>)}
         {!!history?.offset&&<button onClick={()=>request('refinements',{offset:history.offset-25})}>Previous</button>}
         {history?.rows.length===25&&<button onClick={()=>request('refinements',{offset:history.offset+25})}>Next</button>}
@@ -126,9 +132,17 @@ export function StudioProps({project,run,setError,object}){
       <summary>Source inspection · {job.inspection.faces.toLocaleString()} faces</summary>
       <p>{job.inspection.geometricVertices.toLocaleString()} positions{job.inspection.vertices!==job.inspection.geometricVertices&&' ('+job.inspection.vertices.toLocaleString()+' encoded vertices)'} · {job.inspection.components} components · {job.inspection.boundary} boundary edges · {job.inspection.degenerate} tiny faces</p>
       <p>{job.inspection.uvLayers} UV layers · {job.inspection.materials} materials · {job.inspection.colors} color layers</p>
-      {job.refinement&&<p>Source: {job.refinement.inputs[0].path.split(/[\\/]/).pop()} · {(job.refinement.artifacts.filePath.bytes/1048576).toFixed(2)} MB final</p>}
+      {job.refinement?.artifacts?.filePath&&<p>Source: {job.refinement.inputs[0].path.split(/[\\/]/).pop()} · {(job.refinement.artifacts.filePath.bytes/1048576).toFixed(2)} MB final</p>}
     </details>}
     {job.bake&&<p>{job.bake.status==='baked'?'1K embedded texture · '+job.bake.elapsedSeconds.toFixed(1)+' s · '+job.bake.peakReservedMB+' MB CUDA reserved'+(job.bake.repacked?' · repacked charts':''):'Bake unavailable · vertex colors retained'}</p>}
+    {job.highPath&&<details open>
+      <summary>Verified copies {job.selectedStage && (' · '+job.selectedStage+' selected')} {job.finalTriangles && (' · '+job.finalTriangles+' triangles')}</summary>
+      {job.failures?.filter(f=>f.stage==='Detail').map(f=>{
+        const stage=job[f.retryFrom.toLowerCase()+'Path'];
+        return stage&&job.refinement?.settings?.refine&&<button key={f.stage} disabled={waiting||active} onClick={()=>retryDetail(stage)}>Set up Detail retry from {f.retryFrom}</button>;
+      })}
+      {['high','geometry','photo','detail','pbr'].map(key=>job[key+'Path']&&<button key={key} disabled={waiting||active} onClick={()=>input(job[key+'Path'])}>Refine {key} copy</button>)}
+    </details>}
     {job.stages?.length>0&&<details open>
       <summary>Surface results</summary>
       {job.stages.map(s=><div className="mb-2" key={s.stage}>
@@ -152,7 +166,7 @@ export function StudioProps({project,run,setError,object}){
     {job.benchmark&&<p>{job.benchmark.device} · {job.benchmark.seconds}s inference · {job.benchmark.peakWorkingSetMB} MB peak process memory · {job.benchmark.peakReservedMB} MB CUDA reserved</p>}
     {job.unriggedPath&&<button disabled={active||waiting} onClick={()=>input(job.unriggedPath)}>Use unrigged copy for guided fitting</button>}
     {job.rig&&<RigReport rig={job.rig}/>}
-    {job.status==='completed'&&job.filePath&&<>
+    {['completed','partial'].includes(job.status)&&job.filePath&&<>
       {job.mesh&&<p>{job.mesh.before} → {job.mesh.faces} faces</p>}
       <button disabled={waiting} onClick={()=>request('import',{jobId:job.id,acceptWarnings:!!job.rig&&!job.rig.passed})}>{job.rig?(job.rig.passed?'Add character to scene':'Accept warnings and add character'):'Add prop to this scene'}</button>
     </>}

@@ -12,8 +12,9 @@ export default function MotionTransfer({project,id,frame,end,run,setError,clips}
   const [range,setRange]=useState({start:0,end,at:frame,rootScale:1,clip:-1});
   const [bounds,setBounds]=useState({});
   const [preview,setPreview]=useState(null),[mapping,setMapping]=useState({}),[joint,setJoint]=useState('');
+  const [preset,setPreset]=useState('auto'),[rootMode,setRootMode]=useState('absolute');
   const [notice,setNotice]=useState('');
-  useEffect(()=>{setPreview(null);setMapping({});setJoint('');},[sourceId,id,external,scene,arm,report?.id,project.revision]);
+  useEffect(()=>{setPreview(null);setMapping({});setJoint('');},[sourceId,id,external,preset,scene,arm,report?.id,project.revision]);
   useEffect(()=>setRange(r=>({...r,clip:-1})),[sourceId]);
   function choose(s){
     setScene(s?.name||'');setArm(s?.armatures[0]?.name||'');
@@ -41,7 +42,7 @@ export default function MotionTransfer({project,id,frame,end,run,setError,clips}
       const r=['inspect','cancel','reveal'].includes(action)?
         await api.blender({action,...(action==='cancel'?{id:job.id}:{})}):
         await api.studioAction({action,projectId:project.id,revision:project.revision,
-          ...(action==='extractRig'?{...params,...bounds}:{sourceId,...(external?params:{objectId:id}),...range,mapping})});
+          ...(action==='extractRig'?{...params,...bounds}:{sourceId,...(external?{...params,rootMode,...(preset==='auto'?{}:{preset})}:{objectId:id}),...range,mapping})});
       if(!r.ok)throw Error(r.message||'Could not complete this operation.');
       const data=r.data;
       if(action==='reveal'||!data||data.canceled)return;
@@ -62,7 +63,7 @@ export default function MotionTransfer({project,id,frame,end,run,setError,clips}
       onChange={e=>update({...obj,[key]:e.target.value===''?'':Number(e.target.value)})}/></label>;
   }
   const clipEnd=preview?.clipEnds?.[range.clip];
-  const to=preview?.entries.find(m=>String(m.from)===joint);
+  const matches=preview?.entries.filter(m=>String(m.from)===joint)||[];
   const target=rigs.find(o=>o.id===id);
   return <details><summary>Motion transfer &amp; Blender rigs</summary>
     <fieldset disabled={pending||active(job)} className="min-w-0 space-y-2">
@@ -89,7 +90,15 @@ export default function MotionTransfer({project,id,frame,end,run,setError,clips}
         <label>Destination <select value={external?'blend':'layer'} onChange={e=>setExternal(e.target.value==='blend')}>
           <option value="layer">{target?'New layer on '+target.name:'Select a rig in the scene'}</option>
           <option value="blend">New .blend copy</option></select></label>
-        {external&&<small>Inspect the destination first. Constraints can override keyed bones. Linked assets stay external.</small>}
+        {external&&<>
+          <label>Rig mapping <select value={preset} onChange={e=>setPreset(e.target.value)}>
+            <option value="auto">Detect rig</option><option value="standard">One to one</option><option value="mpfb">MPFB default</option>
+          </select></label>
+          <label>Root translation <select value={rootMode} onChange={e=>setRootMode(e.target.value)}>
+            <option value="absolute">From rig rest</option><option value="relative">From pose at destination start</option>
+          </select></label>
+          <small>Mapped channels replace motion within the new NLA strip. Linked assets stay external. Driven or constrained targets may require a baked local rig.</small>
+        </>}
         {clipEnd>0&&<button onClick={()=>setRange({...range,start:0,end:clipEnd})}>Use clip range 0–{clipEnd}</button>}
         {number('Source start','start')}{number('Source end','end')}{number('Place at','at')}{number('Hip travel scale','rootScale')}
         <button onClick={()=>setRange({...range,at:frame})}>Place at playhead ({frame})</button>
@@ -107,7 +116,7 @@ export default function MotionTransfer({project,id,frame,end,run,setError,clips}
             }}>
             <option value="auto">Automatic</option><option value="skip">Skip</option>
             {preview.targetBones.map((b,i)=><option key={b.id} value={i}>{b.name}</option>)}</select></label>
-          <small>Last checked match — {to?.target||'Skipped'}. Check again after changes.</small>
+          <small>Last checked match — {matches.map(m=>m.target+(m.weight?' ('+Math.round(m.weight*100)+'%, '+m.confidence+')':'')).join(', ')||'Skipped'}. Check again after changes.</small>
           <button onClick={()=>send(external?'applyBlender':'transferMotion')}>{external?'Save animated Blender copy':'Bake to editable layer'}</button>
         </>}
       </>:<p>Add a rigged GLB or glTF to transfer motion.</p>}

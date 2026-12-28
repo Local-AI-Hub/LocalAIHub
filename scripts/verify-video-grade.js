@@ -124,7 +124,7 @@ async function verify(root){
     const hdr={...timeline,captions,color:{working:'pq',output:'pq'}};
     p=await service.create({type:'sceneEditor',filePath:src,recipe:{timeline:hdr}});
     await assert.rejects(change('exportProRes'),/SRT/);
-    p=await change('edit',{recipe:{timeline:hdr,delivery:{captionSidecar:'vtt'}}});
+    p=await change('edit',{recipe:{timeline:hdr,delivery:{captionSidecar:'vtt',width:160,height:90}}});
     const movie=await change('exportProRes');
     assert.match(await fs.readFile(movie.sidecarPath,'utf8'),/Sidecar/);
     const stream=(await service.clipInfo({filePath:movie.filePath})).streams[0];
@@ -138,7 +138,7 @@ async function verify(root){
     const track={...timeline,settings:{width:1024,height:64,fps:24}};
     const testClip={...c,frames:4,grade:{input:'709',lut:{filePath:lut}}};
     track.tracks=[{...timeline.tracks[0],clips:[testClip]},...timeline.tracks.slice(1)];
-    p=await service.create({type:'sceneEditor',filePath:ramp,recipe:{timeline:track}});
+    p=await service.create({type:'sceneEditor',filePath:ramp,recipe:{timeline:track,delivery:{width:1024,height:64}}});
     const master=await change('exportProRes');
     const values=ff('-i',master.filePath,'-frames:v','1','-pix_fmt','yuv422p10le','-f','rawvideo','pipe:1');
     const levels=new Set(Array.from({length:1024},(_,i)=>values.readUInt16LE(i*2)));

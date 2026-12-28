@@ -326,7 +326,7 @@ const PIPELINE_NODE_TYPES = Object.freeze({
     type: 'videoInput',
     label: 'Video Input',
     category: 'Inputs',
-    description: 'Supplies a video file to later nodes.',
+    description: 'Supplies the original video and decodes the first audio track to WAV when the Audio port is connected.',
     inputPorts: [],
     outputPorts: [
       {
@@ -7090,6 +7090,14 @@ function analyzePipeline(definition = {}, context = {}) {
     }
 
     const capability = summary.capabilitySummary;
+    if(graph.reachableNodeIds.has(node.id)&&node.config?.providerId==='openai'&&node.config.executionMode==='cloud'){
+      const rule=require('./openAiText.cjs').retirement(node.config.model);
+      if(rule){
+        const tone=rule.retired?'error':'warn';
+        issues.push(buildNodeIssue(node,tone,rule.notice));
+        if(rule.retired||summary.readiness.tone==='good')summary.readiness={tone,message:rule.notice};
+      }
+    }
     if (graph.reachableNodeIds.has(node.id) && capability?.targetKind === 'provider' &&
         capability.targetId === 'openai' && capability.operationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE) {
       const model = String(node.config.model || '').trim();

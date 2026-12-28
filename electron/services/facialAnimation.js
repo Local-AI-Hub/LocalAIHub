@@ -127,7 +127,7 @@ async function action(args){
     let i=-1;
     for(let f=start;f<=end;f++){
       if(cues[i+1]?.frame===f)i++;
-      key(f,direction.mouth(cues[i]||{shape:'rest',level:0},driver));
+      key(f,direction.articulate(cues,i,f,driver,scene,args.smoothing,args));
     }
     if(!keys.some(k=>Object.values(k.weights||{}).some(Boolean)||Object.values(k.rotations||{}).flat().some(Boolean)))missing.add('No active mouth movement. Check audio level or mapping.');
   }else if(action==='blink'){

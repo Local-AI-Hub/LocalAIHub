@@ -106,6 +106,8 @@ bpy.ops.export_scene.gltf`).replace('export_animations=False','export_animations
  execFileSync(ffmpegPath,['-v','error','-f','lavfi','-i','sine=frequency=330:duration=1',audio],{windowsHide:true});
  speech.nodes[0].config.filePath=actor;speech.nodes.find(n=>n.type==='audioInput').config.filePath=audio;
  await run(speech);
+ await run(make([['meshInput',{filePath:actor}],'characterPreparation','studioAssembly',['bodyMotion',{motion:'walk',end:240,options:{distance:10,steps:18}}],'applyMotion','textOutput'],
+  [[0,'mesh',1],[1,'character',2,'actor'],[2,'scene',3],[2,'scene',4],[3,'motion',4],[4,'report',5,'text']]));
  await run(make([['meshInput',{filePath:actor}],'characterPreparation','studioAssembly',['retargetMotion',{sourceId:'actor',objectId:'extra',clip:0,end:2}],'textOutput'],
   [[0,'mesh',1],[1,'character',2,'actor'],[1,'character',2,'extra'],[2,'scene',3],[3,'report',4,'text']]));
  if(home){

@@ -37,7 +37,7 @@ async function test(root){
  actions.setJobs(jobs);
  const {dispatch}=require('../electron/agent/operations.cjs').createOperations({listTools:async()=>[],blender:actions.blender,blenderTool:actions.blenderTool});
  assert.equal((await dispatch('hub_tools',{}))[0].id,'blender');
- const call=args=>dispatch('hub_blender',args);
+ const call=args=>dispatch('hub_blender',{detail:'full',...args});
  await assert.rejects(call({action:'inspect',filePath:'relative.blend'}));
  const scan=await call({action:'inspect',filePath:source});
  while(jobs.busy())await new Promise(r=>setTimeout(r,50));

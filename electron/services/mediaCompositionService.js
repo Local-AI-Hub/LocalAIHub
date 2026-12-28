@@ -319,8 +319,8 @@ function buildXfadeFilterComplex(visualItems, exportProfile, transitionPlan, aud
   };
 }
 
-async function probeVideoFile(sourcePath) {
-  const result = await runCommand(resolveFfprobePath(), ['-v','error','-show_entries','stream=codec_type,width,height,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames:stream_side_data=rotation:format=duration','-of','json', sourcePath], { timeoutMs: 30000 });
+async function probeVideoFile(sourcePath, signal) {
+  const result = await runCommand(resolveFfprobePath(), ['-v','error','-show_entries','stream=codec_type,width,height,avg_frame_rate,r_frame_rate,start_time,duration,nb_frames:stream_side_data=rotation:format=duration','-of','json', sourcePath], { signal, timeoutMs: 30000 });
   const metadata = JSON.parse(result.stdout);
   const video = metadata.streams?.find(stream => stream.codec_type === 'video');
   if (!video) throw new Error('The selected file has no readable video stream.');

@@ -9,7 +9,7 @@ async function test(root){
   const studio=createStudio(root);
   const {dispatch}=createOperations({studio});
   const call=(name,args)=>{validateArguments(name,args);return dispatch(name,args);};
-  const edit=args=>call('hub_studio_edit',args);
+  const edit=args=>call('hub_studio_edit',{detail:'full',...args});
   let p=await edit({action:'create',name:'Animation desk'});
   const projectId=p.id;
   const update=async(...operations)=>p=await edit({projectId,revision:p.revision,action:'update',operations});
@@ -127,7 +127,7 @@ async function test(root){
     send({id:1,method:'initialize',params:{protocolVersion:'2025-11-25',capabilities:{},clientInfo:{name:'animation-test',version:'1'}}});
     assert((await receive()).capabilities.tools);
     send({method:'notifications/initialized'});
-    send({id:2,method:'tools/call',params:{name:'hub_studio_edit',arguments:{action:'update',projectId,revision:p.revision,
+    send({id:2,method:'tools/call',params:{name:'hub_studio_edit',arguments:{detail:'full',action:'update',projectId,revision:p.revision,
       operations:[motion('a',{frames:[40],action:'move',delta:2})]}}});
     assert.equal((await receive()).structuredContent.result.objects[1].tracks.position[1][0],42);
     send({id:3,method:'tools/call',params:{name:'hub_studio_read',arguments:{projectId,objectId:'actor',frames:[8,10,12],joints:true}}});

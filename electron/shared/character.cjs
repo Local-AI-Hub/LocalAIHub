@@ -6,7 +6,7 @@ const limbs={
   leftHand:['leftArm','leftForearm','leftHand'],rightHand:['rightArm','rightForearm','rightHand']
 };
 const roles=['hips','spine','chest','neck','head',...Object.values(limbs).flat()];
-const aliases={hips:['pelvis','hip'],leftThigh:['leftupleg','thighl','upperlegl','upperleg01l'],leftShin:['leftleg','calfl','shinl','lowerlegl','lowerleg01l'],
+const aliases={hips:['pelvis','hip'],leftThigh:['leftupleg','thighl','upperlegl','upperleg01l'],leftShin:['leftlowerleg','leftleg','calfl','shinl','lowerlegl','lowerleg01l'],
   leftFoot:['footl','anklel'],leftArm:['upperarml','upperarm01l','leftupperarm'],leftForearm:['forearml','lowerarml','lowerarm01l','leftlowerarm'],leftHand:['handl','wristl']};
 for(const role of Object.keys(aliases).filter(r=>r.startsWith('left')))
   aliases[role.replace('left','right')]=aliases[role].map(s=>s.replace('left','right').replace(/l$/,'r'));
@@ -86,7 +86,13 @@ function boneRole(name){
 }
 function create(T,doc,skin=0){
   const joints=doc.skins?.[skin]?.joints;
-  assert(joints?.length&&joints.length<=512,'Select a skinned glTF model with up to 512 joints per skin.');
+  // The publisher's neutral animation skeleton contains facial and corrective
+  // joints. Keep the general limit for unrelated skins and bound this profile.
+  const native=joints?.length===1185&&doc.nodes.some(n=>{
+    const meta=n.extras?.ultrahuman;
+    return meta?.version===1&&meta.bind==='A'&&meta.joints===1185;
+  });
+  assert(joints?.length&&(joints.length<=512||native),'Choose up to 512 joints per skin or a native Humanoit Animation rig.');
   const V=(...args)=>new T.Vector3(...args),Q=()=>new T.Quaternion(),rad=T.MathUtils.degToRad;
   const parent=new Map();
   doc.nodes.forEach((node,i)=>{for(const child of node.children||[])parent.set(child,i);});
@@ -111,7 +117,7 @@ function create(T,doc,skin=0){
   const bones=joints.map(id=>{
     build(id);
     const name=doc.nodes[id].name||'Joint '+id;
-    const role=boneRole(name);
+    const role=boneRole(name)??(native?({__proto__:null,spine_01:'spine',spine_05:'chest',neck_01:'neck'})[name]:undefined);
     if(role&&suggested[role]==null)suggested[role]=id;
     let p=parent.get(id);
     while(p!=null&&!joints.includes(p))p=parent.get(p);

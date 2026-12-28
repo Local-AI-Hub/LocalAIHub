@@ -36,6 +36,7 @@ export default function StudioNodeFields({node,update}){
   wait(true);
   try{
    if(type==='humanoitCharacter'){
+    if(c.nativeGlb||c.portableGlb){note('Local file import needs no editor process. Rig and materials are checked during import.');return;}
     const result=await window.localAIHub.editorProjects.humanoit({action:'check'});
     note(result.ok?'Humanoit assets verified.':result.message);
     return;
@@ -49,12 +50,18 @@ export default function StudioNodeFields({node,update}){
   <p className="text-slate-300">{schema.definitions[type].description}</p>
   {('environment' in fields||render||['depthShot','photogrammetry','humanoitCharacter','characterPreparation','meshCleanup','studioPhysics'].includes(type))&&<button className="ghost-button" disabled={busy} onClick={discover}>{busy?'Checking local tools…':'Check local requirements'}</button>}
   {message&&<p role="status">{message}</p>}
+  {type==='humanoitCharacter'&&<>
+   <p>For a dressed character, launch Humanoit from Library. Choose hair and clothing, build the rig with expressions, then export Animation rig with textures and four weights. Choose the saved GLB here.</p>
+   {['nativeGlb','portableGlb'].map(key=><button key={key} className="ghost-button" onClick={async()=>{const r=await window.localAIHub.editorProjects.studioFile('model');if(r.ok&&r.data)update({nativeGlb:'',portableGlb:'',[key]:r.data});else if(!r.ok)note(r.message);}}>{key==='nativeGlb'?'Choose Animation rig GLB':'Choose portable character GLB'}</button>)}
+   {(c.nativeGlb||c.portableGlb)&&<button className="ghost-button" onClick={()=>update({nativeGlb:'',portableGlb:''})}>Return to local fitting</button>}
+  </>}
   {type==='meshInput'&&<button className="ghost-button" onClick={async()=>{const r=await window.localAIHub.editorProjects.studioFile('model');if(r.ok&&r.data)update({filePath:r.data});else if(!r.ok)note(r.message);}}>Choose GLB or glTF</button>}
   {'project' in fields&&<AssetRefinement value={c} update={update} model={type==='meshCleanup'} batch={type==='batchImageTo3D'} canProject={!c.engine||c.engine==='triposr'} onError={note}/>}
   {Object.entries(fields).map(([k,def])=>{
+   if(type==='humanoitCharacter'&&(c.nativeGlb||c.portableGlb)&&!((k==='nativeGlb'||k==='portableGlb')&&c[k]))return null;
    if('project' in fields&&Object.hasOwn(refinement.defaults,k))return null;
    if(k==='bake'&&c.engine&&c.engine!=='triposr')return null;
-   if(type==='studioPhysics'&&c.task==='collisions'&&['id','floor'].includes(k)||k==='engine'&&def==='hull'||k==='device'&&c.engine==='eevee'||k==='mode'&&!render&&c.engine&&c.engine!=='triposr'||k==='pose'&&c.method!=='fit'||['skeleton','rigid'].includes(k)&&c.method!=='skeleton'||k==='weights'&&c.action!=='expression')return null;
+   if(type==='studioPhysics'&&c.task==='collisions'&&['id','floor'].includes(k)||k==='engine'&&def==='hull'||k==='device'&&c.engine==='eevee'||k==='mode'&&!render&&c.engine&&c.engine!=='triposr'||k==='pose'&&type==='characterPreparation'&&c.method!=='fit'||['skeleton','rigid'].includes(k)&&c.method!=='skeleton'||k==='weights'&&c.action!=='expression')return null;
    const value=c[k]??def,change=x=>update({[k]:x,...(k==='engine'&&x!=='triposr'&&'bake' in fields?{bake:false,project:false,views:[]}:{})});
    const title=type==='turntable3D'&&['start','duration'].includes(k)?k+' (seconds)':labels[k]||k[0].toUpperCase()+k.slice(1);
    return <label key={k} className="block space-y-1"><span>{title}</span>
@@ -65,6 +72,7 @@ export default function StudioNodeFields({node,update}){
      <input className="store-input w-full" type={typeof def==='number'?'number':'text'} min={schema.rules[type]?.[k]?.minimum} max={schema.rules[type]?.[k]?.maximum} step={schema.rules[type]?.[k]?.type==='integer'?1:'any'} value={value} onChange={e=>change(typeof def==='number'?+e.target.value:e.target.value)}/>}
    </label>;
   })}
+  {type==='humanoitCharacter'&&!c.nativeGlb&&!c.portableGlb&&<small>Identity shapes the neutral head. Face exports expressions. Anatomy adds eyes and dental geometry with morph controls. Face values from -100 to 100 override the preset ({Object.keys(schema.rules[type].faceValues.properties).join(', ')}). Portable GLB instead preserves a finished local skinned export with its original rig and materials, ignoring fitting settings.</small>}
   {type==='studioAssembly'&&<small>Steps build the set. Operations edit IDs. Actions run interactions and camera moves in order. Example: {JSON.stringify([{task:'camera',target:'actor',height:1.5}])}</small>}
  </div>;
 }

@@ -31,7 +31,7 @@ async function link(filePath,prev){
   const meta=JSON.parse(data),v=meta.streams?.[0];
   const duration=Number(v?.duration)||Number(meta.format?.duration);
   check(v?.width&&duration>0&&duration<=7200,'Choose a video up to two hours long.');
-  return {filePath,version,duration,rate:v.avg_frame_rate,start:prev?.start??0,inSeconds:prev?.inSeconds??0,mirror:prev?.mirror??false,notes:prev?.notes??[]};
+  return {filePath,width:v.width,height:v.height,version,duration,rate:v.avg_frame_rate,start:prev?.start??0,inSeconds:prev?.inSeconds??0,mirror:prev?.mirror??false,notes:prev?.notes??[]};
 }
 async function jpeg(file,time,size,mirror=false){
   // Keep the picture active at the requested timestamp, even when the
@@ -135,6 +135,8 @@ async function motion(scene,args,commit,observe){
     mesh?.extras?.targetNames?.forEach((name,i)=>{defaults[name]=node.weights?.[i]??mesh.weights?.[i]??0;});
   }
   const warnings=[];
+  const active=f=>direction||rig.keys?.length||rig.layers?.some(l=>l.enabled&&l.start<=f&&l.end>=f)||
+    rig.contacts?.some(c=>c.start<=f&&c.until>=f)||rig.directions?.some(d=>d.enabled&&d.start<=f&&d.end>=f);
   let peakJoint=null,peak=0,peakFrame=start,balance=0,previous,warningCount=0;
   for(let f=Math.max(0,start-1);f<=Math.min(99999,end+1);f++){
     if(f%20===0)await new Promise(resolve=>setImmediate(resolve));
@@ -159,7 +161,7 @@ async function motion(scene,args,commit,observe){
         }
       }
     }
-    if(previous)for(const [id,t] of Object.entries(pose.transforms)){
+    if(previous&&f>start&&f<=end&&active(f)&&active(f-1))for(const [id,t] of Object.entries(pose.transforms)){
       const dot=t.rotation.reduce((s,x,i)=>s+x*previous[id].rotation[i],0);
       const angle=Math.acos(Math.min(1,Math.abs(dot)))*360/Math.PI;
       if(angle>45){

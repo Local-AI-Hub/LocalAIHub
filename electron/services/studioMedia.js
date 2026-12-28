@@ -6,7 +6,7 @@ const ext=file=>path.extname(file).toLowerCase();
 function local(file){
   if(!file||!path.isAbsolute(file)||/^[\\/]{2}/.test(file)||file.slice(2).includes(':')||file.includes('\0'))throw Error('Choose a local asset.');
 }
-async function media(file,dependencies){
+async function media(file,dependencies,retainBinary=false){
   local(file);
   let remaining=128*1024*1024;
   async function bytes(f){
@@ -51,7 +51,7 @@ async function media(file,dependencies){
       item.uri=isImage?image(body,images[ext(f)]):'data:application/octet-stream;base64,'+body.toString('base64');
     }
   }
-  return {model:doc};
+  return {model:doc,...(retainBinary&&kind==='.glb'?{binary:data}:{})};
 }
 async function bundle(file,dir,clip,pose,slots=[]){
   const m=await media(file);

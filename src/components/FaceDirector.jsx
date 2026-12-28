@@ -8,6 +8,7 @@ export function FaceDirector({bias,setBias,project,object,mapping,setMapping,que
   const [neutral,setNeutral]=useState(5);
   const [rig,inspect]=useState(),[channel,select]=useState('jawOpen'),[bone,joint]=useState(''),[angles,rotate]=useState([20,0,0]);
   const [morph,shape]=useState(''),[gain,amplify]=useState(1),[threshold,trigger]=useState(0);
+  const [alignAudio,setAlignment]=useState(true);
   const [lead,anticipate]=useState(1),[model,choose]=useState('base'),[timing,setTiming]=useState('');
   const [emotion,feel]=useState('warm'),[response,react]=useState('focused'),[mix,blend]=useState(.65);
   const [listener,listen]=useState(''),[lines,write]=useState('[]'),[status,report]=useState(''),[busy,wait]=useState(false);
@@ -19,7 +20,7 @@ export function FaceDirector({bias,setBias,project,object,mapping,setMapping,que
     if(!timing.trim())return cues.length?{cues}:audio;
     const rows=JSON.parse(timing);
     if(!Array.isArray(rows)||!rows.length)throw Error('Enter a list of timed words or phonemes.');
-    return rows[0]?.phone?{phonemes:rows,lead}:{words:rows,lead};
+    return rows[0]?.phone?{phonemes:rows,lead}:{words:rows,lead,alignAudio,...(alignAudio?audio:{})};
   }
   async function run(action){
     wait(true);setError('');report('');
@@ -31,7 +32,7 @@ export function FaceDirector({bias,setBias,project,object,mapping,setMapping,que
       }
       const batch=['previewDialogue','dialogue'].includes(action);
       const args=action==='saveCalibration'?{calibration:JSON.parse(profile)}:action==='calibrate'?{neutralFrames:neutral,crop:crop.trim()?JSON.parse(crop):undefined}:
-        action==='resetCalibration'?{calibration:{}}:action==='validate'?{expressionMap:map()}:batch?{lines:JSON.parse(lines)}:action==='recognize'?{...audio,model,lead}:
+        action==='resetCalibration'?{calibration:{}}:action==='validate'?{expressionMap:map()}:batch?{lines:JSON.parse(lines)}:action==='recognize'?{...audio,model,lead,alignAudio}:
         ['controls','bind'].includes(action)?{expressionMap:map()}:
         {expressionMap:map(),...speech(),emotion,x,y,targetId:targetId||undefined,
           ...(action==='combine'?{captureMix:mix,smoothing,crop:crop.trim()?JSON.parse(crop):undefined}:{})};
@@ -95,6 +96,8 @@ export function FaceDirector({bias,setBias,project,object,mapping,setMapping,que
     <details><summary>Speech timing and performance</summary>
       <p>Choose dialogue below or use the linked video for combined capture. Recognition uses a cached English Whisper model. Estimated sounds can be corrected below.</p>
       <select aria-label="Whisper model" value={model} onChange={e=>choose(e.target.value)}>{['tiny','base','small'].map(n=><option key={n}>{n}</option>)}</select>
+      <label><input type="checkbox" checked={alignAudio} onChange={e=>setAlignment(e.target.checked)}/> Align word windows to voice activity</label>
+      <p>Approximate English mouth shapes. Use zero lead for audio boundaries or enter exact phoneme frames.</p>
       <label>Lead frames<input type="number" min="-12" max="12" value={lead} onChange={e=>anticipate(+e.target.value)}/></label>
       <button disabled={!voice} onClick={()=>run('recognize')}>Recognize selected audio</button>
       <textarea aria-label="Timed words or phonemes" rows={4} value={timing} onChange={e=>setTiming(e.target.value)} placeholder='[{"phone":"TH","frame":0},{"phone":"AH","frame":2}]'/>

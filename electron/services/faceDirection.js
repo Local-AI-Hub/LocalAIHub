@@ -17,6 +17,39 @@ function mouth(cue,driver){
   for(const [s,n] of native)mix['viseme_'+n]=s===cue.shape?cue.level:0;
   return mix;
 }
+function articulate(cues,i,f,driver,scene,smoothing=.35,args={}){
+  check(Number.isFinite(smoothing)&&smoothing>=0&&smoothing<=.95,'Use smoothing from 0 to 0.95.');
+  const cue=cues[i]||{shape:'rest',level:0};
+  const mix=mouth(cue,driver);
+  const next=cues[i+1];
+  if(smoothing&&!args.words&&!args.cues&&!args.phonemes&&!['MBP','rest'].includes(cue.shape)){
+    // Audio estimates can change every frame. Smooth across adjacent voiced
+    // samples only. Never carry motion through a silent gap.
+    const radius=Math.ceil(smoothing*scene.fps*.12);
+    let total=1;
+    for(const sign of [-1,1]){
+      let index=i;
+      for(let j=1;j<=radius;j++){
+        const sample=f+sign*j;
+        while(cues[index]&&cues[index].frame>sample)index--;
+        while(cues[index+1]?.frame<=sample)index++;
+        if(!cues[index]||['rest','MBP'].includes(cues[index].shape))break;
+        const w=smoothing*(1-j/(radius+1));
+        for(const [k,v] of Object.entries(mouth(cues[index],driver)))mix[k]=(mix[k]||0)+w*v;
+        total+=w;
+      }
+    }
+    for(const k in mix)mix[k]/=total;
+    return mix;
+  }
+  if(smoothing&&next&&f>cue.frame&&!['MBP','rest'].includes(cue.shape)){
+    const span=Math.min(next.frame-cue.frame,Math.ceil(smoothing*scene.fps*.22)+1);
+    const u=Math.max(0,1-(next.frame-f)/span),w=u*u*(3-2*u)*Math.min(1,smoothing*2);
+    const dest=mouth(next,driver);
+    for(const k of new Set([...Object.keys(mix),...Object.keys(dest)]))mix[k]=(mix[k]||0)*(1-w)+(dest[k]||0)*w;
+  }
+  return mix;
+}
 function aim(scene,actor,target,f){
   const {o,solver,rig}=actor;
   const head=rig.map?.head;
@@ -77,6 +110,8 @@ async function direct(scene,actor,args,target){
   const referenceAudio=combined&&!args.filePath&&!args.cues&&!args.phonemes&&!args.words;
   if(referenceAudio)check(scene.reference,'Link a recording or supply speech timing.');
   const cues=speech?await voice.speech(referenceAudio?{...args,filePath:scene.reference.filePath,inSeconds:seconds(scene.reference,start,scene.fps)}:args,start,end,scene.fps):null;
+  const smoothing=args.smoothing??.35;
+  check(Number.isFinite(smoothing)&&smoothing>=0&&smoothing<=.95,'Use smoothing from 0 to 0.95.');
   const keys=[],unmapped=new Set();
   let i=-1;
   for(let f=start;f<=end;f++){
@@ -87,11 +122,7 @@ async function direct(scene,actor,args,target){
     if(cues){
       if(cues[i+1]?.frame===f)i++;
       const cue=cues[i]||{shape:'rest',level:0};
-      const mix=mouth(cue,driver);
-      const next=cues[i+1];
-      if(next?.frame===f+1&&cue.shape!=='MBP'&&cue.shape!=='rest'){
-        for(const [k,v] of Object.entries(mouth(next,driver)))mix[k]=mix[k]*.75+v*.25;
-      }
+      const mix=articulate(cues,i,f,driver,scene,smoothing,args);
       Object.assign(values,mix);
       if(samples){
         const sample=calibration.apply(samples[t],actor.rig.faceCalibration),blend=captureMix*ease;
@@ -146,7 +177,7 @@ async function dialogue(scene,args){
       history.push(line);ranges.set(id,history);
       const reaction=a===listener;
       const opts=reaction?{frame:line.frame,end:line.end,emotion:line.response||'focused',reaction}:{
-        ...line,action:'perform',reaction:false};
+        smoothing:args.smoothing,...line,action:'perform',reaction:false};
       const result=await direct(scene,a,opts,reaction?speaker:listener);
       const {direction,rig}=require('./performanceService').plan(a.rig,result);
       a.solver.checkRig(rig);a.rig=rig;
@@ -171,4 +202,4 @@ async function gazeTarget(scene,target){
   }
   return {o:target};
 }
-module.exports={actor,direct,dialogue,mouth,gazeTarget,capture};
+module.exports={articulate,actor,direct,dialogue,mouth,gazeTarget,capture};

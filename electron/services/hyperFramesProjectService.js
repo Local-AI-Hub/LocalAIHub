@@ -668,6 +668,7 @@ async function importHyperFramesProject(payload = {}, options = {}) {
     let checked;
     try {
       await copyCompositionProjectSafely(source, staging, PROJECT_TREE_LIMITS);
+      await require('./hyperFramesOutput').verifyStaged(staging);
       checked = await scanStagedCompositionForRemoteReferences(staging, PROJECT_TREE_LIMITS, PROJECT_MANIFEST_FILE);
       const manifest = buildProjectManifest({ projectId, displayName, templateId: 'imported', sourceType: 'imported' });
       await writeJsonAtomic(getManifestPath(staging), manifest);

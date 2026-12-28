@@ -1,3 +1,4 @@
+import previewCheck from '../../electron/shared/previewCheck.cjs';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatBytes } from '../lib/formatters';
 
@@ -118,9 +119,33 @@ export default function RecorderPanel({ activeRecording, onToast }) {
   const previewStream = useRef(null);
   const previewTasks = useRef(new Set());
   const previewGeneration = useRef(0);
+  const [checks,enableChecks]=useState(false),[reading,read]=useState('');
+  const calibrate=useRef(false);
   const [previewEnabled, setPreviewEnabled] = useState(false);
   const [previewMessage, setPreviewMessage] = useState('');
   const [recordingPreview, setRecordingPreview] = useState(null);
+
+  useEffect(()=>{
+    const v=previewVideo.current;
+    read('');calibrate.current=false;
+    if(!v||!checks||!previewEnabled||activeRecording||busy)return;
+    const canvas=document.createElement('canvas');
+    canvas.width=96;canvas.height=72;
+    const ctx=canvas.getContext('2d',{willReadFrequently:true}),sample=previewCheck.monitor();
+    let last=performance.now(),count=-1;
+    const id=setInterval(()=>{
+      if(!v.srcObject)return;
+      const now=performance.now(),n=v.getVideoPlaybackQuality().totalVideoFrames;
+      if(count!==n){count=n;last=now;}
+      if(now-last>2000){read('No new video frames. Reconnect the camera.');return;}
+      if(v.readyState<2)return;
+      ctx.drawImage(v,0,0,96,72);
+      const r=sample(ctx.getImageData(0,0,96,72).data,now,n,calibrate.current);
+      calibrate.current=false;
+      read([r.rate?r.rate.toFixed(1)+' preview fps':'Measuring preview fps',r.framing,...r.notes].join(' · '));
+    },400);
+    return ()=>clearInterval(id);
+  },[checks,previewEnabled,activeRecording?.id,webcamId,mode,busy]);
 
   function releasePreview() {
     previewGeneration.current += 1;
@@ -454,6 +479,8 @@ export default function RecorderPanel({ activeRecording, onToast }) {
                 recordingPreview ? <img className="mt-3 max-h-72 w-full rounded-xl object-contain" src={'data:image/jpeg;base64,' + recordingPreview} alt="Live webcam recording preview" />
                   : <p className="mt-3 text-sm text-slate-400">Waiting for the camera...</p>
               ) : previewEnabled ? <video ref={previewVideo} className="mt-3 max-h-72 w-full rounded-xl bg-black object-contain" muted playsInline autoPlay /> : null}
+              {previewEnabled&&!activeRecording&&<div><label><input type="checkbox" checked={checks} onChange={e=>enableChecks(e.target.checked)}/> Local preflight</label>
+              {checks&&<><button type="button" className="ghost-button" onClick={()=>{calibrate.current=true;}}>Set empty background</button><p role="status">{reading}</p></>}</div>}
               {previewMessage && !activeRecording ? <p className="mt-2 text-sm text-amber-200" role="status">{previewMessage}</p> : null}
               <p className="mt-2 text-xs text-slate-400">Preview stays local. During recording it updates at 5 FPS to reduce overhead; the recording uses your selected frame rate.</p>
             </div>

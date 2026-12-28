@@ -57,7 +57,7 @@ bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(file)})
   const before=await fs.readFile(file);
   async function poll(job){
     while(jobs.busy())await new Promise(r=>setTimeout(r,100));
-    const result=await dispatch('hub_blender',{action:'status',jobId:job.id});
+    const result=await dispatch('hub_blender',{action:'status',jobId:job.id,detail:'full'});
     assert(['ready','completed'].includes(result.status),result.message);
     return result;
   }
@@ -101,10 +101,45 @@ bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(file)})
   await python(`import bpy
 bpy.ops.wm.open_mainfile(filepath=${JSON.stringify(output.filePath)},use_scripts=False)
 rig=bpy.data.objects['Fixture']
-assert rig.animation_data.action.name.startswith('Studio performance')
+assert rig.animation_data.nla_tracks[-1].strips[0].extrapolation=='NOTHING'
+for f,x in [(1,0),(11,.55),(23,.55)]:
+    bpy.context.scene.frame_set(f)
+    assert abs(rig.pose.bones['hips'].location.x-x)<.001
+    assert abs(rig.pose.bones['head'].rotation_euler.x-x)<.001
 bpy.context.scene.frame_set(22)
 assert abs(rig.pose.bones['hips'].location.x-0.275)<0.001
-assert abs(rig.pose.bones['head'].rotation_quaternion.angle-0.55)<0.01, rig.pose.bones['head'].rotation_quaternion[:]
+assert abs(rig.pose.bones['head'].rotation_euler.to_quaternion().angle-0.55)<0.01, rig.pose.bones['head'].rotation_quaternion[:]
+`);
+  // A separate disposable scene with an existing lower NLA strip, an
+  // active Euler action and a different timebase.
+  await python(`import bpy
+bpy.ops.wm.open_mainfile(filepath=${JSON.stringify(file)},use_scripts=False)
+rig=bpy.data.objects['Fixture']
+a=rig.animation_data
+active=a.action
+a.action=None
+for f in [1,80]:
+    rig.location.z=.125
+    rig.keyframe_insert('location',frame=f)
+lower=a.action
+a.action=None
+a.nla_tracks.new().strips.new('Base',1,lower)
+a.action=active
+bpy.context.scene.render.fps=48
+bpy.ops.wm.save_as_mainfile(filepath=${JSON.stringify(file)})
+`);
+  const mixed=await fs.readFile(file);
+  const selected=await poll(await dispatch('hub_blender',{action:'inspect',filePath:file}));
+  const relative=await poll(await action('applyBlender',{...dest,at:40,rootMode:'relative',selectionId:selected.selection.id}));
+  assert(mixed.equals(await fs.readFile(file)));
+  await python(`import bpy
+bpy.ops.wm.open_mainfile(filepath=${JSON.stringify(relative.filePath)},use_scripts=False)
+rig=bpy.data.objects['Fixture']
+assert len(rig.animation_data.nla_tracks)==3
+for f,x in [(1,0),(11,.55),(39,.55),(40,.55),(60,.825),(61,.55),(80,.55)]:
+    bpy.context.scene.frame_set(f)
+    assert abs(rig.matrix_world.translation.z-.125)<.001
+    assert abs(rig.pose.bones['hips'].location.x-x)<.001,(f,rig.pose.bones['hips'].location.x)
 `);
   const own=await action('transferMotion',{...args,objectId:'src',at:0});
   const copy=await studio({action:'open',projectId:p.id});

@@ -39,20 +39,39 @@ function options(report,args){
   const start=args.start,end=args.format==='still'?start:args.end;
   if(![start,end].every(n=>Number.isInteger(n)&&Math.abs(n)<=1048574)||end<start||end-start>=10000)
     throw Error('Choose an inclusive range of 1 to 10,000 frames within Blender’s frame limits.');
-  return {scene:scene.name,camera:args.camera,start,end,draft:args.draft===true,format:args.format,fps:scene.fps};
+  return {...(args.queue?{queue:require('./externalQueue').settings(args.queue)}:{}),scene:scene.name,camera:args.camera,start,end,draft:args.draft===true,format:args.format,fps:scene.fps};
 }
 
 function create({paths,worker,ffmpeg}){
   let state={status:'idle'},selection,active,controller;
+  const waiting=[],recent=new Map();
+  function remember(record){
+    recent.set(record.id,record);
+    if(recent.size>32)recent.delete(recent.keys().next().value);
+  }
   function cancel(id){
+    const index=waiting.findIndex(j=>j.record.id===id);
+    if(index>=0){
+      const {record}=waiting.splice(index,1)[0];
+      remember({...record,status:'canceled',message:'Canceled before rendering.'});
+      return true;
+    }
     if(!active || id!==state.id || state.status!=='running')return false;
     state.status='canceling';
     state.message='Stopping the background process…';
     controller.abort();
     return true;
   }
-  function start(app,request){
+  function start(app,request,id=randomUUID()){
     require('./storageOperations').assertWritable();
+    if(active&&state.settings?.queue&&request.queue&&!request.character&&!request.studio&&!request.source){
+      if(waiting.length>=32)throw Error('Finish some queued renders first.');
+      if(!selection||selection.id!==request.selectionId||selection.exe!==app.exe)throw Error('Use the currently inspected scene.');
+      const settings=options(selection,request);
+      const record={id,source:selection.source,status:'queued',settings,completed:0,total:settings.end-settings.start+1,message:'Waiting for Blender.'};
+      waiting.push({record,app,request:{...request,queue:settings.queue}});
+      return status(id);
+    }
     if(active||require('./studioDynamics').busy()||require('./studioGeneration').busy())throw Error('Finish or cancel the current Blender job first.');
     const studio=request.studio;
     const inspect=!!request.source;
@@ -61,7 +80,6 @@ function create({paths,worker,ffmpeg}){
     const transfer=request.character;
     const settings=studio?request.settings:inspect?null:transfer?request.settings:options(selection,request);
     const source=studio?'3D Studio':inspect?request.source:selection.source;
-    const id=randomUUID();
     if(inspect)selection=null;
     controller=new AbortController();
     const {signal}=controller;
@@ -72,7 +90,20 @@ function create({paths,worker,ffmpeg}){
       state.status=signal.aborted?'canceled':'failed';
       state.message=signal.aborted?'Canceled. No partial render was published.':
         error.code?'Blender could not access the source or destination. Check permissions and free space.':error.message;
-    }).finally(()=>{active=null;});
+    }).finally(()=>{
+      active=null;
+      if(state.settings?.queue){
+        remember(state);
+        if(state.status==='failed'){
+          while(waiting.length)cancel(waiting[0].record.id);
+        }
+        while(waiting.length&&!active){
+          const next=waiting.shift();
+          try{start(next.app,next.request,next.record.id);}
+          catch{remember({...next.record,status:'failed',message:'Check Blender availability and queue settings.'});}
+        }
+      }
+    });
     return status();
 
     async function work(){
@@ -94,17 +125,31 @@ function create({paths,worker,ffmpeg}){
         if(request.checkpoint)await fs.ensureDir(request.checkpoint);
         await fs.writeJson(job,{source,...settings,studio,motion:transfer,checkpoint:request.checkpoint,redo:request.redo});
         let completed=0;
+        const launch=async(chunk,jobSignal)=>{
+        if(chunk)await fs.writeJson(job,{source,...settings,chunk,jobId:id});
         await execute(app.exe,['--background','--factory-startup','--disable-autoexec','--offline-mode',
-          '--python-exit-code','1','--python',studio?path.join(path.dirname(worker),'studio_scene.py'):worker,'--',job],tmp,signal,
-          transfer?'Blender could not process the armature. Check that it is editable, visible and has skinned meshes for import.':
+          '--python-exit-code','1','--python',studio?path.join(path.dirname(worker),'studio_scene.py'):worker,'--',job],tmp,jobSignal,
+          transfer?'Blender could not process this rig. Use an editable rig with skinned meshes. Check mapped constraints, drivers, solo tracks and action influence before applying motion.':
           inspect?'Blender could not inspect the file. Check the file and Blender version.':
             'Blender could not render the scene. Check linked assets and the render engine, or try the draft preset.',line=>{
           if(inspect||signal.aborted)return;
           if(line.startsWith('HUB_DEVICE '))state.device=line.slice(11,160);
           const frame=line.match(/^HUB_FRAME (\d+) (-?\d+)$/);
           if(frame)state.message='Rendering frame '+frame[2]+' ('+(Number(frame[1])+1)+' of '+state.total+')';
-          if(line==='HUB_DONE '+(completed+1))state.completed=++completed;
+          if(!chunk&&line==='HUB_DONE '+(completed+1))state.completed=++completed;
         });
+        };
+        if(settings?.queue&&!studio&&!transfer){
+          if(settings.queue.resume){
+            await fs.writeJson(job,{source});
+            await launch(null,signal);
+            const fresh=await fs.readJson(path.join(tmp,'inspection.json'));
+            if(fresh.dependencyStamp!==selection.dependencyStamp||fresh.version!==selection.version)
+              throw Error('Linked assets or Blender version changed. Inspect again.');
+          }
+          await require('./externalQueue').run({state,root:paths().runtimesRoot,tmp,selection,signal,launch});
+          completed=state.completed;
+        }else await launch(null,signal);
         signal.throwIfAborted();
         if(!studio&&signature!==await stamp(source))throw Error('The source changed during processing. Inspect it again.');
         if(inspect){
@@ -173,7 +218,14 @@ function create({paths,worker,ffmpeg}){
       }
     }
   }
-  function status(){return {...state,selection};}
-  return {start,status,cancel,busy:()=>!!active,async shutdown(){cancel(state.id);await active;}};
+  function status(id){
+    if(id&&id!==state.id){
+      const record=waiting.find(j=>j.record.id===id)?.record||recent.get(id);
+      if(!record)throw Error('That Blender job is no longer current.');
+      return {...record};
+    }
+    return {...state,selection,...(state.settings?.queue?{waiting:waiting.map(({record:{id,total}})=>({id,total}))}:{})};
+  }
+  return {start,status,cancel,busy:()=>!!active,async shutdown(){while(waiting.length)cancel(waiting[0].record.id);cancel(state.id);await active;}};
 }
 module.exports={create,options};

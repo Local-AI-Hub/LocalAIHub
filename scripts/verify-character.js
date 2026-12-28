@@ -11,9 +11,9 @@ async function test(root){
   const source=path.join(root,'sample.glb');
   execFileSync(app.exe,['-b','--factory-startup','--disable-autoexec','--python-exit-code','1','-P',path.resolve('scripts/character-fixture.py'),'--',source],{windowsHide:true});
   const {dispatch}=require('../electron/agent/operations.cjs').createOperations({studio});
-  let scene=await dispatch('hub_studio_edit',{action:'create',name:'Character test'});
+  let scene=await dispatch('hub_studio_edit',{detail:'full',action:'create',name:'Character test'});
   async function update(...operations){
-    scene=await dispatch('hub_studio_edit',{projectId:scene.id,action:'update',revision:scene.revision,operations});
+    scene=await dispatch('hub_studio_edit',{detail:'full',projectId:scene.id,action:'update',revision:scene.revision,operations});
   }
   const inspect=frame=>dispatch('hub_studio_action',{projectId:scene.id,objectId:'body',frame,action:'rig'});
   await update({op:'add',type:'skeleton',id:'body',patch:{source,curve:'smooth'}},
@@ -75,21 +75,21 @@ async function test(root){
   await assert.rejects(edit({...rig,map:{...map,leftFoot:map.rightFoot}}),/distinct/);
   await edit({...rig,contacts:[{...locks[0],target:[8,0,0]}]});
   assert((await inspect(1)).warnings.length);
-  scene=await dispatch('hub_studio_edit',{action:'undo',projectId:scene.id,revision:scene.revision});
+  scene=await dispatch('hub_studio_edit',{detail:'full',action:'undo',projectId:scene.id,revision:scene.revision});
   assert.equal(scene.objects[0].rig.poses[0].name,'Dip');
   const action=(object,action,other={})=>dispatch('hub_studio_action',{action,projectId:object.id,revision:object.revision,objectId:'body',...other});
   const solved=await inspect(4);
   assert(Math.abs(solved.solvedPose.rotations[map.head][2]-20)<.01);
   await action(scene,'savePreset',{kind:'pose',frame:4,name:'Captured pose'});
   const {presets}=await action(scene,'library');
-  let second=await dispatch('hub_studio_edit',{action:'create',name:'Second take'});
-  second=await dispatch('hub_studio_edit',{action:'update',projectId:second.id,revision:1,operations:[{op:'add',id:'body',type:'skeleton',patch:{source}}]});
+  let second=await dispatch('hub_studio_edit',{detail:'full',action:'create',name:'Second take'});
+  second=await dispatch('hub_studio_edit',{detail:'full',action:'update',projectId:second.id,revision:1,operations:[{op:'add',id:'body',type:'skeleton',patch:{source}}]});
   second=await action(second,'usePreset',{entryId:presets[0].id,frame:9});
   const reapplied=await action(second,'rig',{frame:9});
   for(const bone of base.bones)assert(distance(solved.transforms[bone.id].position,reapplied.transforms[bone.id].position)<.001);
   const recording=path.join(root,'take.mp4');
   execFileSync(ffmpegPath,['-v','error','-f','lavfi','-i','testsrc2=size=240x160:rate=24:duration=2','-c:v','libx264',recording]);
-  const perf=(action,params={})=>dispatch(['frame','sheet','compare','check','capture','polish'].includes(action)?'hub_performance_view':'hub_performance_edit',{action,projectId:scene.id,revision:scene.revision,...params});
+  const perf=(action,params={})=>dispatch(['frame','sheet','compare','check','capture','polish'].includes(action)?'hub_performance_view':'hub_performance_edit',{detail:'full',action,projectId:scene.id,revision:scene.revision,...params});
   const solver=character.create(require('three'),model);
   const capture=require('../electron/services/motionCapture');
   const row=Array.from({length:33},()=>[0,0,0,0]);
@@ -151,9 +151,9 @@ async function test(root){
   assert.deepEqual((await inspect(4)).transforms,before[4].transforms);
   assert.notDeepEqual((await inspect(2)).transforms[map.head],before[2].transforms[map.head]);
   assert.deepEqual((await inspect(2)).transforms[map.leftFoot],before[2].transforms[map.leftFoot]);
-  scene=await dispatch('hub_studio_edit',{action:'undo',projectId:scene.id,revision:scene.revision});
+  scene=await dispatch('hub_studio_edit',{detail:'full',action:'undo',projectId:scene.id,revision:scene.revision});
   assert.deepEqual((await inspect(2)).transforms,before[2].transforms);
-  scene=await dispatch('hub_studio_edit',{action:'redo',projectId:scene.id,revision:scene.revision});
+  scene=await dispatch('hub_studio_edit',{detail:'full',action:'redo',projectId:scene.id,revision:scene.revision});
   const body=await inspect(2);
   assert(body.expressions.includes('jawOpen'));
   const face={name:'Expression',start:1,end:3,curve:'linear',keys:[{frame:1,weights:{jawOpen:0}},{frame:3,weights:{jawOpen:1}}]};
@@ -185,7 +185,7 @@ async function test(root){
   assert.equal(speaking.plan.keys[0].weights.jawOpen,0);
   assert(speaking.plan.keys[8].weights.jawOpen>.5);
   assert.equal(speaking.plan.keys[17].weights.jawOpen,0);
-  const corrected=await facial('speech',{cues:[{frame:1,shape:'AA',level:1},{frame:3,shape:'MBP',level:1}]});
+  const corrected=await facial('speech',{smoothing:0,cues:[{frame:1,shape:'AA',level:1},{frame:3,shape:'MBP',level:1}]});
   assert.equal(corrected.plan.keys[2].weights.jawOpen,.92);
   assert.equal(corrected.plan.keys[3].weights.jawOpen,0);
   assert.equal(corrected.plan.keys[3].weights.viseme_PP,1);
@@ -194,7 +194,7 @@ async function test(root){
   const lips=await perf('direct',{objectId:'body',plan:corrected.plan});
   scene=await dispatch('hub_studio_read',{projectId:scene.id});
   assert.deepEqual(scene.objects[0].rig.directions.find(d=>d.id===lips.directionId).cues,corrected.cues);
-  scene=await dispatch('hub_studio_edit',{action:'undo',projectId:scene.id,revision:scene.revision});
+  scene=await dispatch('hub_studio_edit',{detail:'full',action:'undo',projectId:scene.id,revision:scene.revision});
   const blink=await facial('blink',{duration:3,interval:8});
   assert.equal(blink.plan.keys[1].weights.eyeBlinkRight,1);
   const look=await facial('gaze',{x:.5,y:-.25});
@@ -254,7 +254,7 @@ async function test(root){
   await update(actor('one',0),actor('two',.05));
   const profileRig={skin:0,map,appearance:{jawOpen:.32},lengths:{[map.leftHand]:1.12}};
   await update({op:'edit',id:'one',patch:{rig:profileRig}});
-  const act=(action,extra={})=>dispatch('hub_studio_action',{projectId:scene.id,revision:scene.revision,objectId:'one',action,...extra});
+  const act=(action,extra={})=>dispatch('hub_studio_action',{detail:'full',projectId:scene.id,revision:scene.revision,objectId:'one',action,...extra});
   await act('savePreset',{kind:'profile',name:'Profile test'});
   const entryId=(await act('library')).presets.find(p=>p.kind==='profile').id;
   scene=await act('usePreset',{objectId:'two',entryId});

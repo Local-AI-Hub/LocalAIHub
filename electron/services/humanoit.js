@@ -5,7 +5,7 @@ const url='https://codeload.github.com/azakhary/humanoit/zip/36021fae83065b0112b
 const hash='62bb8387c2531367b04876cc9fdeec2d4e31fa43f35b3ae78865c7225f4fa8f3';
 const address='http://127.0.0.1:5848/editor';
 const config=()=>path.join(require('./configService').getAppPaths().configRoot,'humanoit.json');
-let editor,setup,busy=false;
+let editor,setup,busy=false,checking,exporting;
 function node(){
   const exe=(process.env.PATH||'').split(path.delimiter).filter(path.isAbsolute)
     .map(dir=>path.join(dir,'node.exe')).find(p=>fs.existsSync(p));
@@ -16,7 +16,13 @@ async function status(){
   const {bin}=await fs.readJson(config()).catch(()=>({}));
   if(!bin)return {};
   const configured=await fs.pathExists(path.join(bin,'.env.local'));
-  return {bin,configured,running:!!editor};
+  const running=!!editor?.ready&&!editor.killed&&editor.exitCode===null;
+  let problem;
+  try{
+    node();
+    if(!['scripts/start-editor.mjs','node_modules/esbuild/package.json','node_modules/three/package.json'].every(f=>fs.existsSync(path.join(bin,f))))problem='Check the linked Humanoit folder and dependencies.';
+  }catch{problem='Install Node.js 22.18 or newer with npm and restart Local AI Hub.';}
+  return {bin,configured,running,...(running?{address}:{}),problem};
 }
 async function link(bin){
   const pkg=await fs.readJson(path.join(bin,'package.json')).catch(()=>null);
@@ -71,6 +77,11 @@ function stop(){
 }
 async function launch(bin){
   if(editor)return;
+  await new Promise((resolve,reject)=>{
+    const socket=require('net').createServer();
+    socket.once('error',()=>reject(Error('Local port 5848 is already occupied. Stop the other editor first.')));
+    socket.listen(5848,'127.0.0.1',()=>socket.close(resolve));
+  });
   await worker(bin);
   // Keep Vite's peak memory separate from loading character data. The
   // publisher's preview server verifies the private data on every launch.
@@ -98,20 +109,44 @@ async function launch(bin){
     const fail=()=>{clearTimeout(timer);if(editor===child){stop();editor=null;}reject(Error('Humanoit could not start on local port 5848. Check for another editor and verify setup.'));};
     const timer=setTimeout(fail,180000);
     child.once('error',fail).once('exit',fail);
+    let line='',probing=false;
     child.stdout.on('data',data=>{
-      if(String(data).includes('Humanoit Editor at')){
-        clearTimeout(timer);child.removeListener('exit',fail);resolve();
+      line=(line+data).slice(-2048);
+      if(!probing&&line.includes('Humanoit Editor at')){
+        probing=true;
+        fetch(address,{redirect:'error',signal:AbortSignal.timeout(5000)}).then(async response=>{
+          if(!response.ok||editor!==child||!Buffer.from(await response.arrayBuffer()).equals(await fs.readFile(path.join(web,'editor.html'))))return fail();
+          child.ready=true;
+          clearTimeout(timer);child.removeListener('exit',fail);resolve();
+        }).catch(fail);
       }
     });
   });
 }
-async function exclusive(fn){
-  if(busy||setup)throw Error('Wait for the current Humanoit operation to finish.');
+async function exclusive(fn,generation=false){
+  if(busy||setup||(checking&&!generation))throw Error('Wait for the current Humanoit operation to finish.');
   busy=true;
   try{return await fn();}finally{busy=false;}
 }
 async function action(task,arg){
   if(task==='status')return status();
+  if(task==='check'){
+    if(checking)return checking;
+    if(exporting){
+      // A successful export exercised the same asset loader. A cancelled or
+      // invalid request says nothing about readiness, so probe independently.
+      try{await exporting;}catch{return action('check');}
+      return {...await status(),ready:true};
+    }
+    if(busy||setup)throw Error('Wait for the current Humanoit operation to finish.');
+    checking=(async()=>{
+      const info=await status();
+      if(!info.bin)throw Error('Install or link Humanoit in Store first.');
+      await worker(info.bin);
+      return {...info,ready:true};
+    })().finally(()=>{checking=null;});
+    return checking;
+  }
   return exclusive(async()=>{
     const {bin}=await status();
     if(editor&&['disconnect','link','setup','install'].includes(task))throw Error('Stop Humanoit in Library settings first.');
@@ -127,7 +162,7 @@ async function action(task,arg){
         {cwd:bin,env:{...process.env,HUB_SETUP_NODE:node()},stdio:'ignore',windowsHide:true});
       setup.once('exit',()=>{setup=null;});
       await new Promise((ok,fail)=>setup.once('spawn',ok).once('error',()=>{setup=null;fail(Error('Could not open official setup.'));}));
-    }else if(task==='check'){await worker(bin);return {...await status(),ready:true};}
+    }
     else if(task==='launch')await launch(bin);
     else if(task==='stop')stop();
     else throw Error('Choose a Humanoit action.');
@@ -135,13 +170,60 @@ async function action(task,arg){
   });
 }
 async function exportCharacter(dir,c,signal){
-  return exclusive(async()=>{
+  if(exporting)throw Error('Wait for the current Humanoit operation to finish.');
+  exporting=exclusive(async()=>{
+    // Reserve the writer while the bounded readiness worker drains.
+    if(checking){
+      let cancel;
+      try{
+        signal?.throwIfAborted();
+        await Promise.race([checking,new Promise((_,reject)=>{
+          cancel=()=>reject(signal.reason);
+          signal?.addEventListener('abort',cancel,{once:true});
+        })]);
+      }finally{if(cancel)signal?.removeEventListener('abort',cancel);}
+    }
+    signal?.throwIfAborted();
     const {bin}=await status();
     if(!bin)throw Error('Install or link Humanoit and finish official setup in Library.');
     const filePath=path.join(dir,randomUUID()+'.glb');
-    const {heightCm,shouldersCm,muscularity,pose,color,face}=c;
-    const fit=await worker(bin,filePath,{heightCm,shouldersCm,muscularity,pose,color,face},signal);
+    const schema=require('../shared/studioNodes.cjs')
+    const error=schema.validate({type:'humanoitCharacter',config:c})
+    if(error)throw Error(error)
+    const {heightCm,shouldersCm,muscularity,pose,color,face,identity,faceValues,profile,anatomy}={...schema.definitions.humanoitCharacter.configDefaults,...c};
+    const fit=await worker(bin,filePath,{heightCm,shouldersCm,muscularity,pose,color,face,identity,faceValues,profile,anatomy},signal);
     return {filePath,fit};
-  });
+  },true).finally(()=>{exporting=null;});
+  return exporting;
 }
-module.exports={action,stop,address,exportCharacter};
+// Inspect the publisher's output without re-encoding it or reading editor storage.
+function inspectAnimation(model){
+  const meta=model.nodes.find(n=>n.extras?.ultrahuman)?.extras.ultrahuman;
+  const skin=model.skins?.[0];
+  if(meta?.version!==1||meta.bind!=='A'||meta.units!=='metres'||meta.joints!==1185||
+     skin?.joints?.length!==meta.joints||new Set(skin.joints).size!==meta.joints||
+     model.accessors?.[skin.inverseBindMatrices]?.count!==meta.joints)
+    throw Error('Choose the Humanoit Animation rig GLB with neutral A bind. Use portable GLB for game rigs or posed models.');
+  const parts=model.nodes.filter(n=>n.mesh!=null);
+  const body=parts.find(n=>n.name==='Fitted body'&&n.skin!=null);
+  const primitives=model.meshes[body?.mesh]?.primitives;
+  const textured=p=>{
+    const map=model.materials?.[p.material]?.pbrMetallicRoughness?.baseColorTexture;
+    const image=model.images?.[model.textures?.[map?.index]?.source];
+    const view=model.bufferViews?.[image?.bufferView];
+    return view?.byteLength>0&&view.buffer===0&&p.attributes?.['TEXCOORD_'+(map?.texCoord??0)]!=null;
+  };
+  if(!primitives?.some(p=>textured(p)&&p.attributes.JOINTS_0!=null&&p.attributes.WEIGHTS_0!=null))
+    throw Error('Enable embedded textures and export the fitted Animation rig again.');
+  if(meta.maxInfluences>4||model.meshes.some(m=>m.primitives.some(p=>p.attributes?.WEIGHTS_1!=null)))
+    throw Error('Use the four-weight Animation rig for Studio playback. Portable GLB preserves extra weights for other renderers.');
+  const names=skin.joints.map(i=>model.nodes[i]?.name);
+  const expressions=model.meshes[body.mesh].extras?.targetNames||[];
+  return {source:'Humanoit Animation rig',bind:'A',expressions:expressions.length,
+    eyeBones:names.filter(n=>/^FACIAL_[LR]_Eye$/i.test(n)),
+    parts:parts.slice(0,64).map(n=>({name:String(n.name||'').slice(0,100),skinned:n.skin!=null,
+      textured:model.meshes[n.mesh]?.primitives.some(textured)})),
+    limitations:[...(!expressions.length?['Build with expressions for facial animation.']:[]),
+      ...(Array.isArray(meta.limitations)?meta.limitations.slice(0,12).map(v=>String(v).slice(0,160)):[])]};
+}
+module.exports={action,stop,address,exportCharacter,inspectAnimation};

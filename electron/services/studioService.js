@@ -13,11 +13,13 @@ async function restore(entry){
   if(typeof entry!=='string')return entry;
   return JSON.parse((await unzip(Buffer.from(entry,'base64'),{maxOutputLength:32*1024*1024})).toString());
 }
+const pipelineCopy=new (require('async_hooks').AsyncLocalStorage)();
 function createStudio(root){
   const summaries=new Map();
   let queue=Promise.resolve();
   const dir=path.join(root,'studio-3d');
   async function run({action,projectId,revision,name,operations,portableScene}){
+    const owned=pipelineCopy.getStore();
     await assertNoReparsePointTraversal(root,dir);
     await fs.ensureDir(dir);
     if(action==='list'){
@@ -25,8 +27,8 @@ function createStudio(root){
       for(const file of await fs.readdir(dir)){
         if(!/^[a-f0-9-]{36}\.json$/.test(file))continue;
         try{
-          const {id,name,revision}=await run({action:'summary',projectId:file.slice(0,-5)});
-          rows.push({id,name,revision});
+          const {id,name,revision,disposable}=await run({action:'summary',projectId:file.slice(0,-5)});
+          rows.push({id,name,revision,...(disposable?{disposable}: {})});
         }catch{ /* One damaged project must not hide the rest. */ }
       }
       return rows.sort((a,b)=>a.name.localeCompare(b.name));
@@ -40,6 +42,7 @@ function createStudio(root){
     if(fresh){
       const scene=validate(portableScene?{...portableScene,version:1}:{version:1,name:title(name||'Untitled scene'),objects:[],camera:null,fps:24});
       record={scene,revision:1,past:[],future:[]};
+      if(owned)record.disposable={revision:1,created:Date.now()};
     }else{
       const stat=await fs.stat(file).catch(()=>null);
       const stamp=stat&&[stat.ino,stat.size,stat.mtimeMs].join(':');
@@ -47,11 +50,13 @@ function createStudio(root){
       try{record=await fs.readJson(file);validate(record.scene);}
       catch{throw Error('Could not open this 3D project. Check that it exists and is readable.');}
       if(action==='summary'){
-        const row={id,name:record.scene.name,revision:record.revision};
+        const row={id,name:record.scene.name,revision:record.revision,disposable:record.disposable};
         summaries.set(id,{stamp,row});return {...row};
       }
       if(action!=='open'){
         if(record.revision!==revision)throw Error('The scene changed. Reload before editing.');
+        if(owned&&record.disposable)record.disposable.revision=revision+1;
+        else delete record.disposable;
         const {past,future,scene}=record;
         if(action==='update'){
           const next=apply(scene,operations);
@@ -119,4 +124,4 @@ function studio(args){
   if(location!==root){service=createStudio(root);location=root;}
   return service(args);
 }
-module.exports={studio,createStudio};
+module.exports={studio,createStudio,restore,pipelineStudio:args=>pipelineCopy.run(true,()=>studio(args)),withPipelineCopies:fn=>pipelineCopy.run(true,fn)};

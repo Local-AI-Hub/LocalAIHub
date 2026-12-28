@@ -108,8 +108,20 @@ bpy.ops.export_scene.gltf(filepath=${JSON.stringify(thin)},export_format='GLB',e
     const rig=await character({action:'character',character:saved.character});
     assert.equal(rig.joints,52);
     const generated=await action({action:'status'});
-    const packed=await character({action:'packageCharacter',filePath:generated.filePath,name:'Template copy'});
+    const packed=await character({action:'packageCharacter',filePath:generated.filePath,name:'Template copy',avatar:{prepareFace:true}});
     assert.equal(packed.joints,52);
+    const result=await action({action:'status'}),model=(await require('../electron/services/studioMedia').media(result.filePath)).model;
+    const mesh=model.meshes.find(m=>m.extras?.targetNames?.includes('jawOpen'));
+    assert(mesh&&mesh.primitives.length>1);
+    const index=mesh.extras.targetNames.indexOf('jawOpen');
+    let drop=0;
+    for(const part of mesh.primitives){
+      assert.equal(part.targets.length,mesh.extras.targetNames.length);
+      const a=model.accessors[part.targets[index].POSITION],view=model.bufferViews[a.bufferView];
+      const data=Buffer.from(model.buffers[view.buffer].uri.split(',')[1],'base64');
+      for(let j=0;j<a.count;j++)drop=Math.max(drop,-data.readFloatLE(view.byteOffset+12*j+4));
+    }
+    assert(drop>.003);console.log('Decoded jaw displacement mm',drop*1000);
     assert.equal(rig.outfit,'short');
     assert(rig.passed&&rig.materials.length===4);
     const other=await character({action:'character',character:{height:.32,outfit:'long'}});

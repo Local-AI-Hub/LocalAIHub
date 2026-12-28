@@ -47,32 +47,47 @@ function warnings(info){
   if(info.outsideUV)list.push('UV coordinates extend outside the first tile. Check texture wrapping.');
   return list;
 }
-async function publish({job,dir,source,destination,settings,inputs,started}){
-  const raw=path.join(destination,'Raw-'+job.id.slice(0,8)+path.extname(source));
-  await fs.copyFile(source,raw,fs.constants.COPYFILE_EXCL);
-  job.rawPath=raw;
-  if(job.bake?.status==='baked'){
-    job.texturedPath=path.join(destination,'Textured-'+job.id.slice(0,8)+'.glb');
-    await fs.rename(path.join(dir,'textured.glb'),job.texturedPath);
+// Commit immutable files before the record that references them. A worker
+// may leave debris on failure, so only verified stages are eligible.
+async function publish({job,dir,source,destination,settings,inputs,started,checkpoint=false}){
+  const artifacts={...job.refinement?.artifacts};
+  const id=job.id.slice(0,8);
+  async function save(key,file,name){
+    if(artifacts[key])return;
+    const target=path.join(destination,name);
+    if(file!==target){
+      const pending=path.join(dir,name+'.partial');
+      await fs.copyFile(file,pending,fs.constants.COPYFILE_EXCL);
+      check(await hash(file)===await hash(pending),'A checkpoint copy changed. Check the disk and retry.');
+      await fs.rename(pending,target);
+    }
+    artifacts[key]={name,bytes:(await fs.stat(target)).size,sha256:await hash(target)};
+    job[key]=target;
   }
+  await save('rawPath',source,'Raw-'+id+path.extname(source));
+  if(job.bake?.status==='baked') await save('texturedPath',path.join(dir,'textured.glb'),'Textured-'+id+'.glb');
   if(job.stages){
+    const completed=new Set(job.stages.map(row=>row.stage));
     for(const [key,name] of Object.entries(files)){
+      const stage=key==='highPath'?'High':key==='geometryPath'?'Geometry':key==='photoPath'?'Photo':
+        /^(detail|transfer|quad)/.test(key)?'Detail':'PBR';
+      if(stage!=='High'&&!completed.has(stage))continue;
       const local=path.join(dir,name);
-      if(!await fs.pathExists(local))continue;
-      job[key]=path.join(destination,name);
-      await fs.rename(local,job[key]);
+      if(await fs.pathExists(local))await save(key,local,name);
     }
   }
-  const artifacts={};
-  for(const key of ['rawPath','texturedPath','filePath','cutoutPath',...Object.keys(files)]){
-    const file=job[key];
-    if(file)artifacts[key]={name:path.basename(file),bytes:(await fs.stat(file)).size,sha256:await hash(file)};
-  }
-  job.recordPath=path.join(destination,'refinement.json');
-  job.refinement={version:1,created:started,inputs,settings,artifacts};
-  const data={...job,status:'completed',message:'Saved to Outputs',elapsedSeconds:(Date.now()-started)/1000};
-  await fs.writeJson(job.recordPath+'.partial',data,{spaces:2});
-  await fs.rename(job.recordPath+'.partial',job.recordPath);
+  for(const key of ['filePath','cutoutPath'])if(job[key])await save(key,job[key],path.basename(job[key]));
+  const recordPath=path.join(destination,'refinement.json');
+  const partial=checkpoint||!!job.partial;
+  const refinement={version:1,created:started,inputs,settings,artifacts};
+  const data={...job,recordPath,refinement,partial,status:partial?'partial':'completed',
+    message:checkpoint?'Interrupted refinement. Verified stages are available.':partial?'Saved with incomplete refinement. Review warnings.':'Saved to Outputs',
+    elapsedSeconds:(Date.now()-started)/1000};
+  const pendingRecord=path.join(dir,'refinement.json.partial');
+  await fs.writeJson(pendingRecord,data,{spaces:2});
+  check((await fs.stat(pendingRecord)).size<1024*1024,'The refinement record is too large to reopen.');
+  await fs.rename(pendingRecord,recordPath);
+  Object.assign(job,{recordPath,refinement});
 }
 async function read(root,id,summary=false){
   if(!valid(id))return;
@@ -82,9 +97,9 @@ async function read(root,id,summary=false){
   check((await fs.stat(file)).size<1024*1024,'The refinement record is too large.');
   const x=await fs.readJson(file);
   check(x.id===id&&x.refinement?.version===1&&['generate','cleanup','turntable'].includes(x.action),'Invalid refinement record.');
-  if(summary)return {id,created:x.refinement.created,name:path.basename(x.refinement.inputs[0].path),baked:x.bake?.status==='baked'};
-  const out={id,status:'completed',action:x.action,message:'Reopened saved result',recordPath:file};
-  for(const key of ['mesh','inspection','benchmark','bake','warnings','preparation','refinement','elapsedSeconds','stages'])out[key]=x[key];
+  if(summary)return {id,partial:!!x.partial,created:x.refinement.created,name:path.basename(x.refinement.inputs[0].path),baked:x.bake?.status==='baked'};
+  const out={id,status:x.partial?'partial':'completed',partial:!!x.partial,action:x.action,message:x.partial?x.message:'Reopened saved result',recordPath:file};
+  for(const key of ['mesh','inspection','benchmark','bake','warnings','preparation','refinement','elapsedSeconds','stages','failures','selectedStage','finalTriangles'])out[key]=x[key];
   for(const key of ['filePath','rawPath','cutoutPath','texturedPath',...Object.keys(files)]){
     const item=x.refinement.artifacts[key];
     if(!item)continue;
@@ -110,13 +125,22 @@ async function list(root,offset=0){
 }
 module.exports={verifyTexture,warnings,publish,read,list};
 
-const files={highPath:'High.glb',geometryPath:'Geometry.glb',photoPath:'Photo.glb',detailPath:'Detail.glb',quadPath:'Quad.obj',
+const files={pbrPath:'PBR.glb',highPath:'High.glb',geometryPath:'Geometry.glb',photoPath:'Photo.glb',detailPath:'Detail.glb',quadPath:'Quad.obj',
   transferColorPath:'TransferColor.png',transferNormalPath:'TransferNormal.png',baseColorPath:'BaseColor.png',
   roughnessPath:'Roughness.png',metallicPath:'Metallic.png',normalPath:'Normal.png',aoPath:'AO.png',ormPath:'ORM.png'};
-async function refine({args,o,job,dir,signal,inputs,config,output,blender,worker,helper,python,segment}){
+async function refine({args,o,job,dir,signal,inputs,config,output,blender,worker,helper,python,segment,checkpoint=async()=>{}}){
   job.stages=[];
   let source=path.join(dir,files.highPath);
   await fs.copyFile(output,source);
+  job.selectedStage='High';
+  job.finalTriangles=job.mesh?.faces;
+  await checkpoint();
+  const noAtlas=job.bake?.status==='fallback';
+  function failed(stage,message){
+    job.partial=true;
+    (job.failures??=[]).push({stage,message,retryFrom:job.selectedStage});
+    job.warnings.push(stage+': '+message+' Keeping '+job.selectedStage+'.');
+  }
   const settings={target:o.target,transfer:o.transfer,quads:o.quads,preset:o.preset,delight:o.delight};
   async function stage(stage,photos){
     signal.throwIfAborted();
@@ -137,11 +161,19 @@ async function refine({args,o,job,dir,signal,inputs,config,output,blender,worker
       check(model.materials[primitives[0].material]?.normalTexture,'The exported tangent normal is missing.');
     }
     const triangles=primitives.reduce((sum,p)=>sum+model.accessors[p.indices??p.attributes.POSITION].count/3,0);
+    check(Number.isInteger(triangles)&&triangles>0,'The stage has no valid triangles.');
+    if((stage==='PBR'||stage==='Photo')&&job.stages.length)
+      check(triangles===job.stages.at(-1).triangles,'Texture processing changed the mesh triangle count.');
     job.stages.push({stage,...stats,triangles,seconds:(Date.now()-start)/1000,bytes:(await fs.stat(dest)).size});
     job.warnings.push(...stats.warnings);
     source=dest;
+    job.selectedStage=stage;
+    job.finalTriangles=triangles;
+    await checkpoint();
   }
-  if(o.project||o.views.length){
+  if(noAtlas&&(o.project||o.views.length)&&!o.geometry){
+    failed('Photo','No field atlas was available.');
+  }else if(o.project||o.views.length){
     const photos=[],seen=new Set();
     const views=o.views.length?o.views:[{filePath:args.filePath,yaw:0,...pickMask(args.reconstruction)}];
     for(const v of views){
@@ -162,11 +194,38 @@ async function refine({args,o,job,dir,signal,inputs,config,output,blender,worker
       await stage('Geometry',photos);
       settings.calibration=job.stages.at(-1).calibration;
     }
-    if(!o.geometry||o.project&&settings.calibration)await stage('Photo',photos);
-    else if(o.project)job.warnings.push('Skipped color projection because the shared camera frame was unavailable.');
+    if(noAtlas&&o.project)failed('Photo','No field atlas was available.');
+    else if(!o.geometry||o.project&&settings.calibration){
+      try{await stage('Photo',photos);}
+      catch(error){
+        signal.throwIfAborted();
+        if(error.code||!/^No usable photo alignment/.test(error.message)||!(job.action==='generate'||job.stages.length))throw error;
+        failed('Photo',error.message);
+      }
+    }else if(o.project)failed('Photo','The shared camera frame was unavailable.');
   }
-  if(o.target||o.quads||o.transfer)await stage('Detail');
-  if(o.preset!=='none')await stage('PBR');
+  if(o.target||o.quads||o.transfer){
+    try{await stage('Detail');}
+    catch(error){
+      signal.throwIfAborted();
+      // Do not turn storage, execution, invalid-input or verification errors
+      // into successes. A standalone rejected reduction still fails.
+      if(error.code||!(/^(Detail UVs overlap|Too many uncovered detail samples|Reduction changed openings|Reduction moved the surface|No usable detail UVs)/.test(error.message))||
+          !(job.action==='generate'||job.stages.length||o.preset!=='none'))throw error;
+      failed('Detail',error.message);
+    }
+  }
+  if(o.preset!=='none'){
+    if(noAtlas&&!(o.transfer&&job.selectedStage==='Detail'))failed('PBR','No verified texture atlas was available.');
+    else {
+      try{await stage('PBR');}
+      catch(error){
+        signal.throwIfAborted();
+        if(error.code||!/^Overlapping UVs|^Use a UV-textured copy/.test(error.message)||!(job.action==='generate'||job.stages.length))throw error;
+        failed('PBR',error.message);
+      }
+    }
+  }
   await fs.copyFile(source,output);
 }
 function pickMask(r){

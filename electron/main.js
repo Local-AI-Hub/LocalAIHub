@@ -1832,8 +1832,13 @@ function registerIpcHandlers() {
   ipcMain.handle('hyperframes-projects:health', (_event, payload) =>
     withPlainEnglishErrors(async () => getHyperFramesProjectHealth(payload?.projectId || payload), 'Local AI Hub could not check that HyperFrames project health.'),
   );
-  ipcMain.handle('hyperframes-projects:import', () =>
+  ipcMain.handle('hyperframes-projects:import', (_event,outputId) =>
     withPlainEnglishErrors(async () => {
+      if (outputId) {
+        const [output] = await listPipelineOutputs({outputId});
+        if (!output?.artifact?.hyperFramesProject) throw new Error('Choose a saved HyperFrames project.');
+        return importHyperFramesProject({folderPath:output.outputPath});
+      }
       const selection = await dialog.showOpenDialog({ title: 'Import HyperFrames project folder', properties: ['openDirectory'] });
       if (selection.canceled || !selection.filePaths.length) return { canceled: true };
       return importHyperFramesProject({ folderPath: selection.filePaths[0] });
@@ -2734,7 +2739,7 @@ function registerIpcHandlers() {
         destination=pick.filePaths[0];
       }
       const {selectionId,scene,camera,start,end,draft,format}=args;
-      return blenderJobs.start(blender,{selectionId,scene,camera,start,end,draft,format,destination});
+      return blenderJobs.start(blender,{selectionId,scene,camera,start,end,draft,format,queue:args.queue,destination});
     }
     if(args.action==='detect'){
       const found=await service.discover(paths,process.env,true);

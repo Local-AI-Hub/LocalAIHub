@@ -49,9 +49,9 @@ async function test(root){
   }
 
   await python(await fs.readFile('scripts/character-fixture.py','utf8'));
-  let scene=await dispatch('hub_studio_edit',{action:'create',name:'Body tests'});
+  let scene=await dispatch('hub_studio_edit',{detail:'full',action:'create',name:'Body tests'});
   const projectId=scene.id;
-  const edit=async(action,operations)=>scene=await dispatch('hub_studio_edit',{action,projectId,revision:scene.revision,operations});
+  const edit=async(action,operations)=>scene=await dispatch('hub_studio_edit',{detail:'full',action,projectId,revision:scene.revision,operations});
   const add=(id,type,position,scale,more={})=>({op:'add',id,type,patch:{position,scale,...more}});
   const one=[1,1,1],origin=[0,0,0];
   await edit('update',[add('a','skeleton',origin,one,{source}),add('ball','sphere',[0,0,2],[.4,.4,.4]),add('door','box',[1,0,1],[2,.08,2]),add('cup','box',[0,1,1],[.12,.12,.12]),add('seat','box',[0,.25,.4],[.5,.5,.16]),add('sheet','plane',[0,0,1.6],[.3,.3,1]),add('block','box',[.5,0,2],[.3,.3,.3])]);

@@ -60,6 +60,14 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
   const scale=scope?Math.min(1,640/Math.max(w,h)):exportScale??(t.settings&&!proxy?1:Math.min(1,(proxy?proxySize:1280)/Math.max(w,h)));
   [w,h]=[w,h].map(x=>Math.max(2,2*Math.round(x*scale/2)));
   if(scope)Object.assign(scope,{width:w,height:h,pq:!!pq});
+  const sourceProbes=part?.sourceProbes||new Map([[source.filePath,probe]]);
+  const probeClip=async file=>{
+    signal?.throwIfAborted();
+    if(!sourceProbes.has(file))sourceProbes.set(file,await probeVideoFile(file,signal));
+    return sourceProbes.get(file);
+  };
+  const pictureAudible=audible(t,t.tracks[0]);
+  const usesSound=c=>pictureAudible&&!c.multicam&&!c.fx?.ramp&&!c.freeze;
   // Keep decoder queues and Windows command lines bounded. Cut only between
   // transition chains. Each segment retains alpha, precision and pre-mix audio.
   let staged=false;
@@ -73,7 +81,11 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
     const batches=[];
     let batch=[],cost=0;
     for(const c of clips){
-      const add=180+(c.filePath||source.filePath).length;
+      const file=c.filePath||source.filePath;
+      // Parts always contain picture and PCM, even for previews and stems.
+      // Count the extra path only for clips with usable source audio.
+      const separate=!c.gap&&!c.background&&!image.test(file)&&usesSound(c)&&(await probeClip(file)).audioPresent;
+      const add=(180+file.length)*(separate?2:1);
       if(batch.length&&!c.transition&&(batch.length>=budget||cost+add>12000)){
         batches.push(batch);batch=[];cost=0;
       }
@@ -89,7 +101,7 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
         const name='part-'+i+'.nut';
         const tr={...t.tracks[0],mute:!audible(t,t.tracks[0]),clips:group};
         await compose({settings:{...t.settings,width:w,height:h,fps},color:t.color,tracks:[tr]},source,probe,path.join(dir,name),
-          {signal,part:{origin,managed,precise,transparent,monitor:preview||proxy}},dir);
+          {signal,part:{origin,managed,precise,transparent,sourceProbes,monitor:preview||proxy}},dir);
         manifest.push('file '+name);
         origin+=group.reduce((n,c)=>n+c.frames,0);
       }
@@ -100,9 +112,9 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
   const args=['-hide_banner','-loglevel','error','-nostdin','-filter_complex_threads','2'];
   const filters=[],audio=[];
   let index=0,audioFrame=part?.origin||0;
-  const sourceProbes=new Map([[source.filePath,probe]]);
-  const input=(file,offset,frames,still=false,loop=false)=>{
+  const input=(file,offset,frames,still=false,loop=false,audioOnly=false)=>{
     args.push('-protocol_whitelist','file,pipe','-threads','2');
+    if(audioOnly)args.push('-vn');
     if(loop)args.push("-stream_loop","-1");
     if(still)args.push('-loop','1','-framerate',rate);
     if(offset && !still)args.push('-ss',String(offset/fps));
@@ -115,16 +127,17 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
   };
   for(const [position,clip] of clips.entries()){
     if(staged){
-      args.push('-protocol_whitelist','file','-threads','2','-f','concat','-i','parts.ffconcat');
-      index++;
-      if(!stems)filters.push('[0:v]settb='+tb+',setpts=N[v0]');
-      if(!preview){filters.push('[0:a]asetpts=N/SR/TB[a0]');audio.push('[a0]');}
+      const parts=disable=>{
+        args.push('-protocol_whitelist','file','-threads','2',disable,'-f','concat','-i','parts.ffconcat');
+        return index++;
+      };
+      if(!stems)filters.push('['+parts('-an')+':v]settb='+tb+',setpts=N[v0]');
+      if(!preview){filters.push('['+parts('-vn')+':a]asetpts=N/SR/TB[a0]');audio.push('[a0]');}
       continue;
     }
     const file=clip.filePath||source.filePath;
     const still=clip.background||clip.gap||image.test(file);
-    if(!still&&!sourceProbes.has(file))sourceProbes.set(file,await probeVideoFile(file));
-    const meta=still?{}:sourceProbes.get(file);
+    const meta=still?{}:await probeClip(file);
     const n=clip.frames,ramp=clip.fx?.ramp;
     const limit=still?Infinity:require('../shared/sourceFrames.cjs').sourceFrames(meta,fps);
     if((clip.multicam||clip.compound)&&clip.inFrame+n>limit)
@@ -160,11 +173,17 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
         const opacity=expression(clip,'opacity','N');
         chain+=",geq=lum='16+(lum(X,Y)-16)*("+opacity+")':cb='128+(cb(X,Y)-128)*("+opacity+")':cr='128+(cr(X,Y)-128)*("+opacity+")':interpolation=nearest";
       }
-      filters.push(chain+(quick?",select='eq(n,"+selected.local+")'":"")+'[v'+i+']');
+      filters.push(chain+(quick?",select='eq(n,"+selected.local+")'":"")+'[v'+position+']');
     }
     if(!preview){
       const tr=t.tracks[0];
-      const base=meta.audioPresent&&!clip.multicam&&!ramp&&!clip.freeze&&audible(t,tr)?'['+i+':a:0]aresample=48000,aformat=channel_layouts=stereo,'+(clip.speed?'atempo='+Math.sqrt(clip.speed)+',atempo='+Math.sqrt(clip.speed)+',':'')+'apad':'anullsrc=r=48000:cl=stereo';
+      // A bounded picture reader can hit EOF while the mixer is still
+      // requesting packets. Give sound its own seek and decode lifetime.
+      // Dissolve handles belong to the picture only. Stems already read
+      // just audio, so they can reuse the original input.
+      const useSource=meta.audioPresent&&usesSound(clip);
+      const sound=useSource&&!stems?input(file,clip.inFrame,Math.ceil(n*(clip.speed||1)),false,false,true):i;
+      const base=useSource?'['+sound+':a:0]aresample=48000,aformat=channel_layouts=stereo,'+(clip.speed?'atempo='+Math.sqrt(clip.speed)+',atempo='+Math.sqrt(clip.speed)+',':'')+'apad':'anullsrc=r=48000:cl=stereo';
       // Round absolute boundaries, never individual clip lengths.
       const samples=clock.sample(audioFrame+n,fps)-clock.sample(audioFrame,fps);
       audioFrame+=n;
@@ -201,7 +220,9 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
   }
   stream=await addLayers(t,stream,{filters,input,generated,w,h,fps,dir,image,high:precise&&high,working,managed,monitor:preview||proxy});
   if(precise&&!transparent){
-    filters.push('['+stream+"]geq=lum='64+(lum(X,Y)-64)*alpha(X,Y)/1023':cb='512+(cb(X,Y)-512)*alpha(X,Y)/1023':cr='512+(cr(X,Y)-512)*alpha(X,Y)/1023':a=1023:interpolation=nearest[opaqueFx]");
+    // Composite straight alpha once, while all four planes are present.
+    // Scaling, captions and delivery must never sample a discarded alpha plane.
+    filters.push('['+stream+']format='+high.format+",geq=lum='64+(lum(X,Y)-64)*alpha(X,Y)/1023':cb='512+(cb(X,Y)-512)*alpha(X,Y)/1023':cr='512+(cr(X,Y)-512)*alpha(X,Y)/1023':a=1023:interpolation=nearest,format=yuv444p10le[opaqueFx]");
     stream='opaqueFx';
   }
   if(working==='pq'&&!pq){
@@ -259,10 +280,7 @@ async function compose(t,source,probe,out,{signal,time,proxy=false,proxySize=640
         const frames=Math.max(1,clock.convert(end-start,fps,delivery.fps));
         video.push('tpad=stop_mode=clone:stop_duration=1','fps='+clock.text(delivery.fps),'trim=end_frame='+frames);
       }
-      if(master==='422'){
-        // Matte straight alpha on black before reducing chroma for the opaque master.
-        video.push("geq=lum='64+(lum(X,Y)-64)*alpha(X,Y)/1023':cb='512+(cb(X,Y)-512)*alpha(X,Y)/1023':cr='512+(cr(X,Y)-512)*alpha(X,Y)/1023':a=1023:interpolation=nearest");
-      }
+      if(master==='422')video.push('format=yuv422p10le');
       args[graph]+=';'+args[map]+video.join(',')+'[delivered];[a]atrim=start_sample='+clock.sample(start,fps)+':end_sample='+clock.sample(end,fps)+',asetpts=PTS-STARTPTS[deliveredAudio]';
       args[map]='[delivered]';
       if(master!=='png')args[args.indexOf('[a]')]='[deliveredAudio]';

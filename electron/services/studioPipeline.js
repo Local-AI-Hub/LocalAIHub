@@ -5,6 +5,16 @@ const {assertNoReparsePointTraversal:safe}=require('./pathSafetyService');
 const {plan}=require('./studioStage');
 const {validate}=require('../shared/studio.cjs');
 const delay=()=>new Promise(r=>setTimeout(r,500));
+function previewEngine(gpu){
+ const model=gpu?.model||'';
+ return gpu?.vram>=4096&&/(?:GTX (?:10|16)\d\d|RTX \d{4}|Radeon RX [56-9]\d{3})/i.test(model)?'eevee':'cycles';
+}
+async function autoPreview(options){
+ const {quality:q,mode,start,end,samples}=options;
+ if(q.engine||q.device||!['turntable','sequence','mp4'].includes(mode)||end-start<23||samples>16)return;
+ const gpu=await require('systeminformation').graphics().then(g=>g.controllers.sort((a,b)=>b.vram-a.vram)[0]).catch(()=>null);
+ q.engine=previewEngine(gpu);
+}
 function quality(q={}){
  fields(q,['device','engine','threads','denoise','noise','blur','transparent','textureLimit','lod','passes','qc','correct','bounces','subject']);
  check(['cpu','auto','cuda','optix','hip','oneapi','metal'].includes(q.device??'cpu'),'Choose a supported Cycles device.');
@@ -102,7 +112,7 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
  if(task==='hardware'){
   const gpu=(await require('systeminformation').graphics()).controllers.sort((a,b)=>b.vram-a.vram)[0];
   const mb=Math.round(os.freemem()/1048576),small=mb<6144||!(gpu?.vram>6144);
-  return {gpu:gpu?.model,vramMB:gpu?.vram,freeMB:mb,size:small?720:1440,samples:small?4:16,quality:{engine:'cycles',textureLimit:small?1024:2048,lod:small ? .5 : 1,threads:Math.min(6,Math.max(1,os.cpus().length-2)),bounces:small?3:6,denoise:true,qc:true}};
+  return {gpu:gpu?.model,vramMB:gpu?.vram,freeMB:mb,size:small?720:1440,samples:small?4:16,quality:{engine:previewEngine(gpu),textureLimit:small?1024:2048,lod:small ? .5 : 1,threads:Math.min(6,Math.max(1,os.cpus().length-2)),bounces:small?3:6,denoise:true,qc:true}};
  }
  if(['restore','continuity','deliver','stop','sync','clearCache'].includes(task)){
   const row=await read(p.key,['restore','continuity'].includes(task));
@@ -183,6 +193,7 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
   check(!missing.length,'Relink media first.');
   if(p.quality?.subject)check(scene.objects.some(o=>o.id===p.quality.subject&&!['camera','light'].includes(o.type)),'Choose an existing scene subject.');
   row.options=settings(scene,{...p,mode:p.mode||'sequence'});
+  await autoPreview(row.options);
  }
  validate(row.snapshot);
  const options=settings({...row.snapshot,missing:[]},row.options);
@@ -224,4 +235,4 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
  }};
  pending.push(item);const result=summary(row);pump();return result;
 }
-module.exports={quality,production};
+module.exports={autoPreview,previewEngine,quality,production};

@@ -347,9 +347,13 @@ function normalizeListProviderModelsRequest(request) {
   };
 }
 
+function textRetirement(provider,id){
+  if(provider.id==='openai')return require('../shared/openAiText.cjs').retirement(id);
+}
 function buildProviderModelMetadata(provider, modelId) {
   const capabilities = getProviderModelCapabilities(provider.id, modelId);
   return {
+    retirement:textRetirement(provider,modelId),
     capabilityLabels: Array.isArray(capabilities?.capabilityLabels) ? capabilities.capabilityLabels : [],
     capabilitySource: String(capabilities?.capabilitySource || '').trim() || 'provider-default',
     supportedPipelineOperationIds: Object.keys(capabilities?.operations || {}),
@@ -357,6 +361,7 @@ function buildProviderModelMetadata(provider, modelId) {
 }
 
 function shouldIncludeProviderModel(provider, modelId, operationId = '') {
+  if(textRetirement(provider,modelId)?.retired)return false;
   if (!String(modelId || '').trim()) {
     return false;
   }
@@ -376,6 +381,7 @@ function shouldIncludeProviderModel(provider, modelId, operationId = '') {
 }
 
 function getProviderModelPreferenceRank(provider, modelId) {
+  if(provider.id==='openai'&&modelId===require('../shared/openAiText.cjs').replacement)return -1;
   const normalizedModelId = String(modelId || '').trim().toLowerCase();
   const prefixes = Array.isArray(provider?.configuration?.preferredModelPrefixes)
     ? provider.configuration.preferredModelPrefixes
@@ -460,6 +466,7 @@ function selectPreferredModel(provider, models, savedModel) {
     return normalizedSavedModel;
   }
 
+  if(provider.id==='openai'&&models.some(m=>m.id===require('../shared/openAiText.cjs').replacement))return require('../shared/openAiText.cjs').replacement;
   const configuredDefault = String(provider.configuration?.defaultModel || '').trim();
   if (configuredDefault && models.some((entry) => entry.id === configuredDefault)) {
     return configuredDefault;
@@ -923,6 +930,9 @@ function toGoogleContentParts(parts = []) {
 }
 
 async function sendOpenAICompatibleChat(provider, apiKey, payload) {
+  const retirement=textRetirement(provider,payload.model);
+  if(retirement?.retired)throw Error(retirement.notice);
+  const reasoning=provider.id==='openai'&&/^(?:gpt-[56](?:[.-]|$)|o[134](?:-|$))/.test(payload.model);
   const structuredResponseFormat = buildOpenAiCompatibleResponseFormat(provider, payload);
   const groqStructuredGptOss = provider.id === 'groq'
     && structuredResponseFormat?.type === 'json_schema'
@@ -937,9 +947,8 @@ async function sendOpenAICompatibleChat(provider, apiKey, payload) {
         content: toOpenAiCompatibleContent(message.content),
       })),
       stream: false,
-      temperature: payload.temperature,
-      top_p: payload.topP,
-      ...(normalizeProviderMaxOutputTokens(payload.maxOutputTokens) ? { max_tokens: normalizeProviderMaxOutputTokens(payload.maxOutputTokens) } : {}),
+      ...(!reasoning?{temperature:payload.temperature,top_p:payload.topP}:{}),
+      ...(normalizeProviderMaxOutputTokens(payload.maxOutputTokens) ? { [provider.id==='openai'?'max_completion_tokens':'max_tokens']: normalizeProviderMaxOutputTokens(payload.maxOutputTokens) } : {}),
       ...(structuredResponseFormat ? { response_format: structuredResponseFormat } : {}),
       ...(groqStructuredGptOss ? { include_reasoning: false, reasoning_effort: 'low' } : {}),
     }),
@@ -2443,7 +2452,8 @@ async function listProviderModels(request) {
     const models = await fetchProviderModelsInternal(provider, apiKey, normalizedRequest);
     const saved = settings.providers[provider.id]?.selectedModel || '';
     const speechList = provider.id === 'openai' && normalizedRequest.operationId === PIPELINE_OPERATION_IDS.AUDIO_GENERATE;
-    const selectedModel = speechList ? (models.some(entry => entry.id === saved) ? saved : '') : selectPreferredModel(provider, models, saved);
+    const retirement=!speechList&&textRetirement(provider,saved);
+    const selectedModel = retirement?.retired?'':speechList ? (models.some(entry => entry.id === saved) ? saved : '') : selectPreferredModel(provider, models, saved);
 
     await updateProviderSettings((currentSettings) => ({
       ...currentSettings,
@@ -2453,13 +2463,14 @@ async function listProviderModels(request) {
           ...(currentSettings.providers[provider.id] || {}),
           lastAvailableModelId: models[0]?.id || '',
           modelCount: models.length,
-          ...(!speechList && !hasSavedSpeech(provider, currentSettings) ? { selectedModel } : {}),
+          ...(!speechList && !retirement?.retired && !hasSavedSpeech(provider, currentSettings) ? { selectedModel } : {}),
         },
       },
     }));
 
     return {
       models,
+      ...(retirement?{notice:retirement.notice,retirement}:{}),
       selectedModel,
     };
   } catch (error) {
@@ -2499,7 +2510,7 @@ async function testProviderConnection(providerId) {
           lastTestSucceeded: true,
           lastTestedAt: new Date().toISOString(),
           modelCount: models.length,
-          ...(!hasSavedSpeech(provider, settings) ? { selectedModel } : {}),
+          ...(!textRetirement(provider,settings.providers[provider.id]?.selectedModel)&&!hasSavedSpeech(provider, settings) ? { selectedModel } : {}),
         },
       },
     }));

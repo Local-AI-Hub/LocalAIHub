@@ -154,6 +154,7 @@ async function composeHyperFramesProject(inputs,options={}) {
     await fs.writeJson(path.join(projectRoot,'composition.json'),composition,{spaces:2});
     const artifact=await buildFileArtifact(path.join(projectRoot,'index.html'),{kind:'file',role:'generated',displayName:settings.title});
     artifact.hyperFramesComposition=composition;
+    artifact.hyperFramesFiles=await require('./hyperFramesOutput').inventory(projectRoot);
     return {artifact,projectRoot,composition,message:'Prepared '+items.length+' HyperFrames scenes'+(narration?' with narration':'')+' and '+captions.length+' subtitle cues.'};
   } catch(error) { await fs.remove(projectRoot).catch(()=>null); throw error; }
 }

@@ -5,13 +5,16 @@ const {link,stamp}=require('./performanceService');
 const V=(...p)=>new T.Vector3(...p);
 const triple=p=>Array.isArray(p)&&p.length===3&&p.every(Number.isFinite);
 const midpoint=(a,b)=>a.clone().lerp(b,.5);
-function camera({position,lookAt,fov,up=[0,0,1]}){
+function camera({position,lookAt,fov,fovAxis="legacy",aspect=1,width,height,up=[0,0,1]}){
   check(triple(position)&&triple(lookAt)&&triple(up)&&Number.isFinite(fov)&&fov>=5&&fov<=160,'Give each camera a position, lookAt point, up vector and field of view from 5 to 160 degrees.');
   const origin=V(...position),forward=V(...lookAt).sub(origin).normalize();
   const right=forward.clone().cross(V(...up)).normalize(),vertical=right.clone().cross(forward);
   check(right.lengthSq()>.99,'Choose a nonzero viewing direction separate from camera up.');
   const size=2*Math.tan(fov*Math.PI/360);
-  return ([x,y])=>({origin,dir:forward.clone().addScaledVector(right,(x-.5)*size).addScaledVector(vertical,(.5-y)*size).normalize()});
+  const ratio=width!=null||height!=null?width/height:aspect;
+  check(['vertical','horizontal','legacy'].includes(fovAxis)&&Number.isFinite(ratio)&&ratio>0,'Choose vertical or horizontal fovAxis and positive image dimensions.');
+  const sx=fovAxis==='vertical'?size*ratio:size,sy=fovAxis==='horizontal'?size/ratio:size;
+  return ([x,y])=>({origin,dir:forward.clone().addScaledVector(right,(x-.5)*sx).addScaledVector(vertical,(.5-y)*sy).normalize()});
 }
 // Least distance between calibrated viewing rays, rejecting nearly parallel or rear intersections.
 function intersection(a,b,tolerance){
@@ -115,19 +118,34 @@ async function capture(scene,start,end,options,stats){
   if(stereo){
     check(Array.isArray(options.cameras)&&options.cameras.length===2,'Supply two calibrated views with synchronized in-points.');
     for(const c of options.cameras){
-      check(c&&typeof c==='object','Supply two camera descriptions.');camera(c);
+      check(c&&typeof c==='object','Supply two camera descriptions.');if(!options.selfCalibrate)camera(c);
       const ref=await link(c.filePath);
       check(Number.isFinite(c.inSeconds??0)&&(c.inSeconds??0)>=0,'Use a nonnegative camera sync time.');
       refs.push({...ref,start,inSeconds:c.inSeconds??0});
     }
   }else refs.push(scene.reference);
+  const geometry=require('./captureGeometry');
+  if(stereo&&options.clapSync){
+    check([true,'audio','hands'].includes(options.clapSync),'Choose audio or hands for clap synchronization.');
+    stats.clap=await geometry.sync(refs,options.clapSync==='hands');
+  }
   for(const r of refs){
     check(r&&start>=r.start&&end<=last(r,scene.fps)&&await stamp(r.filePath)===r.version,'Select a range inside each current recording.');
     const rows=await tracker.detect(r,start,count,scene.fps,false,stereo?undefined:options.crop,false,true);
+    if(stereo&&options.selfCalibrate)for(const row of rows)for(const p of row?.image||[]){
+      const span=Math.max(r.width,r.height);
+      p[0]=.5+(p[0]-.5)*span/r.width;p[1]=.5+(p[1]-.5)*span/r.height;
+    }
     views.push(rows);
   }
   for(const r of refs)check(await stamp(r.filePath)===r.version,'A recording changed during capture.');
   stats.sourceSeconds=refs.map(r=>seconds(r,start,scene.fps));
-  return reconstruct(views,{...options,start},count,stats);
+  if(stereo)stats.projection=options.cameras.map((c,i)=>({fovAxis:c.fovAxis??'legacy',width:refs[i].width,height:refs[i].height}));
+  if(stereo&&options.selfCalibrate){
+    const cams=options.cameras.map((c,i)=>({...c,...stats.projection[i]}));
+    stats.calibration=await geometry.calibrate(views,cams,options);
+    options={...options,cameras:cams.map((c,i)=>({...c,...stats.calibration.cameras[i]}))};
+  }
+  return reconstruct(views,{...options,start,...(stereo?{cameras:options.cameras.map((c,i)=>({...c,...stats.projection[i]}))}:{})},count,stats);
 }
 module.exports={capture,reconstruct,camera,intersection};

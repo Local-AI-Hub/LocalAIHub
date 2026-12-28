@@ -53,4 +53,4 @@ async function recognize(args,start,end,fps,tool){
     return words;
   }finally{await fs.remove(dir);}
 }
-module.exports={timed,recognize};
+module.exports={pronounce,timed,recognize};

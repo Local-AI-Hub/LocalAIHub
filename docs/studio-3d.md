@@ -154,7 +154,7 @@ Inspect a trusted local .blend file in the same panel, choose its scene and arma
 2. Call hub_studio_action with action extractRig, projectId, revision, selectionId, scene, armature and optional Blender start and end frames. Poll hub_blender again. Use the completed filePath as the source of a skeleton in hub_studio_edit.
 3. To apply directly, use mapBlender then applyBlender with the same inspected selection, projectId, revision, scene, armature and sourceId. Supply clip, start, end, at, rootScale and mapping as above. Mapping values are Blender bone names or null. Source frames use Studio fps. The destination at frame uses Blender timing, with fractional key times when rates differ. Poll hub_blender status for the new .blend filePath. Use cancel with jobId to stop an active job.
 
-Use an editable armature with up to 512 bones. Extraction needs visible, bound meshes and a GLB within the 128 MB media limit. Applying creates a quaternion action on the existing rig, retains its prior action and disables NLA playback for that rig in the copy. Constraints and drivers may override keyed channels. Custom control rigs may need manual mapping. Linked dependencies remain external. Keep exported files available to projects that reference them.
+Use an editable armature with up to 512 bones. Extraction needs visible, bound meshes and a GLB within the 128 MB media limit. Applying saves a separate copy. The prior active action moves to the NLA stack with its slot and blend settings. A new Replace strip without extrapolation controls only mapped moving channels during the requested interval. Existing rotation modes are retained. The default root translation uses rest space. With `rootMode` set to `relative`, travel is the delta from the first offset added to the destination start pose. Constrained or driven targets and unsupported stacks can be refused. The worker checks sampled transforms before saving. Custom control rigs may need manual mapping. Linked dependencies remain external. Keep exported files available to projects that reference them.
 
 ## Pass 34 — Dense animation and storage
 
@@ -165,3 +165,12 @@ Large MCP scene responses include compact object summaries. Call hub_studio_read
 Automated checks run with node scripts/verify-studio-transfer.js and node scripts/verify-studio-scale.js. The transfer check needs a locally discoverable Blender installation.
 
 See [Physics and interactions](studio-physics.md) for pickups, handoffs, seating, hinges, collision review and simulation.
+## Camera evaluation and motion transfer in 0.73
+
+Studio uses right-handed Z-up coordinates, local XYZ angles in degrees and quaternion product Qx Qy Qz. Blender cameras look along local negative Z with positive Y up. Use that product directly or convert its matrix to the desired Blender Euler order. To import world camera motion remove the parent transform first. Aim constraints affect the evaluated orientation. A level side camera at positive X looking at the origin was checked in a reopened blend with Studio angles [90, 90, 0].
+
+Setting the scene camera changes an existing frame-zero cut and retains later cuts. An explicit shots list defines the whole edit. The last cut at or before the frame wins. Diagnostics report the start camera and subsequent cuts. Camera objects carry `studio_camera_id` and `studio_name` even when Blender disambiguates duplicate names.
+
+MPFB detection uses the five-part spine. Choose `preset` of `standard` for one-to-one matching or `mpfb` to force the preset. Manual overrides reserve targets first. A spine rotation is divided among assigned segments in their rest bases. Limb pairs split axial twist and keep hinge swing on the first segment. Review weights, confidence and skipped bones before applying.
+
+Hardware advice can recommend EEVEE for compatible GPUs. Automatic selection considers turntables and sequences of 24 or more frames at up to 16 samples. Explicit engine choices take precedence. Short shots can favor CPU Cycles due to startup and shader costs. Check the job device. Failed renders stop before mixing engines in a cached sequence.
