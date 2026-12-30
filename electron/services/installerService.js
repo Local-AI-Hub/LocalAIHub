@@ -6286,6 +6286,10 @@ module.exports = {
     return require('./humanoit').action('install',{root:await resolvePreferredInstallRoot(installRoot),
       download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'humanoit',toolName:'Humanoit'})});
   },
+  async installGodot(installRoot,progress,update=false){
+    return require('./godotService').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
+      download:downloadFile,progress,update,logger:createLogger('installer',{toolId:'godot',toolName:'Godot'})});
+  },
   async installBlender(installRoot,progress){
     return require('./blenderService').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
       download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'blender',toolName:'Blender'})});
@@ -6330,4 +6334,4 @@ module.exports = {
 };
 
 const storageOperations = require('./storageOperations');
-storageOperations.protect(module.exports, ['installHumanoit', 'installBlender', 'installAudacity', 'installDarktable', 'installTool', 'repairToolInstallation', 'uninstallTool', 'updateToolInstallation']);
+storageOperations.protect(module.exports, ['installGodot','installHumanoit', 'installBlender', 'installAudacity', 'installDarktable', 'installTool', 'repairToolInstallation', 'uninstallTool', 'updateToolInstallation']);

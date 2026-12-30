@@ -1928,6 +1928,19 @@ function ArtifactPreview({ artifact, className = '', compact = false }) {
 
   const previewKind = getArtifactPreviewKind(artifact);
 
+  if (artifact.blenderBake && artifact.manifestPath) {
+    const caches = Object.keys(artifact.blenderBake.files || {}).filter(name => name.endsWith('.pc2'));
+    return (
+      <div className={`rounded-2xl border border-white/10 bg-slate-950/40 p-4 text-sm text-slate-300 ${className}`}>
+        <p>Move or copy the entire Blender folder to keep the simulation working.</p>
+        <p className="mt-2 break-all">{[artifact.fileName, ...caches].join(' · ')}</p>
+        <label className="mt-3 block">Bake manifest
+          <input className="store-input mt-1" readOnly value={artifact.manifestPath} />
+        </label>
+      </div>
+    );
+  }
+
   if (previewKind === 'planning-packet') {
     const packet = artifact?.packet && typeof artifact.packet === 'object' ? artifact.packet : {};
     const sourceArtifacts = Array.isArray(packet.sourceArtifacts) ? packet.sourceArtifacts : [];

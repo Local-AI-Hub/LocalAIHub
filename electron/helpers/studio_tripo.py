@@ -168,7 +168,8 @@ def peak_memory():
 if __name__=='__main__':
     job=json.load(open(sys.argv[1],encoding='utf8'))
     device='cuda' if job['mode']=='lowVram' else 'cpu'
-    torch.set_num_threads(min(6,max(1,(os.cpu_count() or 2)//2)))
+    torch.set_num_threads(int(os.environ.get('HUB_WORKER_THREADS', '1')))
+    torch.set_num_interop_threads(1)
     if device=='cuda' and not torch.cuda.is_available():raise RuntimeError('CUDA unavailable')
     report('Loading checkpoint')
     state=torch.load(job['weights'],weights_only=True,map_location='cpu',mmap=True)

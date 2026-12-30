@@ -1,3 +1,4 @@
+import {BlenderQA} from './MotionWorkers';
 import React,{useState,useEffect} from 'react';
 
 const active=job=>['running','canceling','publishing'].includes(job?.status);
@@ -74,6 +75,7 @@ export default function MotionTransfer({project,id,frame,end,run,setError,clips}
         <label>Armature <select value={arm} onChange={e=>setArm(e.target.value)}>
           {shot?.armatures.map(a=><option key={a.name}>{a.name}</option>)}</select></label>
         {arm?<>{number('First Blender frame','start',bounds,setBounds)}{number('Last','end',bounds,setBounds)}
+          {shot&&<BlenderQA key={report.id+scene+arm} selectionId={report.id} scene={shot} actor={arm} setError={setError}/>}
           <button onClick={()=>send('extractRig')}>Export rig and clip to GLB</button></>:<small>No armature in this scene.</small>}
       </>}
       {job?.status==='completed'&&job.filePath?.endsWith('.glb')&&<button onClick={()=>{

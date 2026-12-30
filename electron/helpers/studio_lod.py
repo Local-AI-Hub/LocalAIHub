@@ -162,7 +162,7 @@ def transfer(high,low,span):
     scene.cycles.device='CPU'
     scene.cycles.samples=1
     scene.render.threads_mode='FIXED'
-    scene.render.threads=4
+    scene.render.threads=int(os.environ.get('HUB_WORKER_THREADS','1'))
     graph=mat.node_tree
     shader=graph.nodes.get('Principled BSDF')
     # Bake albedo through emission, independent of lights, metallic response and world.

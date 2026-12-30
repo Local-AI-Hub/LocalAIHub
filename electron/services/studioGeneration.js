@@ -35,7 +35,7 @@ async function inspect(id,imagesOnly=false){
   await safe(paths().toolsRoot,py(id));
   try{
     const code=imagesOnly?"import numpy,scipy.interpolate,PIL;print('{}')":"import json,torch,numpy,trimesh,skimage.measure,PIL;print(json.dumps(dict(torch=torch.__version__,cuda=torch.cuda.is_available(),gpu=torch.cuda.get_device_name() if torch.cuda.is_available() else None)))";
-    const {stdout}=await promisify(execFile)(py(id),['-I','-c',code],{windowsHide:true,timeout:45000});
+    const {stdout}=await promisify(execFile)(py(id),['-I','-c',code],{env:require('./workerResources').env(),windowsHide:true,timeout:45000});
     return {id,...JSON.parse(stdout.trim().split('\n').at(-1))};
   }catch{return null;}
 }
@@ -64,7 +64,10 @@ const refinement=require('./studioRefinement');
 const reconstruction=require('./studioReconstruction');
 function worker(exe,args,signal,env=process.env){
   return new Promise((resolve,reject)=>{
-    const child=spawn(exe,args,{env,windowsHide:true,stdio:['ignore','pipe','ignore'],signal});
+    signal.throwIfAborted();
+    const resources=require('./workerResources');
+    const child=spawn(exe,resources.args(args),{env:resources.env(env),windowsHide:true,stdio:['ignore','pipe','ignore']});
+    resources.monitor(child,signal);
     const lines=require('readline').createInterface({input:child.stdout});
     let result,diagnostic;
     lines.on('line',line=>{
@@ -353,10 +356,14 @@ async function action(args){
   const {signal}=controller;
   job={id:randomUUID(),action:args.action,status:'running',message:'Checking local files'};
   const started=Date.now();
-  work(args,signal,started).then(()=>{
+  require('./workerResources').shared.schedule({
+    exclusive:true,signal,gpu:args.mode!=='cpu'&&['generate','human','reviewHuman','imageRig','turntable'].includes(args.action),
+    abort:e=>controller.abort(e)
+  },()=>work(args,signal,started)).then(()=>{
     job.status=signal.aborted?'canceled':job.partial?'partial':'completed';
     job.message=signal.aborted?'Canceled':job.partial?'Partial result. Check the saved stages and warnings.':job.textured===false?'Saved geometry only. Texture unavailable.':args.action==='openPackage'?'Package ready':(job.filePath||job.videoPath)?'Saved to Outputs':args.action==='reviewHuman'?'Capture review complete':['analyze','inspect'].includes(args.action)?'Mesh analysis complete':'Checkpoint verified';
   },err=>{
+    if(signal.aborted&&signal.reason?.name==='Error'){job.status='failed';job.message=signal.reason.message;return;}
     job.status=signal.aborted?'canceled':'failed';
     job.message=signal.aborted?'Canceled':err.code||err.name==='TypeError'?'Could not complete this step. Check the connection, files and disk space.':err.message;
   }).finally(()=>{active=false;job.elapsedSeconds=(Date.now()-started)/1000;});

@@ -16,7 +16,8 @@ for o in scene.objects:
  if o.get('studio_id'):
   rows.append([o['studio_id'],list(o.location),[math.degrees(a) for a in o.matrix_basis.to_quaternion().to_euler('ZYX')],list(o.scale)])
 with open(sys.argv[-2],'w') as f:json.dump(rows,f)`;
-  try{await require('util').promisify(execFile)(app.exe,['-b','--factory-startup','--disable-autoexec','--offline-mode',row.filePath,'--python-exit-code','1','--python-expr',script,'--',file,String(frame)],{windowsHide:true,timeout:120000});}
+  try{const resources=require('./workerResources');
+   await resources.shared.schedule({exclusive:true},()=>require('util').promisify(require('child_process').execFile)(app.exe,resources.args(['-b','--factory-startup','--disable-autoexec','--offline-mode',row.filePath,'--python-exit-code','1','--python-expr',script,'--',file,String(frame)]),{env:resources.env(),windowsHide:true,timeout:120000}));}
   catch{throw Error('Could not read Studio transforms from the Blender export.');}
   const operations=[];
   for(const [id,position,rotation,scale] of await fs.readJson(file)){

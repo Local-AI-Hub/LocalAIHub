@@ -2,9 +2,12 @@ const fs=require('fs/promises'),path=require('path');
 const schema=require('../shared/pipelineSchema.cjs');
 const {definitions}=require('../shared/studioNodes.cjs');
 const reconstruction='threshold ratio weld normalize material color roughness metalness';
+const bakeOptions='colliders twoSided pins grabs zones rig head cuts gravity friction clearance damping bend memory cohesion selfDistance steps iterations settle guideStride';
 const options={
+ clothBake:bakeOptions,hairBake:bakeOptions,
  imageTo3D:reconstruction,batchImageTo3D:reconstruction,multiView3D:reconstruction,turntable3D:reconstruction,
- motionCapture3D:'crop',bodyMotion:'contactFrame selfCalibrate baselineMeters clapSync cameras confidence smoothing tolerance scale calibrationFrame maxGap origin distance steps side yaw balance breathing style target targetId path follow natural assist coordinated expressiveness seatHeight corrections pins blendIn blendOut plant spikeDegrees face hands gestures',
+ blenderMotionQA:'plane surface map plants heightMeters soleMeters wristDegrees popDegreesPerSecond slideFraction',
+ motionCapture3D:'crop cameras heightMeters trackHands fingers level floorMeters clearance confidence smoothing scale maxGap yaw plant',bodyMotion:'heightMeters trackHands fingers level floorMeters clearance contactFrame selfCalibrate baselineMeters clapSync cameras confidence smoothing tolerance scale calibrationFrame maxGap origin distance steps side yaw balance breathing style target targetId path follow natural assist coordinated expressiveness seatHeight corrections pins blendIn blendOut plant spikeDegrees face hands gestures',
  facialMotion:'alignAudio words phonemes cues smoothing emotion targetId expressionMap strength reaction gaze asymmetry captureMix inSeconds lead gate fade duration interval x y presetId',
  meshCleanup:'smooth material color metalness roughness',
  characterPreparation:'marks gap confirmRepair avatar name segments bones weights',
@@ -47,16 +50,25 @@ async function inspect(analysis,input,open=id=>require('./studioService').studio
      if(n.type==='bodyMotion'&&c.options?.balance!==undefined&&(!Number.isFinite(c.options.balance)||c.options.balance<0||c.options.balance>1))issue(n,'balance must be a number from 0 to 1.','error','configuration');
    }
    if(!analysis.reachableNodeIds.includes(n.id))continue;
+   if(['bodyMotion','motionCapture3D'].includes(n.type)&&c.backend==='sam'&&!(await require('./samRuntime').setup('status')).linked)
+     issue(n,'Link an authorized SAM runtime in Capture setup.');
+   if(['clothBake','hairBake','blenderMotionQA'].includes(n.type)&&!(await fs.stat(c.filePath).catch(()=>null))?.isFile())issue(n,'Choose an existing trusted Blender scene.');
    if(n.type==='bodyMotion'&&c.motion==='stereo'){
      const o=c.options||{};
      if(!Array.isArray(o.cameras)||o.cameras.length!==2)issue(n,'Supply two camera clips.','error','configuration');
      else for(const cam of o.cameras){
        const f=cam?.filePath;
        if(typeof f!=='string'||!path.isAbsolute(f)||/^[/\\]{2}/.test(f)||!(await fs.stat(f).catch(()=>null))?.isFile())issue(n,'Choose an existing local camera clip.');
-       try{require('./bodyCapture').camera(o.selfCalibrate?{position:[0,0,0],lookAt:[0,1,0],fov:cam.fov,fovAxis:cam.fovAxis}:cam);}
+       try{if(c.backend!=='sam'||!o.selfCalibrate||cam.fov!=null)require('./bodyCapture').camera(o.selfCalibrate?{position:[0,0,0],lookAt:[0,1,0],fov:cam.fov,fovAxis:cam.fovAxis}:cam);}
        catch{issue(n,'Check both camera fields of view and poses.','error','configuration');}
      }
-     if(o.selfCalibrate&&(!Number.isFinite(o.baselineMeters)||o.baselineMeters<.1||o.baselineMeters>30||!o.cameras?.every?.(c=>['vertical','horizontal'].includes(c?.fovAxis))))issue(n,'Supply both FOV axes and a measured baseline in meters.','error','configuration');
+     if(o.selfCalibrate&&c.backend==='sam'&&!o.baselineMeters&&!o.heightMeters)issue(n,'Supply camera separation or measured height.','error','configuration');
+     if(o.selfCalibrate&&c.backend!=='sam'&&(!Number.isFinite(o.baselineMeters)||o.baselineMeters<.1||o.baselineMeters>30||!o.cameras?.every?.(c=>['vertical','horizontal'].includes(c?.fovAxis))))issue(n,'Supply both FOV axes and a measured baseline in meters.','error','configuration');
+   }
+   if(n.type==='godotProject'){
+     const app=await require('./godotService').discover(require('./configService').getAppPaths());
+     if(!app||app.missing)issue(n,'Install or link Godot in Library.');
+     if(!require('./godotService').local(c.projectFolder)||!await fs.stat(path.join(c.projectFolder,'project.godot')).then(s=>s.isFile()).catch(()=>false))issue(n,'Choose a local folder containing project.godot.');
    }
    const file=n.type==='humanoitCharacter'?(c.nativeGlb||c.portableGlb):n.type==='studioScene'?c.folderPath:['videoInput','audioInput','imageInput','meshInput'].includes(n.type)?c.filePath:null;
    if(file){

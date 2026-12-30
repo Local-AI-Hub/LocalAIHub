@@ -3,6 +3,7 @@ const fs=require('fs-extra'),path=require('path');
 const {execFile}=require('child_process');
 const {check}=require('../shared/performance.cjs');
 const {media}=require('./studioMedia');
+const resources=require('./workerResources');
 const external=require('./studioExternal');
 
 function command(exe,args,dir,signal,message){
@@ -10,16 +11,14 @@ function command(exe,args,dir,signal,message){
  return new Promise((resolve,reject)=>{
   // Wait for process exit before disposing the working directory on Windows.
   let failed=false;
-  const child=execFile(exe,args,{cwd:dir,windowsHide:true,timeout:30*60*1000,maxBuffer:8*1024*1024,
-    env:{...process.env,CUDA_VISIBLE_DEVICES:'-1',OMP_NUM_THREADS:'5'}},
+  const child=execFile(exe,args,{cwd:dir,windowsHide:true,maxBuffer:8*1024*1024,
+    env:resources.env({...process.env,CUDA_VISIBLE_DEVICES:'-1'})},
     (err,out,log)=>{
      failed=!!err;
      if(!err)resolve(out+'\n'+log);
     });
-  const stop=()=>child.kill();
-  signal.addEventListener('abort',stop,{once:true});
+  resources.monitor(child,signal,30*60*1000);
   child.once('close',code=>{
-    signal.removeEventListener('abort',stop);
     if(failed||code!==0||signal.aborted)reject(Error(message+' failed. Check the photos, local installation and free disk space.'));
   });
  });
@@ -97,16 +96,16 @@ async function reconstruct({args,job,dir,worker,helper,signal,app},copyImage){
  const db=['--database_path','data.db'],input=['--image_path','images'];
  const camera=focalPx?['--ImageReader.camera_model','PINHOLE','--ImageReader.camera_params',[focalPx,focalPx,width/2,height/2].join(',')]:['--ImageReader.camera_model','SIMPLE_RADIAL'];
  await run('Finding photo features',colmap,'feature_extractor',...db,...input,'--ImageReader.single_camera','1',...camera,
-  '--FeatureExtraction.use_gpu','0','--FeatureExtraction.num_threads','5','--SiftExtraction.max_num_features','2500');
- await run('Matching photos',colmap,'exhaustive_matcher',...db,'--FeatureMatching.use_gpu','0','--FeatureMatching.num_threads','5');
- await run('Registering cameras',colmap,'mapper',...db,...input,'--output_path','sparse','--Mapper.num_threads','5',
+  '--FeatureExtraction.use_gpu','0','--FeatureExtraction.num_threads',String(resources.threads()),'--SiftExtraction.max_num_features','2500');
+ await run('Matching photos',colmap,'exhaustive_matcher',...db,'--FeatureMatching.use_gpu','0','--FeatureMatching.num_threads',String(resources.threads()));
+ await run('Registering cameras',colmap,'mapper',...db,...input,'--output_path','sparse','--Mapper.num_threads',String(resources.threads()),
   ...(focalPx?['--Mapper.ba_refine_focal_length','0','--Mapper.ba_refine_extra_params','0']:[]));
  check(await fs.pathExists(path.join(dir,'sparse/0/images.bin')),'No camera set matched. Increase overlap and avoid reflections.');
  const log=await run('Measuring camera alignment',colmap,'model_analyzer','--path','sparse/0');
  const stats=registration(log,images.length);
  job.registration={...stats,focalPx,width,height,stageSeconds};
  await run('Undistorting photos',colmap,'image_undistorter',...input,'--input_path','sparse/0','--output_path','dense','--output_type','COLMAP','--max_image_size','1024');
- const threads=['--max-threads','5'];
+ const threads=['--max-threads',String(resources.threads())];
  await run('Converting calibrated cameras',convert,...threads,'-i','dense','-o','scene.mvs');
  await run('Fusing dense depth maps on CPU',densify,...threads,'-i','scene.mvs','-o','dense.mvs','--resolution-level','0','--number-views','4');
  const cloud=await fs.open(path.join(dir,'dense.ply'),'r').catch(()=>null);

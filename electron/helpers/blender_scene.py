@@ -20,7 +20,11 @@ def armature(obj):
 
 def describe(scene):
     r = scene.render
-    return dict(name=scene.name, armatures=[armature(o) for o in scene.objects if o.type == "ARMATURE"],
+    return dict(name=scene.name, surfaces=[dict(name=o.name,kind=o.type,
+                points=len(o.data.vertices if o.type=='MESH' else o.data.points),
+                strands=len(o.data.curves) if o.type=='CURVES' else 0,
+                groups=[g.name for g in o.vertex_groups][:512] if o.type=='MESH' else [])
+                for o in scene.objects if o.type in ('MESH','CURVES')][:512], armatures=[armature(o) for o in scene.objects if o.type == "ARMATURE"],
                 studioCameras=[dict(name=o.name,id=o.get("studio_camera_id"),studioName=o.get("studio_name")) for o in scene.objects if o.type=="CAMERA" and isinstance(o.get("studio_camera_id"),str)],
                 cameras=sorted(o.name for o in scene.objects if o.type == "CAMERA"),
                 camera=scene.camera.name if scene.camera else None, start=scene.frame_start,
@@ -51,6 +55,21 @@ def dependencies(fingerprint=False):
                     files.append((filename, -1, -1))
             if not os.path.exists(filename):
                 missing.add(name)
+    # PC2 files belong to mesh modifiers, outside bpy.data.cache_files.
+    for owner in bpy.data.objects:
+        for modifier in owner.modifiers:
+            if modifier.type != 'MESH_CACHE' or modifier.cache_format != 'PC2':
+                continue
+            name = modifier.filepath
+            filename = bpy.path.abspath(name, library=owner.library)
+            try:
+                stat = os.stat(filename)
+                if not os.path.isfile(filename) or stat.st_size < 32:
+                    raise ValueError()
+                if fingerprint:
+                    files.append((filename, stat.st_size, stat.st_mtime_ns))
+            except (OSError, ValueError):
+                missing.add(name or 'Unassigned PC2 cache')
     if fingerprint:
         return hashlib.sha256(json.dumps(sorted(files)).encode()).hexdigest()
     return sorted(missing)
@@ -153,7 +172,7 @@ def character_job():
                 delta = Vector(sample["offset"])
                 if data.get("relative"):
                     delta -= Vector(data["frames"][0]["offset"])
-                bone.location = matrix.inverted() @ delta
+                bone.location = matrix.inverted() @ (delta / scene.unit_settings.scale_length)
                 if data.get("relative"): bone.location += origin
                 bone.keyframe_insert("location", frame=f, group=bone.name)
         if i in (0, len(data["frames"])//2, len(data["frames"])-1):
@@ -205,6 +224,8 @@ def render():
             if node.type == 'OUTPUT_FILE':
                 node.mute = True
     r = scene.render
+    r.threads_mode="FIXED"
+    r.threads=int(os.environ.get("HUB_WORKER_THREADS", "1"))
     r.use_sequencer = False
     r.use_multiview = False
     r.use_border = False
@@ -299,7 +320,23 @@ def render():
 bpy.ops.wm.open_mainfile(filepath=request["source"], load_ui=False, use_scripts=False)
 if not bpy.data.filepath or not os.path.samefile(bpy.data.filepath, request["source"]):
     raise RuntimeError("Could not load file")
-if "armature" in request:
+if request.get("soft"):
+    if dependencies() or dependencies(True)!=request["stamp"] or bpy.app.version_string!=request["version"]:
+        raise ValueError("Changed dependencies")
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name("soft_bake.py")), init_globals={"request":request,"directory":directory})
+elif "motionProbe" in request:
+    import importlib.util
+    module = importlib.util.spec_from_file_location("hub_probe", Path(__file__).with_name("motion_probe.py"))
+    probe = importlib.util.module_from_spec(module)
+    module.loader.exec_module(probe)
+    if dependencies() or dependencies(True) != request["stamp"]:
+        raise ValueError("Relink changed assets")
+    report = probe.probe(request["motionProbe"], lambda n: print("HUB_QA", n, flush=True))
+    if dependencies(True) != request["stamp"]:
+        raise ValueError("Changed assets")
+    (directory / "probe.json").write_text(json.dumps(report, allow_nan=False), encoding="utf8")
+elif "armature" in request:
     character_job()
 elif "scene" in request:
     render()

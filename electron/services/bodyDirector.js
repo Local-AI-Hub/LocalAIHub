@@ -121,7 +121,7 @@ async function extras(args,b){
   }
   return plans;
 }
-async function draft(scene,args){
+async function draft(scene,args,observed){
   const {frame:start,end,body:b={}}=args;
   check(scene.revision===args.revision,'Reload before drafting body motion.');
   check(b&&frame(start)&&frame(end)&&start<=end&&end-start<600&&modes.includes(b.motion),'Choose a body action and 1 to 600 frames.');
@@ -209,7 +209,12 @@ async function draft(scene,args){
     }
     return angle;
   };
-  const rows=captured?await require('./bodyCapture').capture(scene,start,end,b,stats):null;
+  const rows=observed?.samples??(captured?await require('./bodyCapture').capture(scene,start,end,b,stats):null);
+  const extended=observed&&b.trackHands!==false?{...map,...require('./samSolve').handMap(solver.bones,b.fingers)}:map;
+  if(observed){
+    Object.assign(stats,{sam:observed.stats,missing:observed.stats.missing,partial:observed.stats.partial});
+    stats.mappedFingerJoints=Object.keys(extended).length-Object.keys(map).length;
+  }
   const mood=b.face?.emotion??(motion==='gesture'?'warm':reach?'focused':'neutral');
   const directed=b.coordinated?{...b,face:{emotion:mood,...(target?{targetId:target.id}:{}),...b.face}}:b;
   const layers=await extras(args,directed),keys=[],locks=[],propKeys=[];
@@ -219,6 +224,7 @@ async function draft(scene,args){
   const footAt=(i,t)=>pos(first,feet[i]).sub(origin).applyAxisAngle(up,heading(t)).add(origin).add(path.at(t));
 
   for(let i=0;i<n;i++){
+    observed?.signal?.throwIfAborted();
     const f=start+i,t=i/Math.max(1,n-1),time=i/scene.fps,m=world(scene,o,f);
     const base=poseAt(source,f,o.curve),rotations={...base.rotations},offset=V(...base.offset);
     const key={frame:f,rotations,...(base.weights?{weights:{...base.weights}}:{})};
@@ -234,9 +240,10 @@ async function draft(scene,args){
       const row=rows[i];
       if(row.root){
         const aims=aimRows(row,map).filter(([a,c])=>map[a]!=null&&map[c]!=null);
-        const solved=solver.solve(source,f,o.curve,m,aims);
-        for(const [a] of aims)tracked.add(map[a]);
-        for(const id of tracked)if(aims.some(([a])=>map[a]===id))state[id]=solved.solvedPose.rotations[id]||[0,0,0];
+        if(observed&&b.trackHands!==false)aims.push(...require('./samSolve').handAims(row.points,extended));
+        const solved=solver.solve(extended===map?source:{...source,map:extended},f,o.curve,m,aims);
+        for(const [a] of aims)tracked.add(extended[a]);
+        for(const id of tracked)if(aims.some(([a])=>extended[a]===id))state[id]=solved.solvedPose.rotations[id]||[0,0,0];
         state.root=row.root;
       }
       for(const id of tracked)rotations[id]=state[id];
@@ -369,6 +376,7 @@ async function draft(scene,args){
     }
   }
   for(const [i,key] of keys.entries()){
+    observed?.signal?.throwIfAborted();
     if(i%24===0)await new Promise(resolve=>setImmediate(resolve));
     const f=key.frame,m=world(scene,o,f),contacts=locks[i];
     const isolated={skin:rig.skin,map,lengths:rig.lengths,limits:rig.limits,keys:[key],contacts:[]};
@@ -474,6 +482,7 @@ async function draft(scene,args){
       for(const [j,id] of feet.entries()){
         if(id==null||!joints[sides[j]+'Foot'].every(role=>map[role]!=null))continue;
         const point=pos(initial,id),name=sides[j]+'Foot';
+        if(observed&&rows[i].stance?.[j]!==true){delete planted[name];continue;}
         if(point.z>ground+.075*height||planted[name]&&point.distanceTo(planted[name].point)>.2*height)delete planted[name];
         if(point.z<=ground+.045*height&&!planted[name]){
           planted[name]={point:point.setZ(ground),orientation:initial.transforms[id].orientation};
@@ -544,7 +553,16 @@ async function draft(scene,args){
     warnings.add('Edge blending changes contact positions. Review the transition frames.');
   }
   if(stats.calibration)warnings.add('Camera pose estimated from upright body motion. Scale depends on measured baseline. Check reprojection errors and synchronized frames.');
-  if(motion==='capture')warnings.add('Single-view translation is image-plane only. Depth and heading are ambiguous without a calibrated reference.');
+  if(observed){
+    warnings.add('Single subject and fixed cameras only. Occluded joints are predictions. Detector score is not per-joint confidence.');
+    if(stats.sam.calibration?.method==='sam-body-v1')warnings.add('Body-based camera estimate. Check fitted lenses, synchronization and planted feet. The raw two-view test was inconclusive.');
+    if(stats.sam.offscreen)warnings.add(stats.sam.offscreen+' joint samples were absent, outside the image or below threshold.');
+    if(stats.sam.filled)warnings.add(stats.sam.filled+' joint samples were interpolated across short gaps.');
+    if(stats.sam.floorMeters==null)warnings.add('Ground contact unavailable. Keep heels and toes in view.');
+    if(!stats.sam.metric)warnings.add('Scale is estimated. Supply measured height or a measured camera baseline for metric motion.');
+    if(motion==='capture')warnings.add('Monocular depth and floor tilt are estimates. Check contacts and turns.');
+    if(!stats.mappedFingerJoints)warnings.add('No mapped finger joints were tracked.');
+  }else if(motion==='capture')warnings.add('Single-view translation is image-plane only. Depth and heading are ambiguous without a calibrated reference.');
   if(stats.projection?.some(c=>c.fovAxis==='legacy'))warnings.add('Legacy square angular span. Specify fovAxis vertical or horizontal per camera for calibrated aspect correction.');
   if(stats.repaired)warnings.add(stats.repaired+' isolated joint spikes corrected.');
   if(stats.misses)warnings.add('Some targets exceed reach. Shorten the stride or move the target closer.');

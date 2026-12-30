@@ -54,7 +54,7 @@ async function decode({filePath,inSeconds=0,gate=.008},start,end,fps,output){
     check(typeof filePath==='string'&&path.isAbsolute(filePath)&&!filePath.startsWith('\\\\')&&!filePath.startsWith('//')&&!filePath.slice(2).includes(':')&&
       /\.(wav|mp3|flac|m4a|ogg|aac|avi|m4v|mov|mp4|mkv|webm)$/i.test(filePath),'Choose a local voice recording.');
     check(Number.isFinite(inSeconds)&&inSeconds>=0&&inSeconds<=86400&&Number.isFinite(gate)&&gate>=0&&gate<1,'Check audio offset and silence threshold.');
-    const args=['-v','error','-nostdin','-protocol_whitelist','file','-format_whitelist','wav,mp3,flac,mov,avi,ogg,aac,matroska,webm',
+    const args=['-v','error','-nostdin','-threads','1','-filter_threads','1','-protocol_whitelist','file','-format_whitelist','wav,mp3,flac,mov,avi,ogg,aac,matroska,webm',
       '-ss',String(inSeconds),'-i',filePath,'-t',String((end-start+1)/fps),'-map','0:a:0','-vn','-ac','1','-ar','16000','-f','f32le','pipe:1'];
     if(output)args.splice(-3,3,'-f','wav',output);
     return new Promise((resolve,reject)=>execFile(resolveFfmpegPath(),args,{windowsHide:true,encoding:'buffer',timeout:60000,maxBuffer:40*1024*1024},

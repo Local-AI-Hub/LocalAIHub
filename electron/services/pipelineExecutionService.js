@@ -10458,7 +10458,10 @@ async function executeActiveRun(graph, context) {
       const progressReporter = createProgressReporter(activeRun, node.id);
       await orchestrator.ensureToolForNode(node, progressReporter);
       checkCancellation(activeRun);
-      const result = await executeNode(node, graph, activeRun, context, progressReporter);
+      const executeStep = () => executeNode(node, graph, activeRun, context, progressReporter);
+      const result = isHeavyLocalPipelineNode(node) || node.type === 'godotProject'
+        ? await require('./workerResources').shared.schedule({exclusive:true,blender:false,signal:activeRunAbortController.signal},executeStep)
+        : await executeStep();
       checkCancellation(activeRun);
       await orchestrator.releaseToolForNode(node, nextNode, progressReporter);
       checkCancellation(activeRun);

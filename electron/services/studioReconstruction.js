@@ -19,7 +19,7 @@ async function run(ctx){
     for(let i=0;i<count;i++){
       job.message='Reading turntable frame '+(i+1)+' of '+count;
       const file=path.join(dir,'view'+i+'.png');
-      await exec(require('./mediaCompositionService').resolveFfmpegPath(),['-v','error','-nostdin','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm,avi','-ss',String(start+duration*i/count),'-i',args.filePath,'-frames:v','1','-vf','scale=1024:1024:force_original_aspect_ratio=decrease',file],{signal,windowsHide:true,timeout:45000});
+      await exec(require('./mediaCompositionService').resolveFfmpegPath(),['-v','error','-nostdin','-filter_threads','1','-threads','1','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm,avi','-ss',String(start+duration*i/count),'-i',args.filePath,'-frames:v','1','-threads','1','-vf','scale=1024:1024:force_original_aspect_ratio=decrease',file],{signal,windowsHide:true,timeout:45000});
       check(await fs.pathExists(file),'Could not decode a turntable frame.');
       files.push(file);
     }

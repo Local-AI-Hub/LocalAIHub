@@ -456,7 +456,7 @@ async function shutdownOwnedResources() {
   appUpdateService.dispose();
 }
 
-const blenderJobs = require('./services/blenderRender').create({
+const blenderJobs = require('./services/renderWorkers').attach({
   paths:getAppPaths,
   worker:path.join(app.isPackaged ? process.resourcesPath : __dirname,'helpers','blender_scene.py'),
   ffmpeg:()=>require('./services/mediaCompositionService').resolveFfmpegPath(),
@@ -2707,10 +2707,37 @@ function registerIpcHandlers() {
     if(args.action==='launch')await shell.openExternal(service.address);
     return info;
   },'Could not access Humanoit. Check Library settings.',{refreshMode:'none'}));
+  ipcMain.handle('editor-projects:godot',(event,args)=>withPlainEnglishErrors(async()=>{
+    const service=require('./services/godotService'),paths=getAppPaths();
+    const action=args.action;
+    if(action==='status')return await service.discover(paths)||{};
+    if(action==='disconnect'){await service.disconnect(paths);return {};}
+    if(action==='install'||action==='update')
+      return require('./services/installerService').installGodot(args.installRoot,sendInstallProgress,action==='update');
+    if(action==='link'||action==='project'){
+      const parent=BrowserWindow.fromWebContents(event.sender);
+      const pick=await dialog.showOpenDialog(parent,{title:action==='link'?'Choose a trusted Godot 4 editor folder':'Choose a trusted folder containing project.godot',properties:['openDirectory']});
+      if(pick.canceled)return {canceled:true};
+      return action==='project'?{folder:pick.filePaths[0]}:service.link(paths,pick.filePaths[0]);
+    }
+    const app=await service.discover(paths);
+    if(!app||app.missing)throw Error('Relink the Godot editor in Library.');
+    if(action==='check')return {...app,...await service.check(app)};
+    if(action==='launch')await service.launch(app);
+    else if(action==='folder'){
+      if(await shell.openPath(app.bin))throw Error('Could not open the Godot folder.');
+    }else throw Error('Choose a supported Godot action.');
+    return app;
+  },'Could not access Godot. Check the linked editor.',{refreshMode:'none'}));
+  ipcMain.handle('worker-jobs',(_event,args)=>withPlainEnglishErrors(
+    ()=>args.action==='settings'?require('./services/workerResources').settings(args.policy):blenderJobs.action(args),
+    'Check worker settings and local storage.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:blender',(event,args)=>withPlainEnglishErrors(async()=>{
     const service=require('./services/blenderService'),paths=getAppPaths();
-    if(blenderJobs.busy() && ['disconnect','link','detect','install','inspect','render'].includes(args.action))
+    if(blenderJobs.inUse() && !(args.action==='render'&&args.queue) && ['disconnect','link','detect','install','inspect','render'].includes(args.action))
       throw Error('Finish or cancel the current Blender job first.');
+    if(['clothBake','hairBake'].includes(args.action))return blenderJobs.bake(args);
+    if(args.action==='motionQA')return blenderJobs.motion(args);
     if(args.action==='job')return blenderJobs.status();
     if(args.action==='cancel'){
       blenderJobs.cancel(args.id);
@@ -2842,6 +2869,16 @@ function registerIpcHandlers() {
       const model=args.model===true;
       const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:model?'Choose a model or character package':'Choose a subject image',properties:['openFile'],filters:[{name:model?'Model':'Image',extensions:model?['glb','gltf']:['png','jpg','jpeg','webp']}]});
       return pick.canceled?{canceled:true}:{filePath:pick.filePaths[0]};
+    }
+    if(args.action==='samSetup'){
+      const runtime=require('./services/samRuntime'),op=args.operation;
+      if(['link','install','repair'].includes(op)){
+        if(args.authorized!==true)throw Error('Confirm individual authorization before linking the runtime.');
+        const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Select a trusted local SAM installation containing env, models and third_party',properties:['openDirectory']});
+        if(pick.canceled)return {canceled:true};
+        return runtime.setup(op,pick.filePaths[0],true);
+      }
+      return runtime.setup(op);
     }
     if(args.action==='captureSetup')return require('./services/captureRuntime').setup(args.options);
     if(args.action==='facial')return require('./services/facialAnimation').action({...args.options,projectId:args.projectId,revision:args.revision});
@@ -3299,6 +3336,7 @@ function registerIpcHandlers() {
 async function startApplication() {
   app.setAppUserModelId(APP_USER_MODEL_ID);
   await ensureStorage();
+  require('./services/workerResources').configure(getAppPaths().configRoot);
   await registerAssetLibraryPreviewProtocol();
   const initialConfig = await readConfig();
   setCloseBehaviorPreference(initialConfig.closeBehavior);

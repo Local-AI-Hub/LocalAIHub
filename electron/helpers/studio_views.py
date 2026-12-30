@@ -34,7 +34,8 @@ def foreground(file):
         if session is None:
             import onnxruntime as ort
             opts=ort.SessionOptions()
-            opts.intra_op_num_threads=3
+            opts.intra_op_num_threads=int(__import__('os').environ.get('HUB_WORKER_THREADS','1'))
+            opts.inter_op_num_threads=1
             session=ort.InferenceSession(cfg['segment'],sess_options=opts,providers=['CPUExecutionProvider'])
         rgb=np.asarray(pic.convert('RGB').resize((320,320)),dtype=np.float32)/255
         x=((rgb-[.485,.456,.406])/[.229,.224,.225]).transpose(2,0,1)[None].astype('float32')

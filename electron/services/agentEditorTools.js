@@ -1,8 +1,13 @@
 const {editorIds, editorName} = require('../shared/darktableCatalog.cjs');
 
-const installers = {humanoit:'installHumanoit',darktable:'installDarktable', audacity:'installAudacity', blender:'installBlender'};
+const installers = {godot:'installGodot',humanoit:'installHumanoit',darktable:'installDarktable', audacity:'installAudacity', blender:'installBlender'};
 
 async function installedEditor(id) {
+  if(id==='godot'){
+    const app=await require('./godotService').discover(require('./configService').getAppPaths());
+    if(app)return {id,name:'Godot',installed:true,version:app.version,status:app.missing?'unavailable':'linked'};
+    return;
+  }
   if(id==='humanoit'){
     const s=await require('./humanoit').action('status');
     if(s.bin)return {id,name:editorName(id),installed:true,address:s.address,problem:s.problem,status:s.problem?'unavailable':s.running?'running':s.configured?'configured':'setup required'};
@@ -34,6 +39,7 @@ async function diagnose(id){
   const result={toolId:id,installed:true,status:tool.status,address:tool.address,ready:false};
   if(tool.problem||tool.status==='setup required')return {...result,message:tool.problem||'Finish official setup in Library.'};
   try{
+    if(id==='godot')return {...result,...await require('./godotService').check(await require('./godotService').discover(require('./configService').getAppPaths()))};
     if(id==='blender'&&tool.status!=='running'){
       const blender=require('./blenderService');
       const app=await blender.discover(require('./configService').getAppPaths());

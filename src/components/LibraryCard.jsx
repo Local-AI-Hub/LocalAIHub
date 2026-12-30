@@ -653,6 +653,14 @@ function LibraryCard({
                   {['Run official setup','Verify character assets','Stop local editor','Change installation'][i]}</button>)}
                 {blenderCheck?.ready&&<p role="status">Character assets verified.</p>}
               </>}
+              {tool.id==='godot' && <>
+                {['check','link','update'].map((action,i)=><button key={action} type="button" className="ghost-button compact-card-button"
+                  disabled={!!(busyMap['check:godot']||busyMap['link:godot']||busyMap['update:godot'])}
+                  onClick={async()=>{setBlenderCheck(null);const result=await onEditorAction(tool.id,action);if(action==='check')setBlenderCheck(result);}}>
+                  {busyMap[action+':godot']?'Working…':['Check Godot','Change editor folder','Update to managed Godot 4'][i]}</button>)}
+                <p className="text-xs text-slate-300">Updates install alongside the linked editor and switch Library to the new copy. Install matching export templates separately in Godot.</p>
+                {blenderCheck?.bin===tool.installDir&&<p role="status">{blenderCheck.message}</p>}
+              </>}
               {tool.id==='blender' && <>
                 <BlenderRender />
                 <button type="button" className="ghost-button w-full justify-center"

@@ -43,8 +43,8 @@ async function run({args,spec,job,signal,dir,config,worker,helper,python,app,che
       const file=local('sample'+i+'.png');
       times.push(start+duration*i/count);
       job.message='Reading candidate '+(i+1)+' of '+count;
-      await exec(require('./mediaCompositionService').resolveFfmpegPath(),['-v','error','-nostdin','-protocol_whitelist','file',
-        '-format_whitelist','mov,matroska,webm,avi','-ss',String(times[i]),'-i',args.filePath,'-frames:v','1','-vf',
+      await exec(require('./mediaCompositionService').resolveFfmpegPath(),['-v','error','-nostdin','-filter_threads','1','-threads','1','-protocol_whitelist','file',
+        '-format_whitelist','mov,matroska,webm,avi','-ss',String(times[i]),'-i',args.filePath,'-frames:v','1','-threads','1','-vf',
         'scale=1536:1536:force_original_aspect_ratio=decrease',file],{signal,windowsHide:true,timeout:45000});
       check(await fs.pathExists(file),'Could not read the selected video range.');
       files['sample'+i]=file;

@@ -62,6 +62,38 @@ async function execute({node,input,dir,signal,progress,review}){
   const choice=await review(a,context);
   check(choice?.decision==='pass','Studio review was declined.');
  };
+ if(['clothBake','hairBake','blenderMotionQA'].includes(type)){
+  const inspection=await stage.blender({action:'inspect',filePath:c.filePath});
+  let current=inspection;
+  try{
+    while(['running','canceling','queued'].includes(current.status)){
+      signal?.throwIfAborted();await pause();
+      current=await stage.blender({action:'status',jobId:inspection.id});
+    }
+    check(current.status==='ready',current.message);
+  }finally{
+    if(signal?.aborted)await stage.blender({action:'cancel',jobId:inspection.id}).catch(()=>{});
+  }
+  if(type!=='blenderMotionQA'){
+    const job=await stage.blender({action:type,phase:'start',selectionId:current.selection.id,
+      scene:c.scene,start:c.start,end:c.end,bake:{...extra,target:c.target}});
+    const r=await require('./motionWorkers').wait(job,signal,progress);
+    const file=await buildFileArtifact(r.filePath,{kind:'file'});
+    file.blenderBake={engine:type==='clothBake'?'cloth':'hair',files:r.artifact.files};
+    return finish({file,report:asReport({...r.artifact.summary,folder:r.folder,jobId:r.id})},'Review simulation and keep the cache folder intact.');
+  }
+  const job=await stage.blender({action:'motionQA',selectionId:current.selection.id,
+    scene:c.scene,armature:c.armature,start:c.start,end:c.end,qa:extra});
+  const result=await require('./motionWorkers').wait(job,signal,progress);
+  return finish({file:await buildFileArtifact(result.filePath,{kind:'file'}),report:asReport(result.artifact.summary)},'Evaluated motion QA · '+result.artifact.summary.status);
+ }
+ if(type==='godotProject'){
+  const app=await require('./godotService').discover(require('./configService').getAppPaths());
+  const assets=Object.fromEntries(['model','texture','audio'].map(k=>[k,input(k)?.filePath]));
+  const {zip,report}=await require('./godotProject').run({app,config:c,assets,dir,signal,progress});
+  return finish({file:await buildFileArtifact(zip,{kind:'file'}),report:asReport(report)},
+   report.build?'Verified Windows executable and reloaded exported resources.':'Verified the Godot compatibility copy.');
+ }
  if(type==='photogrammetry'){
   const images=input('images')?.items?.map(x=>x.artifact.filePath);
   const result=await job({action:'photogrammetry',reconstruction:{images,focalPx:c.focalPx}});
@@ -205,18 +237,22 @@ async function execute({node,input,dir,signal,progress,review}){
   const base={objectId:c.objectId,frame:c.start,end:c.end};
   let draft;
   if(type==='bodyMotion'){
-   draft=await performance.action({...ref(s),action:'body',...base,body:{...extra,motion:c.motion}});
+   draft=await performance.action({...ref(s),action:'body',...base,body:{...extra,motion:c.motion,backend:c.backend}});
   }else if(type==='motionCapture3D'){
    s=await performance.action({...ref(s),action:'link',filePath:input('video').filePath});
-   draft=await performance.action({...ref(s),action:'capture',...base,mode:c.mode,smoothing:c.smoothing,crop:extra.crop});
+   draft=await performance.action({...ref(s),action:'capture',...base,mode:c.mode,backend:c.backend,body:c.backend==='sam'?{...extra,motion:'capture',smoothing:c.smoothing}:undefined,smoothing:c.smoothing,crop:extra.crop});
   }else{
    check(['speech','expression','blink','gaze'].includes(c.action),'Choose a facial performance.');
    if(c.action==='speech')check(input('audio')||extra.words||extra.phonemes||extra.cues,'Connect audio or supply timed speech.');
    draft=await require('./facialAnimation').action({...extra,...ref(s),action:c.action,...base,weights:c.weights,filePath:input('audio')?.filePath});
   }
+  if(draft.engine==='capture'){
+   const completed=await require('./motionWorkers').wait(draft,signal,progress);
+   draft=await stage.motionDraft({...ref(s),objectId:c.objectId,planId:completed.planId});
+  }
   check(draft.plan?.keys?.length,'No usable motion was detected.');
   const {plan,...report}=draft;
-  const affinity=type==='bodyMotion'?{scene:await fs.readJson(source.filePath),actor:c.objectId}:undefined;
+  const affinity=type==='bodyMotion'||c.backend==='sam'?{scene:await fs.readJson(source.filePath),actor:c.objectId}:undefined;
   return finish({motion:await file({rig,plan,affinity},'motion'),report:asReport(report)});
  }
  if(type==='applyMotion'||type==='retargetMotion'){
@@ -240,7 +276,7 @@ async function execute({node,input,dir,signal,progress,review}){
     const row=await produce('status',{key});
     if(row.status==='completed')return {...row,revision:s.revision};
     check(['queued','running'].includes(row.status),row.message||'The Studio render stopped.');
-    const message='Studio '+row.status+' '+(row.progress||0)+' / '+(row.total||'?')+' ('+key+')';
+    const message='Studio '+row.status+' '+(row.progress||0)+' / '+(row.total||'?')+' ('+(row.workerId||key)+')';
     if(last!==message){last=message;progress?.({message});}
     await pause();
    }

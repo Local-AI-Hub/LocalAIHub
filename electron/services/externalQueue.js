@@ -8,7 +8,7 @@ function settings(q){
  for(const [k,min,max] of [['size',64,8192],['samples',1,4096],['chunk',1,500],['restSeconds',0,3600],['softMB',0,200000],['stopMB',0,200000]])
   if(!Number.isInteger(s[k])||s[k]<min||s[k]>max)throw Error('Check queue '+k+' ('+min+' to '+max+').');
  if(!['cycles','eevee','workbench'].includes(s.engine)||!['cpu','cuda','optix','auto'].includes(s.device)||typeof s.fallback!=='boolean'||s.softMB&&s.stopMB&&s.softMB>=s.stopMB||
-   s.resume!=null&&!/^[a-f0-9-]{36}$/.test(s.resume))throw Error('Check queue engine, device, fallback, resume ID and memory thresholds.');
+   s.resume!=null&&(typeof s.resume!=='string'||!/^[a-f0-9-]{36}$/.test(s.resume)))throw Error('Check queue engine, device, fallback, resume ID and memory thresholds.');
  return s;
 }
 async function hash(file){
@@ -16,10 +16,10 @@ async function hash(file){
  for await(const b of fs.createReadStream(file))h.update(b);
  return h.digest('hex');
 }
-const gpu=()=>new Promise(resolve=>execFile('nvidia-smi.exe',['--query-gpu=memory.used','--format=csv,noheader,nounits'],{windowsHide:true,timeout:3500},(e,s)=>{
+const gpu=()=>new Promise(resolve=>execFile(path.join(process.env.SystemRoot||'C:\\Windows','System32','nvidia-smi.exe'),['--query-gpu=memory.used','--format=csv,noheader,nounits'],{windowsHide:true,timeout:3500},(e,s)=>{
  const n=Math.max(...s.trim().split(/\s+/).map(Number));resolve(!e&&n>0?n:null);
 }));
-async function run({state,root,tmp,selection,signal,launch,sample=gpu}){
+async function run({state,root,tmp,selection,signal,launch,sample=gpu,workerStamp}){
  const {queue:q,...options}=state.settings;
  const key=q.resume||state.id,dir=path.join(root,'external-frames',key);
  await safe(root,dir);
@@ -29,18 +29,29 @@ async function run({state,root,tmp,selection,signal,launch,sample=gpu}){
   options,engine:q.engine,device:q.device,fallback:q.fallback,size:q.size,samples:q.samples};
  if(q.resume){
   await safe(root,manifest);
-  if(JSON.stringify((await fs.readJson(manifest)).identity)!==JSON.stringify(identity))throw Error('Source, Blender version or render settings changed. Start a new queue.');
+  if((await fs.stat(manifest)).size>128*1024)throw Error('Invalid frame manifest.');
+  const saved=await fs.readJson(manifest);
+  if(saved.workerStamp&&saved.workerStamp!==workerStamp)throw Error('Blender or worker code changed. Start a new queue.');
+  if(JSON.stringify(saved.identity)!==JSON.stringify(identity))throw Error('Source, Blender version or render settings changed. Start a new queue.');
  }else{
-  await fs.ensureDir(dir);await fs.writeJson(manifest,{identity,created:new Date().toISOString(),key},{flag:'wx'});
+  await fs.ensureDir(dir);
+  const temporary=manifest+'.'+crypto.randomUUID();
+  await fs.writeJson(temporary,{identity,workerStamp,created:new Date().toISOString(),key},{flag:'wx'});
+  await fs.rename(temporary,manifest);
  }
  const review=state.review={reused:0,checked:0,issues:0,frames:[],peakMB:0,samples:0};
  state.queueId=key;
  state.manifest=manifest;
  const attempt=path.join(dir,state.id+'.jsonl');
- const log=data=>fs.appendFile(attempt,JSON.stringify({time:Date.now(),...data})+'\n');
+ let bytes=0;
+ const log=data=>{
+  const line=JSON.stringify({time:Date.now(),...data})+'\n';
+  if((bytes+=Buffer.byteLength(line))<=2**20)return fs.appendFile(attempt,line);
+ };
  await fs.writeFile(attempt,JSON.stringify({id:state.id,queue:q})+'\n',{flag:'wx'});
  const local=new AbortController(),stop=()=>local.abort();
  signal.addEventListener('abort',stop,{once:true});
+ if(signal.aborted)stop();
  let reason,soft=false,pending;
  async function poll(){
   const mb=await sample();
@@ -60,6 +71,7 @@ async function run({state,root,tmp,selection,signal,launch,sample=gpu}){
   const png=path.join(dir,name(i)),meta=png+'.json';
   for(const f of [png,meta])await safe(root,f);
   try{
+   if((await fs.stat(meta)).size>4096)return;
    const r=await fs.readJson(meta);
    if(Array.isArray(r.flags)&&r.flags.every(x=>['dark','white','flat','transparent'].includes(x))&&r.frame===options.start+i&&r.hash===await hash(png))return r;
   }catch{}
@@ -77,7 +89,8 @@ async function run({state,root,tmp,selection,signal,launch,sample=gpu}){
     await launch({first:i,last:j-1,dir,dependencies:selection.dependencyStamp,version:selection.version},local.signal);
     if(reason)throw Error(reason);
     if(!await valid(i))throw Error('Incomplete checkpoint. Resume the queue.');
-    if(j<state.total&&q.restSeconds&&!soft){state.message="Resting between chunks.";await rest(q.restSeconds*1000,null,{signal:local.signal});}
+    const cooldown=Math.max(q.restSeconds,require('./workerResources').cooldown());
+    if(j<state.total&&cooldown&&!soft){state.message="Resting between chunks.";await rest(cooldown*1000,null,{signal:local.signal});}
     continue;
    }
    if(cached.job!==state.id)review.reused++;
@@ -95,4 +108,4 @@ async function run({state,root,tmp,selection,signal,launch,sample=gpu}){
  }catch(e){throw reason?Error(reason):e;}
  finally{clearInterval(timer);signal.removeEventListener('abort',stop);await pending;}
 }
-module.exports={settings,run};
+module.exports={settings,run,hash};

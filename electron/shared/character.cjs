@@ -114,10 +114,12 @@ function create(T,doc,skin=0){
     return obj;
   }
   const suggested={};
+  const mpfb=joints.some(id=>doc.nodes[id].name==='spine05')&&joints.some(id=>doc.nodes[id].name==='spine01');
+  const standard=mpfb?{root:'hips',spine05:'spine',spine01:'chest',neck01:'neck'}:null;
   const bones=joints.map(id=>{
     build(id);
     const name=doc.nodes[id].name||'Joint '+id;
-    const role=boneRole(name)??(native?({__proto__:null,spine_01:'spine',spine_05:'chest',neck_01:'neck'})[name]:undefined);
+    const role=boneRole(name)??(standard&&Object.hasOwn(standard,name)?standard[name]:undefined)??(native?({__proto__:null,spine_01:'spine',spine_05:'chest',neck_01:'neck'})[name]:undefined);
     if(role&&suggested[role]==null)suggested[role]=id;
     let p=parent.get(id);
     while(p!=null&&!joints.includes(p))p=parent.get(p);

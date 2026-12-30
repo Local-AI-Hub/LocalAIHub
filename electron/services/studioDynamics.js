@@ -83,7 +83,8 @@ async function simulate(scene,p,save,ctx,jobs,app,paths){
   await fs.ensureDir(paths.tempRoot);
   tmp=await fs.mkdtemp(path.join(paths.tempRoot,'physics-'));
   await fs.writeJson(path.join(tmp,'input.json'),job);
-  try{await promisify(require('child_process').execFile)(app.exe,['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-exit-code','1','-P',helper,'--',tmp],{windowsHide:true,timeout:210000,maxBuffer:8*1024*1024});}
+  try{const resources=require('./workerResources');
+   await resources.shared.schedule({exclusive:true},()=>require('util').promisify(require('child_process').execFile)(app.exe,resources.args(['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-exit-code','1','-P',helper,'--',tmp]),{env:resources.env(),windowsHide:true,timeout:210000,maxBuffer:8*1024*1024}));}
   catch(e){throw Error(e.killed?'Simulation took too long. Reduce frames or subdivisions.':'Blender could not simulate these objects. Check collider sizes and initial overlaps.');}
   const data=await fs.readJson(path.join(tmp,'result.json'));
   if(cloth){

@@ -51,20 +51,22 @@ async function detect(reference,start,count,fps,face,crop,hand=false,calibrated=
     check(Array.isArray(crop)&&crop.length===4&&crop.every(v=>Number.isFinite(v)&&v>=0&&v<=1)&&crop[2]>=.05&&crop[3]>=.05&&crop[0]+crop[2]<=1&&crop[1]+crop[3]<=1,'Use a normalized crop [left, top, width, height] inside the picture.');
     region='crop=iw*'+crop[2]+':ih*'+crop[3]+':iw*'+crop[0]+':ih*'+crop[1]+',';
   }
-  const decoder=[require('./mediaCompositionService').resolveFfmpegPath(),'-v','error','-threads','2','-protocol_whitelist','file',
+  const resources=require('./workerResources');
+  const decoder=[require('./mediaCompositionService').resolveFfmpegPath(),'-v','error','-threads','1','-filter_threads','1','-protocol_whitelist','file',
     '-format_whitelist','mov,matroska,webm,avi','-ss',seconds(reference,start,fps).toFixed(6),'-noaccurate_seek','-i',reference.filePath,
     '-an','-vf','fps='+fps+':start_time=0:round=up:eof_action=pass,'+(reference.mirror?'hflip,':'')+region+
-    'scale=768:768:force_original_aspect_ratio=decrease,pad=768:768:(ow-iw)/2:(oh-ih)/2','-frames:v',String(count),'-pix_fmt','rgb24','-f','rawvideo','pipe:1'];
+    'scale=768:768:force_original_aspect_ratio=decrease,pad=768:768:(ow-iw)/2:(oh-ih)/2','-frames:v',String(count),'-threads','1','-pix_fmt','rgb24','-f','rawvideo','pipe:1'];
   busy=true;
   try{
-    return await new Promise((resolve,reject)=>{
-      const child=execFile(python,['-I','-c',worker],{windowsHide:true,timeout:210000,maxBuffer:4*1024*1024},(err,data)=>{
+    return await resources.shared.schedule({exclusive:true,blender:false},()=>new Promise((resolve,reject)=>{
+      const child=execFile(python,['-I','-c',worker],{env:resources.env(process.env,Math.max(1,resources.threads()-1)),windowsHide:true,maxBuffer:4*1024*1024},(err,data)=>{
         try{if(!err)return resolve(JSON.parse(data));}catch{}
         reject(Error('Capture failed. Check MediaPipe, the task model and the video, or try a shorter range.'));
       });
+      resources.monitor(child,null,210000);
       child.stdin.on('error',()=>{});
       child.stdin.end(JSON.stringify({model,face,hand,count,fps,decoder,calibrated}));
-    });
+    }));
   }finally{busy=false;}
 }
 const pairs=[['hips','spine',33,34]];

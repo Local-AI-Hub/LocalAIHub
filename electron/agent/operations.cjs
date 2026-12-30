@@ -70,6 +70,7 @@ function createOperations(deps) {
       case 'hub_facial_animation': return require('../services/facialAnimation').action(args);
       case 'hub_performance_edit':
       case 'hub_performance_view': return responses.performance(args);
+      case 'hub_worker_jobs': return require('../services/studioActions').workerJobs(args);
       case 'hub_blender': return deps.blender(args);
       case 'hub_studio_action':
         if(args.action==='openPortable')return require('../services/studioMedia').portable(args.folderPath,{mode:'open'},deps.studio);

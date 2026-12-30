@@ -79,8 +79,8 @@ async function validateEnvironment(file) {
     // Decode one frame with the selected codec. A signature alone accepts truncated skies.
     const ffmpeg = require('./mediaCompositionService').resolveFfmpegPath();
     await require('util').promisify(require('child_process').execFile)(ffmpeg,
-      ['-nostdin','-v','error','-xerror','-protocol_whitelist','file','-threads','1','-max_pixels','67108864',
-        '-f','image2','-pattern_type','none','-c:v',ext(file).slice(1),'-i',file,'-frames:v','1','-f','null','-'],
+      ['-nostdin','-filter_threads','1','-threads','1','-v','error','-xerror','-protocol_whitelist','file','-max_pixels','67108864',
+        '-f','image2','-pattern_type','none','-c:v',ext(file).slice(1),'-i',file,'-frames:v','1','-threads','1','-f','null','-'],
       {windowsHide:true,timeout:15000,maxBuffer:65536});
   } catch {
     throw Error('Studio could not read the environment ' + path.basename(file) +

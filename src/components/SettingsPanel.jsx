@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import {WorkerJobs,WorkerSettings} from './WorkerJobs';
 import AgentAccessPanel from './AgentAccessPanel';
 import { formatBytes, formatDiskAvailability } from '../lib/formatters';
 
@@ -247,7 +248,7 @@ export default function SettingsPanel({
   return (
     <section className="space-y-3">
       <nav aria-label="Settings sections" className="flex flex-wrap gap-2">
-        {Object.entries({agent:'Agent access',storage:'Storage',updates:'Updates','support-diagnostics':'Diagnostics',window:'Window',cleanup:'Cleanup'}).map(([id,label])=>
+        {Object.entries({agent:'Agent access',storage:'Storage',jobs:'Jobs',workers:'Worker limits',updates:'Updates','support-diagnostics':'Diagnostics',window:'Window',cleanup:'Cleanup'}).map(([id,label])=>
           <button key={id} className="ghost-button" aria-pressed={openSection===id} onClick={()=>{
             if(id!=='agent')setOpenSection(id);
             requestAnimationFrame(()=>{
@@ -257,6 +258,14 @@ export default function SettingsPanel({
             });
           }}>{label}</button>)}
       </nav>
+      <SettingsSection id="jobs" openSection={openSection} setOpenSection={setOpenSection}
+        eyebrow="Production" title="Jobs" summary="Inspect queued and completed renders. Interrupted jobs wait for you to resume them.">
+        <WorkerJobs/>
+      </SettingsSection>
+      <SettingsSection id="workers" openSection={openSection} setOpenSection={setOpenSection}
+        eyebrow="Hardware" title="Worker limits" summary="Set CPU threads, simultaneous jobs, GPU memory reserves and rest intervals.">
+        <WorkerSettings/>
+      </SettingsSection>
       <div id="settings-agent"><AgentAccessPanel /></div>
       <SettingsSection
         action={(

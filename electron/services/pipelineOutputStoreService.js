@@ -106,6 +106,8 @@ function buildOutputRecord(recordPath, artifact, stat, context = {}) {
     outputKind: String(artifact?.outputKind || artifact?.kind || '').trim(),
     outputLabel: String(artifact?.outputLabel || artifact?.displayName || artifact?.fileName || path.basename(outputPath)).trim() || path.basename(outputPath),
     outputPath,
+    ...(artifact.blenderBake ? {filePath:artifact.filePath, directoryPath:outputPath,
+      manifestPath:artifact.manifestPath, supportingPaths:artifact.supportingPaths} : {}),
     outputFolder: context.folderWarning ? null : context.outputFolder || '',
     ...(context.folderWarning ? {folderWarning:context.folderWarning} : {}),
     outputsDirectory: context.outputsDirectory || '',
@@ -382,6 +384,9 @@ function buildCompositionArtifactFromManifest(directoryPath, manifestPath, manif
 }
 
 async function buildDiscoveredDirectoryArtifact(directoryPath) {
+  if (/-blender(?:-\d+)?$/i.test(path.basename(directoryPath))) {
+    return require('./blenderBakeOutput').discover(directoryPath).catch(() => null);
+  }
   const portable = require('./hyperFramesOutput');
   const file = path.join(directoryPath,portable.marker);
   if ((await fs.lstat(file).catch(()=>null))?.isFile() && (await fs.stat(file)).size <= 1024*1024) {
@@ -600,6 +605,10 @@ function assertDeletablePipelineOutputPath(candidatePath, outputsRoot) {
 
 async function buildPipelineOutputDeletionSet(targetPath, outputsRoot, runDirectory = path.dirname(outputsRoot), preserved = []) {
   const normalizedTargetPath = assertDeletablePipelineOutputPath(targetPath, outputsRoot);
+  const parts = path.relative(outputsRoot, normalizedTargetPath).split(path.sep);
+  if (parts.length > 1 && /-blender(?:-\d+)?$/i.test(parts[0])) {
+    throw Error('Delete the complete Blender bundle folder to keep its scene and caches together.');
+  }
   if (ownership.publishing(normalizedTargetPath)) throw Error('Wait for the output to finish saving.');
   await assertPathHasNoLinks(runDirectory, normalizedTargetPath);
   let stat = null;

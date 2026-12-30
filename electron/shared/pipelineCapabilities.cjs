@@ -811,7 +811,7 @@ function getOperationDrivenToolIdsForPipelineOperation(operationId) {
 
 function studioReadiness(node,state){
   const c=node.config||{},missing=[];
-  const needsBlender=!['bodyMotion','applyMotion','humanoitCharacter'].includes(node.type)&&!(node.type==='studioPhysics'&&c.task==='collisions')&&
+  const needsBlender=!['bodyMotion','motionCapture3D','applyMotion','humanoitCharacter','godotProject'].includes(node.type)&&!(node.type==='studioPhysics'&&c.task==='collisions')&&
     !(node.type==='characterPreparation'&&c.method==='packageCharacter'&&!c.options?.avatar?.garment);
   if(node.type==='photogrammetry'&&(!state.external?.colmap||!state.external?.openmvs))missing.push('link COLMAP and OpenMVS in Studio');
   if(node.type==='depthShot'&&!state.external?.depth){

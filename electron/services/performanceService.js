@@ -27,11 +27,12 @@ async function link(filePath,prev){
   check(path.isAbsolute(filePath),'Choose a local video path.');
   const version=await stamp(filePath);
   const data=await command(resolveFfprobePath(),['-v','error','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm,avi',
-    '-select_streams','v:0','-show_entries','stream=duration,width,height,avg_frame_rate:format=duration','-of','json',filePath]);
+    '-select_streams','v:0','-show_entries','stream=duration,width,height,avg_frame_rate:stream_side_data=rotation:format=duration','-of','json',filePath]);
   const meta=JSON.parse(data),v=meta.streams?.[0];
   const duration=Number(v?.duration)||Number(meta.format?.duration);
   check(v?.width&&duration>0&&duration<=7200,'Choose a video up to two hours long.');
-  return {filePath,width:v.width,height:v.height,version,duration,rate:v.avg_frame_rate,start:prev?.start??0,inSeconds:prev?.inSeconds??0,mirror:prev?.mirror??false,notes:prev?.notes??[]};
+  const rotate=Math.abs(v.side_data_list?.find(x=>Number.isFinite(x.rotation))?.rotation||0)%180===90;
+  return {filePath,width:rotate?v.height:v.width,height:rotate?v.width:v.height,version,duration,rate:v.avg_frame_rate,start:prev?.start??0,inSeconds:prev?.inSeconds??0,mirror:prev?.mirror??false,notes:prev?.notes??[]};
 }
 async function jpeg(file,time,size,mirror=false){
   // Keep the picture active at the requested timestamp, even when the
@@ -184,6 +185,11 @@ async function action(args){
   async function commit(operation){
     check(args.revision===scene.revision,'Supply the current revision.');
     return studio({action:'update',projectId:scene.id,revision:scene.revision,operations:[operation]});
+  }
+  if(args.action==='draft'&&args.planId)return require('./studioActions').motionDraft(args);
+  if(['body','capture'].includes(args.action)&&(args.backend==='sam'||args.body?.backend==='sam')){
+    check(args.mode!=='face','Choose MediaPipe for face capture.');
+    return require('./studioActions').motion({...args,body:{smoothing:args.smoothing,crop:args.crop,...args.body}});
   }
   if(args.action==='body')return require('./bodyDirector').draft(scene,args);
   if(args.action==='place')return require('./bodyDirector').place(scene,args);

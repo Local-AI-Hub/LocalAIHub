@@ -1,3 +1,4 @@
+import SoftBake from './SoftBake';
 import React,{useState} from 'react';
 
 const modes={
@@ -44,6 +45,7 @@ export default function StudioPhysics({project,id,frame,end,run,setError}){
  }
  return <details className="studio-props">
   <summary>Physics &amp; interactions</summary>
+  <SoftBake setError={setError}/>
   <fieldset disabled={busy}>
    <small>{obj?'Selected · '+obj.name:'Select an object or a character.'}</small>
    {(obj?.links||[]).map(l=><button key={l.id} onClick={()=>apply(l.id)}>Remove {l.kind} {l.start}–{l.end} {l.target&&name(l.target)}</button>)}

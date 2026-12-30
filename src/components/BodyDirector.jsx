@@ -21,6 +21,7 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
   function generate(){
     try{
       const body={...opts,motion};
+      if(!['capture','stereo'].includes(motion))delete body.backend;
       if(motion==='carry'){delete body.blendIn;delete body.blendOut;}
       if(!['reach','carry'].includes(motion))delete body.targetId;
       if(path.trim()&&['walk','run','carry'].includes(motion))body.path=JSON.parse(path);
@@ -54,6 +55,14 @@ export function BodyDirector({project,object,range,draft,perform,setError,crop,s
       {['reach','carry'].includes(motion)&&<label>Target<select value={opts.targetId||''} onChange={e=>field('targetId',e.target.value)}>
         <option value="">Choose object</option>{project.objects.filter(o=>o.id!==object.id&&(motion!=='carry'||!o.parent)).map(o=><option key={o.id} value={o.id}>{o.name}</option>)}</select></label>}
       {['capture','stereo'].includes(motion)&&<>
+        <label>Tracking backend<select value={opts.backend||'mediapipe'} onChange={e=>field('backend',e.target.value)}>
+          <option value="mediapipe">MediaPipe · fast CPU</option><option value="sam">SAM 3D Body · local CUDA</option></select></label>
+        {opts.backend==='sam'&&<>
+          <p>One subject, fixed cameras. Use the uncropped recording. Estimated depth and occluded joints need review.</p>
+          {number('heightMeters','Measured height (m)',.3,3)}
+          {flag('trackHands','Estimate wrist and finger movement',true)}
+          {flag('clearance','Apply wrist clearance',true)}
+        </>}
         <p>Use a frame with visible hips and shoulders. Smoothing and single-camera crop are under Body and face capture.</p>
         {number('calibrationFrame','Calibration frame',range[0],range[1],1)}
         {number('confidence','Minimum confidence',.01,1)}{number('maxGap','Fill gaps up to frames',0,30,1,'4')}

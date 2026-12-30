@@ -50,9 +50,11 @@ function create(deps){
     const api=require('../services/performanceService');
     let inherited;
     if(a.planId){
-      const row=JSON.parse(get('plan',a.planId));
+      const durable=require('../services/workerJobs').uuid.test(a.planId);
+      const row=durable?{args:{projectId:a.projectId,objectId:a.objectId,revision:a.revision},
+        data:await api.action({...a,action:'draft'})}:JSON.parse(get('plan',a.planId));
       if(a.plan||a.prop||!['draft','check','direct','place','body'].includes(a.action)||a.action==='body'&&a.body?.motion!=='refine'||
-        ['projectId','objectId','revision'].some(k=>a[k]!==row.args[k])||JSON.stringify(await affinity(row.args))!==JSON.stringify(row.inputs))
+        ['projectId','objectId','revision'].some(k=>a[k]!==row.args[k])||!durable&&JSON.stringify(await affinity(row.args))!==JSON.stringify(row.inputs))
         throw Error('Draft does not match this action, actor, project, revision or source.');
       inherited=row.args;
       const {plan,prop}=row.data;
@@ -66,7 +68,7 @@ function create(deps){
       a={...a,plan,prop};
     }
     if(a.action==='draft')throw Error('Supply planId.');
-    if(a.action!=='body')return api.action(a);
+    if(a.action!=='body'||a.backend==='sam'||a.body?.backend==='sam')return api.action(a);
     const inputs=await affinity(inherited||a),data=await api.action(a);
     if(JSON.stringify(inputs)!==JSON.stringify(await affinity(inherited||a)))throw Error('Draft inputs changed.');
     const {projectId,objectId,revision,body}=a;

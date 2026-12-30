@@ -1,8 +1,10 @@
+import {BakeForm} from './SoftBake';
+import {BlenderQA} from './MotionWorkers';
 import {useEffect,useRef,useState} from 'react';
 
 const field='mt-1 w-full min-w-0 rounded-xl border border-white/15 bg-slate-950 px-3 py-2 text-sm text-slate-100';
 const button='ghost-button w-full justify-center';
-const active=status=>['running','canceling','publishing'].includes(status);
+const active=status=>['queued','running','canceling','publishing'].includes(status);
 
 function defaultShot(report,name){
   const scene=report.scenes.find(s=>s.name===name)||report.scenes[0];
@@ -39,7 +41,7 @@ export default function BlenderRender(){
           setChooseFolder(next.chooseFolder);
         }
       }
-      if(next.status==='queued'){setJob(previous=>({...previous,message:'Added to queue '+next.id}));}
+      if(next.status==='queued'&&active(job?.status)&&action==='render'){setJob(previous=>({...previous,message:'Added to queue '+next.id}));}
       else setJob(next);
     }catch(e){setError(e.message);}
     finally{if(action!=='job')setBusy(false);}
@@ -70,9 +72,11 @@ export default function BlenderRender(){
         </select>
       </label>
       <p>{scene.width} × {scene.height} at {scene.percent}% · {Number(scene.fps.toFixed(3))} fps · {scene.engine}<br/>Scene frames {scene.start} through {scene.end}</p>
+      {scene&&<details><summary>Cloth and hair simulation</summary><BakeForm key={report.id+scene.name} selectionId={report.id} scene={scene} setError={setError}/></details>}
       {scene?.armatures?.map(rig=><details key={rig.name}>
         <summary className="cursor-pointer">{rig.name} · {rig.count} bones</summary>
         <div className="max-h-52 overflow-auto">{rig.bones.map(b=><p key={b.name}>{b.name} · {b.parent||'Root'} · {b.deform?'Deform':'Control'}</p>)}</div>
+        <BlenderQA key={report.id+scene.name+rig.name} selectionId={report.id} scene={scene} actor={rig.name} setError={setError}/>
         {rig.truncated&&<p>Showing the first 512 bones.</p>}
       </details>)}
       {report.missing.length>0&&<details className="break-all text-amber-200">

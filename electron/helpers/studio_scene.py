@@ -1,5 +1,5 @@
 """Build a temporary scene from validated Hub data in a factory Blender process."""
-import bpy, json, math, sys
+import bpy, json, math, sys, os
 from pathlib import Path
 from mathutils import Vector, Quaternion
 from math import radians, sin, cos, pi
@@ -15,7 +15,7 @@ scene.cycles.device='CPU'
 scene.cycles.samples=request['samples']
 scene.cycles.use_denoising=False
 r.threads_mode='FIXED'
-r.threads=4
+r.threads=int(os.environ.get('HUB_WORKER_THREADS','1'))
 r.fps=project['fps']
 r.resolution_percentage=100
 r.resolution_x=request['size']
@@ -56,7 +56,7 @@ scene.cycles.use_denoising=cfg.get('denoise',False)
 scene.cycles.max_bounces=cfg.get('bounces',6)
 scene.cycles.use_adaptive_sampling=True
 scene.cycles.adaptive_threshold=cfg.get('noise',.04)
-r.threads=cfg.get('threads',4)
+r.threads=min(r.threads,cfg.get('threads',r.threads))
 r.film_transparent=cfg.get('transparent',False)
 r.use_motion_blur=cfg.get('blur',False)
 scene.view_settings.exposure=stage.get('exposure',0)
@@ -484,7 +484,13 @@ for i,f in enumerate(range(start,end+1)):
         a=.55+2*pi*i/(end-start+1)
         cam.location=center+radius*Vector((sin(a)*5.1,-cos(a)*5.1,1.9))
         cam.rotation_euler=(center-cam.location).to_track_quat('-Z','Y').to_euler()
-    import shutil,os
+    import shutil,hashlib,tempfile
+    def checksum(file):
+        h=hashlib.sha256()
+        with file.open('rb') as src:
+            for buf in iter(lambda:src.read(1024*1024),b''):
+                h.update(buf)
+        return h.hexdigest()
     filename='frame-%06d.png'%i
     r.filepath=str(job.parent/filename)
     cache=Path(request['checkpoint']) if request.get('checkpoint') else None
@@ -494,7 +500,16 @@ for i,f in enumerate(range(start,end+1)):
     if cfg.get('passes'):files.append(extra/('frame-%06d.exr'%f))
     if cfg.get('qc'):files.append(job.parent/('review-%06d.json'%i))
     force=f in selected if isinstance(redo,dict) else redo and redo[0]<=f<=redo[1]
-    if cache and all((cache/file.name).is_file() for file in files) and not force:
+    valid=False
+    if cache and not force:
+        try:
+            meta=cache/(filename+'.checksums')
+            if not meta.is_symlink() and meta.stat().st_size<4096:
+                checks=json.loads(meta.read_text())
+                valid=checks.get('worker')==request.get('workerStamp') and all(not (cache/file.name).is_symlink() and checks[file.name]==checksum(cache/file.name) for file in files)
+        except (OSError,ValueError,KeyError,TypeError,AttributeError):
+            pass
+    if valid:
         for file in files:shutil.copyfile(cache/file.name,file)
         if cfg.get('qc'):
             cached=json.loads(files[-1].read_text())
@@ -572,8 +587,13 @@ for i,f in enumerate(range(start,end+1)):
         r.image_settings.file_format='PNG'
         r.image_settings.color_depth='8'
     if cache:
+        checks={'worker':request.get('workerStamp')}
         for file in files:
-            tmp=cache/(file.name+'.part')
-            shutil.copyfile(file,tmp)
-            os.replace(tmp,cache/file.name)
+            with tempfile.NamedTemporaryFile(dir=cache,delete=False) as tmp, file.open('rb') as src:
+                shutil.copyfileobj(src,tmp)
+            checks[file.name]=checksum(file)
+            os.replace(tmp.name,cache/file.name)
+        with tempfile.NamedTemporaryFile(dir=cache,delete=False) as tmp:
+            tmp.write(json.dumps(checks).encode())
+        os.replace(tmp.name,cache/(filename+'.checksums'))
     print('HUB_DONE',i+1,flush=True)

@@ -15,7 +15,8 @@ def estimate(image, root):
     sys.path.insert(0, root)
     import torch
     from depth_anything_v2.dpt import DepthAnythingV2
-    torch.set_num_threads(min(5, os.cpu_count() or 1))
+    torch.set_num_threads(int(os.environ.get('HUB_WORKER_THREADS', '1')))
+    torch.set_num_interop_threads(1)
     model = DepthAnythingV2(encoder="vits", features=64, out_channels=[48, 96, 192, 384])
     model.load_state_dict(torch.load(Path(root)/"depth_anything_v2_vits.pth",
                                     map_location="cpu", weights_only=True))
@@ -48,7 +49,7 @@ def planes(image, depth, count, margin):
         yield (1 if count == 1 else .35 + .65*i/(count-1)), color, alpha.astype(np.uint8)*255
 
 def main(cfg):
-    cv2.setNumThreads(4)
+    cv2.setNumThreads(int(os.environ.get('HUB_WORKER_THREADS','1')))
     folder = Path(cfg["dir"])
     image = read(folder/"image.png", cv2.IMREAD_COLOR)
     h,w = image.shape[:2]

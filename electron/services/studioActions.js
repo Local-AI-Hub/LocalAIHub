@@ -13,6 +13,8 @@ function settings(scene,args){
   return {quality:require('./studioPipeline').quality(args.quality),mode,start,end,size,samples,fps:scene.fps,format:thumbnail?'still':spin?'mp4':mode};
 }
 async function action(args){
+  if(['clothBake','hairBake'].includes(args.action))return jobs.bake(args);
+  if(args.action==='motionQA')return jobs.motion(args);
   const paths=require('./configService').getAppPaths(),editors=require('./editorProjectService');
   if(['mapMotion','transferMotion','mapBlender','applyBlender','extractRig'].includes(args.action)){
     const scene=await studio({action:'open',projectId:args.projectId});
@@ -70,14 +72,23 @@ async function findBlender(){
   return require('./blenderService').discover(require('./configService').getAppPaths());
 }
 async function blenderTool(){
-  if(await findBlender())return {id:'blender',name:'Blender',installed:true,status:jobs?.busy()?'running':'ready',
-    capabilities:{operations:['hub_blender','hub_studio_action'],headless:true}};
+  if(await findBlender())return {id:'blender',name:'Blender',installed:true,status:(jobs?.inUse?.()||jobs?.busy())?'running':'ready',
+    capabilities:{operations:['hub_blender','hub_studio_action','hub_worker_jobs'],headless:true}};
 }
 async function blender(args){
+  if(['clothBake','hairBake'].includes(args.action))return jobs.bake(args);
+  if(args.action==='motionQA')return jobs.motion(args);
   const job=jobs.status();
   if(args.action==='status'||args.action==='cancel'){
     if(args.jobId&&args.jobId!==job.id){
-      const other=jobs.status(args.jobId);
+      let other;
+      try{other=jobs.status(args.jobId);}
+      catch(error){
+        if(!jobs.action)throw error;
+        const saved=await jobs.action({action:'status',jobId:args.jobId});
+        if(saved.engine!=='externalRender')throw error;
+        other=jobs.status(args.jobId);
+      }
       if(other.id!==args.jobId)throw Error('That Blender job is no longer current.');
     }
     if(args.action==='cancel'&&(!args.jobId||!jobs.cancel(args.jobId)))throw Error('Choose a running Blender job.');
@@ -93,9 +104,9 @@ async function blender(args){
   }
   const {selectionId,scene,camera,start,end,format,draft}=args;
   if(!selectionId||!scene||!camera)throw Error('Inspect the file and select a scene and camera first.');
-  return jobs.start(app,{selectionId,scene,camera,start,end,format,draft,queue:args.queue});
+  return jobs.start(app,{selectionId,scene,camera,start,end,format,draft,queue:args.queue,requestId:args.requestId});
 }
-module.exports={busy:()=>!!jobs?.busy(),settings,action,blender,blenderTool,setJobs:value=>{jobs=value;}};
+module.exports={motionDraft:args=>jobs.motionDraft(args),motion:args=>jobs.motion(args),workerJobs:args=>jobs.action(args),busy:()=>!!jobs?.busy(),settings,action,blender,blenderTool,setJobs:value=>{jobs=value;}};
 
 const storageOperations = require('./storageOperations');
 storageOperations.watch(() => jobs?.busy());

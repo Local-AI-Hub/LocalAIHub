@@ -81,11 +81,34 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
    if(!await fs.pathExists(pose))await fs.writeJson(pose,row.snapshot,{flag:'wx'});
    delete row.snapshot;
   }
-  await fs.writeJson(tmp,row,{flag:'wx'});await fs.rename(tmp,dst);
+  await fs.writeJson(tmp,row,{flag:'wx'});
+  // A concurrent worker may still have the previous record open on Windows.
+  for(let attempt=0;;attempt++){
+   try{await fs.rename(tmp,dst);break;}
+   catch(error){
+    if(attempt>=5||!['EPERM','EBUSY','EACCES'].includes(error.code)){
+     await fs.remove(tmp).catch(()=>{});
+     throw error;
+    }
+    await require('timers/promises').setTimeout(25*2**attempt);
+   }
+  }
  }
  async function read(key,full=false){
   const src=file(key);await safe(root,src);
   const row=await fs.readJson(src);check(row.key===key&&row.projectId===scene.id);
+  if(row.workerId&&jobs.action){
+   const job=await jobs.action({action:'status',jobId:row.workerId});
+   Object.assign(row,{status:['publishing','canceling'].includes(job.status)?'running':job.status,
+    progress:job.completed,total:job.total,message:job.message,filePath:job.filePath,folder:job.folder,
+    device:job.device,review:job.review});
+   if(job.status==='completed'&&row.redo?.frames&&row.review){
+    row.review.requested=row.redo.frames.length;
+    row.review.previousIssues=row.previousIssues;
+    row.message='Reviewed '+row.review.checked+' frames after repair. '+row.review.issues+' still flagged.';
+   }
+   if(job.status==='completed'){delete row.redo;delete row.previousIssues;}
+  }
   if(full&&!row.snapshot){
    await safe(root,src+'.scene');
    row.snapshot=await fs.readJson(src+'.scene');
@@ -93,7 +116,7 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
   return row;
  }
  const summary=({snapshot,...r})=>({...r,...(active?.key===r.key?{progress:jobs.status().completed,total:jobs.status().total}:{}),
-  ...(['queued','running'].includes(r.status)&&active?.key!==r.key&&!pending.some(x=>x.key===r.key)?{status:'interrupted'}:{})});
+  ...(!r.workerId&&['queued','running'].includes(r.status)&&active?.key!==r.key&&!pending.some(x=>x.key===r.key)?{status:'interrupted'}:{})});
  if(task==='status')return summary(await read(p.key));
  if(task==='list'){
    const rows=[],unreadable=[];
@@ -121,7 +144,7 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
    const dir=path.join(root,row.key);
    await safe(root,dir);
    for(const name of await fs.readdir(dir)){
-    if(!/^(?:frame-[0-9]{6}[.](png|exr)|review-[0-9]{6}[.]json)([.]part)?$/.test(name))continue;
+    if(!/^(?:frame-[0-9]{6}[.](png|exr|png[.]checksums)|review-[0-9]{6}[.]json)([.]part)?$/.test(name))continue;
     const target=path.join(dir,name);
     await safe(root,target);await fs.unlink(target);
    }
@@ -129,7 +152,8 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
   }
   if(task==='stop'){
    const index=pending.findIndex(x=>x.key===p.key);
-   if(index>=0){pending.splice(index,1);row.status='canceled';await write(row);}
+   if(row.workerId)await jobs.action({action:'cancel',jobId:row.workerId});
+   else if(index>=0){pending.splice(index,1);row.status='canceled';await write(row);}
    else if(active?.key===p.key&&!active.jobId){active.stop=true;row.status='canceled';await write(row);}
    else{check(active?.key===p.key&&jobs.cancel(active.jobId),'Select a waiting or running render.');}
    return {message:'Stopping render. Finished frames are retained.'};
@@ -163,7 +187,7 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
  let redo;
  if(task==='resume'||task==='rerender'||task==='repairFrames'){
   row=await read(p.key,true);
-  check(row.options&&active?.key!==row.key&&!pending.some(x=>x.key===row.key),'Choose an inactive render.');
+  check(row.options&&!(row.workerId&&['queued','running'].includes(row.status))&&active?.key!==row.key&&!pending.some(x=>x.key===row.key),'Choose an inactive render.');
   if(task==='repairFrames'){
    check(row.review&&row.status==='completed'&&row.options.quality?.qc,'Choose a completed render with frame checks.');
    const reports=[],cache=path.join(root,row.key);
@@ -208,7 +232,22 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
  row.fingerprint=fingerprint;
  check(pending.length<32,'Wait for some queued renders to finish.');
  const app=await findBlender();check(app,'Link Blender before queueing.');
+ if(jobs.studio&&task==='resume'&&row.workerId&&['interrupted','failed','canceled'].includes(row.status)){
+  await jobs.action({action:'resume',jobId:row.workerId});
+  return summary(await read(row.key));
+ }
  row.status='queued';row.redo=redo;delete row.message;
+ if(jobs.studio){
+  delete row.workerId;
+  for(const k of ['progress','total','filePath','folder','device','review'])delete row[k];
+  row.workerToken=randomUUID();
+  await write(row);
+  const worker=await jobs.studio({key:row.key,projectId:row.projectId,token:row.workerToken,
+    settings:options,redo,total:options.end-options.start+1});
+  row.workerId=worker.id;
+  await write(row);
+  return summary(row);
+ }
  await write(row);
  const item={key:row.key,failed:async e=>{row.status='failed';row.message=e.code?'Check render storage.':e.message;await write(row);},execute:async()=>{
   while(jobs.busy()||require('./studioDynamics').busy()||require('./studioGeneration').busy()){if(item.stop)return;await delay();}
@@ -235,4 +274,4 @@ async function production(args,{jobs,paths,studio,settings,findBlender,send}){
  }};
  pending.push(item);const result=summary(row);pump();return result;
 }
-module.exports={autoPreview,previewEngine,quality,production};
+module.exports={dependencies,autoPreview,previewEngine,quality,production};

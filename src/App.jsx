@@ -364,7 +364,7 @@ export default function App() {
   const currentResources = liveResources || appState.resources;
   const pipelineRunStatus = ['running', 'paused'].includes(activePipelineRun?.status) ? (activePipelineRun.status === 'paused' ? 'Paused' : 'Running') : '';
   const modelManagerCount = Number(appState.downloadedModelCount || 0);
-  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity,editorBins.blender,editorBins.humanoit),
+  const catalog=useMemo(()=>darktableCatalog.catalog(tools,appState.manifests||[],editorBins.darktable,editorBins.audacity,editorBins.blender,editorBins.humanoit,editorBins.godot),
     [tools,appState.manifests,editorBins]);
   const libraryItems = useMemo(
     () => [
@@ -1637,6 +1637,7 @@ export default function App() {
       if(!result.ok)throw Error(result.message||'Could not access '+name+'.');
       if(result.data.canceled)return;
       if(action==='check')return result.data;
+      if(action==='update'){clearProgress(id);pushToast('Godot '+result.data.version+' is ready.','success');}
       setEditorBins(old=>({...old,[id]:result.data.bin||''}));
       if(action==='disconnect'){
         setSettingsToolId(null);

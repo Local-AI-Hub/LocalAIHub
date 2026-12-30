@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {SamSetup,MotionJob} from './MotionWorkers';
 import {BodyDirector} from './BodyDirector';
 import {SecondaryTools} from './SecondaryTools';
 import {HandTools} from './HandTools';
@@ -63,6 +64,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
   const dialog=useRef(null);
   const [strength,setStrength]=useState(.35);
   const [smoothing,smooth]=useState(.35),[mapping,setMapping]=useState(''),[crop,setCrop]=useState('');
+  const [captureJob,setCaptureJob]=useState(''),[planId,setPlanId]=useState('');
   const [summary,summarize]=useState(''),[targets,setTargets]=useState([]);
   useEffect(()=>{
     let live=true;
@@ -90,6 +92,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
       }
       const data=await call(project,action,args);
       if(data.canceled)return;
+      if(data.engine==='capture'){setCaptureJob(data.id);setPlanId(data.planId);return;}
       if(data.configured){summarize('Linked '+data.configured+' locally.');return;}
       if(data.plan){
         setDraft(JSON.stringify(data.prop?{...data.plan,prop:data.prop}:data.plan,null,2));
@@ -142,6 +145,7 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
   }
   return <fieldset className="performance-panel" disabled={pending}>
     <h3>Performance</h3>
+    <SamSetup invoke={(a,b)=>call(project,a,b)} setError={setError}/>
     <CaptureSetup invoke={(a,b)=>call(project,a,b)} setError={setError}/>
     <button onClick={()=>perform('link')}>{r?'Replace take':'Link video'}</button>
     {r&&<>
@@ -194,6 +198,11 @@ export function PerformancePanel({playing,speed,project,object,frame,jump,play,s
           if(!data.cues||!dirs.find(d=>d.id===replace)?.cues)setReplace('');
           summarize(data.unmapped.length?'Review these channels · '+data.unmapped.join(', '):'');
         }}/>
+      <MotionJob id={captureJob} setError={setError} load={planId=>perform('draft',{planId,objectId:object.id})}/>
+      <details><summary>Recover a SAM draft</summary>
+        <input aria-label="Plan ID" placeholder="Plan ID from Jobs" value={planId} onChange={e=>setPlanId(e.target.value)}/>
+        <button disabled={!planId} onClick={()=>perform('draft',{planId,objectId:object.id})}>Load draft</button>
+      </details>
       <details><summary>Body and face capture</summary>
         <p>Capture separate drafts over In to Out. Check and apply each before starting another. Missing samples interpolate between keys.</p>
 

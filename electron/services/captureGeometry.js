@@ -44,7 +44,7 @@ async function sync(refs,visual=false){
  refs.forEach((r,i)=>r.inSeconds+=peaks[i].time-first);
  return peaks;
 }
-async function calibrate(views,cameras,options){
+async function calibrate(views,cameras,options,runtime){
  const baseline=options.baselineMeters;
  check(Number.isFinite(baseline)&&baseline>=.1&&baseline<=30&&cameras.every(c=>['vertical','horizontal'].includes(c.fovAxis)&&Number.isFinite(c.fov)&&c.fov>=5&&c.fov<=160),'Enter measured lens separation (0.1–30 m) and both fields of view with axes.');
  const matches=[];
@@ -52,14 +52,17 @@ async function calibrate(views,cameras,options){
   const pair=views.map(v=>v[i]?.image?.[id]);
   if(pair.every(pt=>pt?.[2]>=Math.max(.65,options.confidence??0)&&pt.slice(0,2).every(x=>x>=0&&x<=1)))matches.push([i,id,...pair.flatMap(pt=>pt.slice(0,2))]);
  }
- const exe=require('./captureRuntime').resolve().python;
- const script=require('fs').readFileSync(require('path').join(__dirname,'../helpers/stereo.py'),'utf8');
+ const exe=runtime?.python||require('./captureRuntime').resolve().python;
+ const helper=name=>require('fs').readFileSync(require('path').join(__dirname,'../helpers',name),'utf8');
+ const body=runtime&&views.map(rows=>rows.map(r=>r.score>=Math.max(.65,options.confidence??0)?
+   r.body.map(pt=>pt||Array(5).fill(null)):Array.from({length:12},()=>Array(5).fill(null))));
+ const script=(body?helper('sam_stereo.py')+'\n':'')+helper('stereo.py');
  return new Promise((resolve,reject)=>{
-  const child=require('child_process').execFile(exe,['-I','-c',script],{windowsHide:true,timeout:30000,env:{...process.env,OPENBLAS_NUM_THREADS:'1'}},(e,data)=>{
+  const child=require('child_process').execFile(exe,['-B','-I',...(runtime?['-S']:[]),'-c',runtime?'import sys\nsys.path.insert(0,sys.argv[1])\n'+script:script,...(runtime?[runtime.site]:[])],{windowsHide:true,timeout:30000,signal:runtime?.signal,env:runtime?.env||require('./workerResources').env(process.env,1)},(e,data)=>{
    try{if(!e)return resolve(JSON.parse(data));}catch{}
-   reject(Error('Calibration inconclusive. Check OpenCV in the capture runtime, sync, lens angles and full-body visibility. Start upright and move through depth, or use manual cameras.'));
+   reject(Error('Calibration inconclusive. Use a longer synchronized take with varied motion and visible limbs. Check OpenCV in the capture runtime, sync, lens angles and full-body visibility. Start upright and move through depth, or use manual cameras.'));
   });
-  child.stdin.on('error',()=>{}).end(JSON.stringify({matches,cameras,baseline}));
+  child.stdin.on('error',()=>{}).end(JSON.stringify({matches,cameras,baseline,body,fps:runtime?.fps}));
  });
 }
 module.exports={handClap,clap,sync,calibrate};

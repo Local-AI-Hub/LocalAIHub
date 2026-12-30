@@ -22,17 +22,23 @@ const humanoitEntry={id:'humanoit',name:'Humanoit',icon:'Hu',category:'3D',
  installContract:{lifecycleMode:'portable'},
  setupNotes:['Requires Node.js 22.18 or newer with npm. Install or link a trusted 1.3.0 source folder.','In Library settings run official setup and personally review Epic terms. Private assets stay outside the editor.'],
  description:'Local character editor and measurement fitting with reduced-rig GLB export in Pipelines.'};
-const entries=[darktableEntry,audacityEntry,blenderEntry,humanoitEntry];
+const godotEntry={id:'godot',name:'Godot',icon:'Go',category:'3D',
+ compatibility:{recommendedRamMb:4096},installCapabilities:[{id:'default',installLabel:'Install'}],
+ installContract:{lifecycleMode:'portable'},
+ setupNotes:['Install the checksum-verified standard Windows x64 Godot 4 editor or link a trusted editor folder.',
+ 'Export templates are separate. Updates keep older installations and projects on disk.'],
+ description:'Game editor with trusted project validation, GLB, texture and audio handoff and Windows export in Pipelines.'};
+const entries=[godotEntry,darktableEntry,audacityEntry,blenderEntry,humanoitEntry];
 const editorIds=entries.map(entry=>entry.id);
 const editorName=id=>entries.find(entry=>entry.id===id)?.name;
 const isEditorTool=id=>entries.some(entry=>entry.id===id);
 const byName=(a,b)=>String(a.name||a.id).localeCompare(String(b.name||b.id),'en',{sensitivity:'base',numeric:true});
-function catalog(tools,manifests,bin,audacityBin,blenderBin,humanoitBin){
+function catalog(tools,manifests,bin,audacityBin,blenderBin,humanoitBin,godotBin){
   const library=tools.filter(t=>!isEditorTool(t.id));
   const store=manifests.filter(t=>!isEditorTool(t.id));
   for(const entry of entries){
-    const photo=entry.id==='darktable',installDir=entry.id==='humanoit'?humanoitBin:photo?bin:entry.id==='blender'?blenderBin:audacityBin;
-    if(installDir)library.push({...entry,status:'installed',integration:entry.id==='humanoit'?'Humanoit Character':photo?'Camera & print':entry.id==='blender'?'3D production':'Waveform restoration',
+    const photo=entry.id==='darktable',installDir=entry.id==='godot'?godotBin:entry.id==='humanoit'?humanoitBin:photo?bin:entry.id==='blender'?blenderBin:audacityBin;
+    if(installDir)library.push({...entry,status:'installed',integration:entry.id==='godot'?'Game projects':entry.id==='humanoit'?'Humanoit Character':photo?'Camera & print':entry.id==='blender'?'3D production':'Waveform restoration',
       installDir,lifecycleMode:photo?'official-installer':'external'});
     else store.push(entry);
   }

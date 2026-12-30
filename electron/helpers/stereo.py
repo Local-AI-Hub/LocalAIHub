@@ -44,5 +44,33 @@ def solve(p):
         pos=basis@o*p['baseline']
         cameras.append(dict(position=pos.tolist(),lookAt=(pos+basis@M[:,2]).tolist(),up=(-basis@M[:,1]).tolist()))
     return dict(cameras=cameras,inliers=n,total=len(x),medianPx=float(np.median(error)),p90Px=float(np.percentile(error,90)),parallaxDegrees=float(np.median(angle)),baseline=p['baseline'])
+def conventional(request):
+    if not any(c.get('estimateFov') for c in request['cameras']):
+        answer=solve(request)
+    else:
+        # Search fixed focal lengths against robust two-view reprojection.
+        import copy, math
+        candidates=[]
+        for ratio in (0.65,0.82,1.0,1.22,1.55):
+            trial=copy.deepcopy(request)
+            for cam in trial['cameras']:
+                if cam.get('estimateFov'):
+                    cam['fov']=math.degrees(2*math.atan(math.tan(math.radians(cam['fov']/2))/ratio))
+            try:
+                result=solve(trial)
+            except (ValueError,cv.error,np.linalg.LinAlgError):
+                continue
+            for c,t in zip(result['cameras'],trial['cameras']):
+                c['fov']=t['fov']
+            candidates.append(result)
+        answer=min(candidates,key=lambda r:r['p90Px']+3*(1-r['inliers']/r['total']))
+    return answer
+
 if __name__=='__main__':
-    print(json.dumps(solve(json.load(sys.stdin)),allow_nan=False))
+    request=json.load(sys.stdin)
+    try:
+        answer=conventional(request)
+    except (ValueError,cv.error,np.linalg.LinAlgError):
+        if not request.get('body'): raise
+        answer=solve_body(request)
+    print(json.dumps(answer,allow_nan=False))

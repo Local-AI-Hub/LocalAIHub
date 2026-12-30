@@ -44,7 +44,7 @@ async function parallax({args,job,dir,worker,helper,signal,app,py}){
  await worker(app.exe,['-b','--factory-startup','--offline-mode','--disable-autoexec','--python-exit-code','1','-P',helper('studio_depth_scene.py'),'--',config],signal);
  job.message='Encoding camera motion';
  await exec(require('./mediaCompositionService').resolveFfmpegPath(),
-  ['-nostdin','-v','error','-framerate',String(c.fps),'-i','frame%04d.png','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','shot.mp4'],
+  ['-nostdin','-filter_threads','1','-threads','1','-v','error','-framerate',String(c.fps),'-i','frame%04d.png','-c:v','libx264','-threads',String(Math.max(1,require('./workerResources').threads()-2)),'-x264-params','lookahead_threads=1','-pix_fmt','yuv420p','-movflags','+faststart','shot.mp4'],
   {cwd:dir,signal,windowsHide:true,timeout:180000});
  job.shot={...settings,...result};
  job.warnings=warnings;

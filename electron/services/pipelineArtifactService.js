@@ -1284,6 +1284,7 @@ function summarizeArtifact(artifact, limit = 180) {
     return '';
   }
 
+  if (artifact.blenderBake && artifact.summary) return artifact.summary.slice(0, limit);
   if (isCompositionArtifact(artifact)) {
     return buildCompositionSummary(artifact, limit);
   }
@@ -2246,6 +2247,10 @@ async function saveSubtitleExportArtifactMetadata(filePath, artifact) {
 async function saveArtifactIntoDirectory(directoryPath, artifact, options = {}) {
   const itemIndex = Number(options.itemIndex || 0) || 0;
   const baseName = `${String(itemIndex + 1).padStart(3, '0')}-${sanitizeSegment(options.baseName || artifact?.displayName || artifact?.fileName || artifact?.kind || 'item', 'item')}`;
+  if (artifact.kind === 'file' && artifact.blenderBake) {
+    const folder = await nextAvailableDirectoryPath(directoryPath, baseName + '-blender');
+    return require('./blenderBakeOutput').publish(artifact, folder, directoryPath, baseName, options.role || 'artifact');
+  }
   if (artifact.kind === PORT_KIND_TEXT) {
     const filePath = await nextAvailableFilePath(directoryPath, baseName, '.txt');
     await fs.writeFile(filePath, `${artifact.text || ''}\n`, 'utf8');
@@ -2541,6 +2546,12 @@ async function saveOutput(artifact, runDirectories, options = {}) {
     runId: String(options.runId || '').trim(),
     title,
   };
+  if (artifact?.kind === 'file' && artifact.blenderBake) {
+    const folder = await nextAvailableDirectoryPath(runDirectories.outputsDir, title + '-blender');
+    const saved = await require('./blenderBakeOutput').publish(artifact, folder,
+      runDirectories.artifactsDir || path.dirname(runDirectories.outputsDir), title, 'output', options.allocated);
+    return applyFinalOutputMetadata(saved, finalOutputOptions);
+  }
   if (artifact?.kind==='file' && artifact.hyperFramesComposition && artifact.hyperFramesFiles) {
     const folder = await nextAvailableDirectoryPath(runDirectories.outputsDir,title+'-hyperframes');
     options.allocated?.(folder);

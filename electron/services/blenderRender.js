@@ -1,5 +1,6 @@
 const fs = require('fs-extra');
 const path = require('path');
+const resources=require('./workerResources');
 const {spawn} = require('child_process');
 const {randomUUID} = require('crypto');
 const {assertNoReparsePointTraversal} = require('./pathSafetyService');
@@ -7,9 +8,8 @@ const {assertNoReparsePointTraversal} = require('./pathSafetyService');
 function execute(exe, args, cwd, signal, message, onLine=()=>{}) {
   signal.throwIfAborted();
   return new Promise((resolve,reject)=>{
-    const child=spawn(exe,args,{cwd,windowsHide:true,stdio:['ignore','pipe','ignore']});
-    const stop=()=>child.kill();
-    signal.addEventListener('abort',stop,{once:true});
+    const child=spawn(exe,resources.args(args),{env:resources.env(),cwd,windowsHide:true,stdio:['ignore','pipe','ignore']});
+    resources.monitor(child,signal);
     let pending='';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data',chunk=>{
@@ -19,7 +19,6 @@ function execute(exe, args, cwd, signal, message, onLine=()=>{}) {
     });
     child.once('error',()=>reject(Error(message)));
     child.once('close',code=>{
-      signal.removeEventListener('abort',stop);
       if(signal.aborted || code!==0)reject(Error(message));
       else resolve();
     });
@@ -42,8 +41,8 @@ function options(report,args){
   return {...(args.queue?{queue:require('./externalQueue').settings(args.queue)}:{}),scene:scene.name,camera:args.camera,start,end,draft:args.draft===true,format:args.format,fps:scene.fps};
 }
 
-function create({paths,worker,ffmpeg}){
-  let state={status:'idle'},selection,active,controller;
+function create({paths,worker,ffmpeg,initial,lease}){
+  let state={status:'idle'},selection=initial,active,controller;
   const waiting=[],recent=new Map();
   function remember(record){
     recent.set(record.id,record);
@@ -72,7 +71,7 @@ function create({paths,worker,ffmpeg}){
       waiting.push({record,app,request:{...request,queue:settings.queue}});
       return status(id);
     }
-    if(active||require('./studioDynamics').busy()||require('./studioGeneration').busy())throw Error('Finish or cancel the current Blender job first.');
+    if(active||!lease&&(require('./studioDynamics').busy()||require('./studioGeneration').busy()))throw Error('Finish or cancel the current Blender job first.');
     const studio=request.studio;
     const inspect=!!request.source;
     if(!studio&&!inspect && (!selection||request.selectionId!==selection.id||app.exe!==selection.exe))
@@ -86,7 +85,11 @@ function create({paths,worker,ffmpeg}){
     state={id,source,status:'running',completed:0,total:inspect?0:transfer?(transfer.frames?.length||1):settings.end-settings.start+1,
       settings,chooseFolder:!!request.destination,
       message:inspect?'Inspecting Blender scenes…':'Opening the scene…'};
-    active=work().catch(error=>{
+    const workPromise=lease?work():resources.shared.schedule({signal,exclusive:true,gpu:!inspect&&!transfer,abort:e=>controller.abort(e)},work);
+    active=workPromise.catch(error=>{
+      if(signal.aborted&&signal.reason?.name==='Error'){
+        state.status='failed';state.message=signal.reason.message;return;
+      }
       state.status=signal.aborted?'canceled':'failed';
       state.message=signal.aborted?'Canceled. No partial render was published.':
         error.code?'Blender could not access the source or destination. Check permissions and free space.':error.message;
@@ -107,6 +110,7 @@ function create({paths,worker,ffmpeg}){
     return status();
 
     async function work(){
+      signal.throwIfAborted();
       const signature=studio?null:await stamp(source);
       if(!studio&&!inspect && signature!==selection.signature)throw Error('The file changed. Inspect it again before rendering.');
       const root=inspect?paths().tempRoot:request.destination||paths().runtimesRoot;
@@ -123,9 +127,10 @@ function create({paths,worker,ffmpeg}){
           signal.throwIfAborted();
         }
         if(request.checkpoint)await fs.ensureDir(request.checkpoint);
-        await fs.writeJson(job,{source,...settings,studio,motion:transfer,checkpoint:request.checkpoint,redo:request.redo});
+        await fs.writeJson(job,{source,...settings,studio,motion:transfer,workerStamp:lease?.stamp,checkpoint:request.checkpoint,redo:request.redo});
         let completed=0;
         const launch=async(chunk,jobSignal)=>{
+        jobSignal.throwIfAborted();
         if(chunk)await fs.writeJson(job,{source,...settings,chunk,jobId:id});
         await execute(app.exe,['--background','--factory-startup','--disable-autoexec','--offline-mode',
           '--python-exit-code','1','--python',studio?path.join(path.dirname(worker),'studio_scene.py'):worker,'--',job],tmp,jobSignal,
@@ -147,7 +152,7 @@ function create({paths,worker,ffmpeg}){
             if(fresh.dependencyStamp!==selection.dependencyStamp||fresh.version!==selection.version)
               throw Error('Linked assets or Blender version changed. Inspect again.');
           }
-          await require('./externalQueue').run({state,root:paths().runtimesRoot,tmp,selection,signal,launch});
+          await require('./externalQueue').run({state,root:paths().runtimesRoot,tmp,selection,signal,launch,workerStamp:lease?.stamp});
           completed=state.completed;
         }else await launch(null,signal);
         signal.throwIfAborted();
@@ -176,8 +181,8 @@ function create({paths,worker,ffmpeg}){
           await fs.rename(path.join(tmp,'studio.blend'),path.join(out,filename));
         }else if(settings.format==='mp4'){
           state.message='Encoding silent H.264 video…';
-          await execute(ffmpeg(),['-v','error','-framerate',String(settings.fps),'-i','frame-%06d.png',
-            '-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-pix_fmt','yuv420p','-crf','18',
+          await execute(ffmpeg(),['-v','error','-threads','1','-filter_threads','1','-framerate',String(settings.fps),'-i','frame-%06d.png',
+            '-vf','pad=ceil(iw/2)*2:ceil(ih/2)*2','-c:v','libx264','-threads',String(Math.max(1,resources.threads()-2)),'-x264-params','lookahead_threads=1','-pix_fmt','yuv420p','-crf','18',
             '-movflags','+faststart',path.join(out,filename)],tmp,signal,'Could not encode the MP4. Check available disk space.');
         }else if(settings.format==='still'){
           await fs.rename(path.join(tmp,frameName(0)),path.join(out,filename));
@@ -206,6 +211,8 @@ function create({paths,worker,ffmpeg}){
             await fs.writeJson(path.join(out,'review.json'),review);
           }
         }
+        if(lease)await lease.beforePublish(out);
+        signal.throwIfAborted();
         state.status='publishing';
         await fs.rename(out,target);
         state.folder=settings.format==='sequence'?path.join(target,label):target;
@@ -226,6 +233,6 @@ function create({paths,worker,ffmpeg}){
     }
     return {...state,selection,...(state.settings?.queue?{waiting:waiting.map(({record:{id,total}})=>({id,total}))}:{})};
   }
-  return {start,status,cancel,busy:()=>!!active,async shutdown(){while(waiting.length)cancel(waiting[0].record.id);cancel(state.id);await active;}};
+  return {start,status,cancel,done:()=>active,busy:()=>!!active,async shutdown(){while(waiting.length)cancel(waiting[0].record.id);cancel(state.id);await active;}};
 }
 module.exports={create,options};
