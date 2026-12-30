@@ -6986,8 +6986,9 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                       {mode.needsMicrophone ? (
                         <div>
                           <label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="record-input-microphone">Microphone</label>
-                          <select className="store-input mt-3" disabled={recordingDevicesBusy || !recordingDevices.microphones.length} id="record-input-microphone" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, microphoneId: event.target.value } }))} value={selectedNode.config?.microphoneId || ''}>
+                          <select className="store-input mt-3" disabled={recordingDevicesBusy} id="record-input-microphone" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, microphoneId: event.target.value } }))} value={selectedNode.config?.microphoneId || ''}>
                             <option value="">Choose microphone</option>
+                            <option value="phone-companion">Paired phone (start run on phone)</option>
                             {recordingDevices.microphones.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
                           </select>
                         </div>
@@ -6996,8 +6997,9 @@ export default function PipelineBuilderPanel({ onOpenEditor, unsavedPipelineRef,
                       {mode.needsWebcam ? (
                         <div>
                           <label className="text-xs uppercase tracking-[0.18em] text-slate-500" htmlFor="record-input-webcam">Webcam</label>
-                          <select className="store-input mt-3" disabled={recordingDevicesBusy || !recordingDevices.webcams.length} id="record-input-webcam" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, webcamId: event.target.value } }))} value={selectedNode.config?.webcamId || ''}>
+                          <select className="store-input mt-3" disabled={recordingDevicesBusy} id="record-input-webcam" onChange={(event) => updateNode(selectedNode.id, (currentNode) => ({ ...currentNode, config: { ...currentNode.config, webcamId: event.target.value } }))} value={selectedNode.config?.webcamId || ''}>
                             <option value="">Choose webcam</option>
+                            <option value="phone-companion">Paired phone (start run on phone)</option>
                             {recordingDevices.webcams.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
                           </select>
                         </div>

@@ -3,7 +3,7 @@ const path = require('path');
 const { isPathInside } = require('./pathSafetyService');
 
 const SAFE_OWNER_ID = /^[a-z0-9_-]{1,120}$/i;
-const SAFE_EXTENSIONS = new Set(['mkv', 'wav', 'webm']);
+const SAFE_EXTENSIONS = new Set(['mkv', 'wav', 'webm', 'mp4', 'm4a']);
 
 function normalizeOwnerId(value, label) {
   const normalized = String(value || '').trim();

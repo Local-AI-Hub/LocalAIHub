@@ -28,7 +28,7 @@ function handClap(rows,fps){
  const index=events.reduce((a,b)=>values[b]<values[a]?b:a);
  return {time:index/fps,wristSeparation:values[index],resolutionSeconds:1/fps};
 }
-async function sync(refs,visual=false){
+async function isolated(refs,visual){
  const peaks=[];
  for(const ref of refs){
   if(visual){
@@ -40,8 +40,44 @@ async function sync(refs,visual=false){
   const b=await require('./voiceVisemes').decode(ref,0,7,1);
   peaks.push(clap(new Float32Array(b.buffer.slice(b.byteOffset,b.byteOffset+b.length))));
  }
- const first=Math.min(...peaks.map(p=>p.time));
- refs.forEach((r,i)=>r.inSeconds+=peaks[i].time-first);
+ return peaks;
+}
+
+// Work on proposed cuts until both clips and their shared interval are valid.
+// Boolean visual argument and the original peak array are retained for callers.
+async function sync(refs,visual=false,strict=false){
+ check(refs.length===2&&refs.every(r=>Number.isFinite(r.inSeconds)&&r.inSeconds>=0),'Check both camera in-points.');
+ let peaks,alignment,cuts;
+ try{
+   peaks=await isolated(refs,visual);
+ }catch(error){
+   if(visual||strict)throw error;
+   alignment=await require('./audioAlignment').align(refs);
+ }
+ if(peaks){
+   if(!strict&&!visual)check(Math.abs(peaks[1].time-peaks[0].time)<=1.5,
+     'The claps are too far apart for automatic alignment. Check the in-points or choose single clap mode.');
+   const first=Math.min(...peaks.map(p=>p.time));
+   cuts=refs.map((r,i)=>r.inSeconds+peaks[i].time-first);
+   alignment={method:visual?'hands':'clap',lagSeconds:cuts[1]-cuts[0]};
+ }else{
+   // A clock prior can be late. Move the later cut back as well as forward,
+   // preserving any common lead-in instead of trimming the other camera.
+   const common=Math.min(...refs.map(r=>r.inSeconds));
+   cuts=[common+Math.max(0,-alignment.lagSeconds),common+Math.max(0,alignment.lagSeconds)];
+   peaks=cuts.map(time=>({time}));
+ }
+ const overlap=Math.min(...refs.map((r,i)=>r.duration-cuts[i]));
+ if(refs.every(r=>Number.isFinite(r.duration))){
+   check(overlap>0,'The synchronized videos do not overlap. Check both in-points.');
+   alignment.overlapSeconds=overlap;
+ }
+ alignment.inPoints=cuts;
+ alignment.warning=alignment.method==='multi-event'
+   ?'Audio correlation is '+alignment.confidence+' confidence. Check frame timing and drift manually. Audio does not measure camera latency.'
+   :'Check synchronized frames before solving. A clap does not establish camera scale.';
+ peaks[0].alignment=alignment;
+ refs.forEach((r,i)=>r.inSeconds=cuts[i]);
  return peaks;
 }
 async function calibrate(views,cameras,options,runtime){

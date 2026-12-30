@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {WorkerJobs,WorkerSettings} from './WorkerJobs';
 import AgentAccessPanel from './AgentAccessPanel';
+import PhonePanel from './PhonePanel';
 import { formatBytes, formatDiskAvailability } from '../lib/formatters';
 
 function buildSuggestedRoot(mount) {
@@ -267,6 +268,7 @@ export default function SettingsPanel({
         <WorkerSettings/>
       </SettingsSection>
       <div id="settings-agent"><AgentAccessPanel /></div>
+      <PhonePanel />
       <SettingsSection
         action={(
           <button className="ghost-button" disabled={busyMap['settings:pick-folder']} onClick={() => { setOpenSection('storage'); onChooseStorageFolder(); }} type="button">

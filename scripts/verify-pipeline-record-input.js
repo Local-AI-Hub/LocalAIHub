@@ -502,6 +502,7 @@ async function verifyManagedStorageAndCleanup() {
   await fs.ensureDir(path.join(RUNTIMES_ROOT, 'pipeline-runs', serviceRunId, 'artifacts'));
   let child = null;
   const recordingService = createRecordingService({
+    probeRecording: async()=>({durationSeconds:1.25}), // Process doubles write placeholder bytes.
     ensureStorage: async () => ({ recordingsRoot: RECORDINGS_ROOT }),
     getAppPaths: () => ({ recordingsRoot: RECORDINGS_ROOT, runtimesRoot: RUNTIMES_ROOT }),
     resolveFfmpegPath: () => 'ffmpeg.exe',

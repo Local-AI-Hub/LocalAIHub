@@ -27,9 +27,9 @@ async function link(filePath,prev){
   check(path.isAbsolute(filePath),'Choose a local video path.');
   const version=await stamp(filePath);
   const data=await command(resolveFfprobePath(),['-v','error','-protocol_whitelist','file','-format_whitelist','mov,matroska,webm,avi',
-    '-select_streams','v:0','-show_entries','stream=duration,width,height,avg_frame_rate:stream_side_data=rotation:format=duration','-of','json',filePath]);
+    '-select_streams','v:0','-show_entries','stream=start_time,duration,width,height,avg_frame_rate:stream_tags=DURATION:stream_side_data=rotation:format=duration','-of','json',filePath]);
   const meta=JSON.parse(data),v=meta.streams?.[0];
-  const duration=Number(v?.duration)||Number(meta.format?.duration);
+  const duration=require('./recordingTiming').videoDuration(v,meta.format);
   check(v?.width&&duration>0&&duration<=7200,'Choose a video up to two hours long.');
   const rotate=Math.abs(v.side_data_list?.find(x=>Number.isFinite(x.rotation))?.rotation||0)%180===90;
   return {filePath,width:rotate?v.height:v.width,height:rotate?v.width:v.height,version,duration,rate:v.avg_frame_rate,start:prev?.start??0,inSeconds:prev?.inSeconds??0,mirror:prev?.mirror??false,notes:prev?.notes??[]};

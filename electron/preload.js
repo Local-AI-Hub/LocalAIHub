@@ -1,13 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-function invoke(channel, payload) {
-  return ipcRenderer.invoke(channel, payload);
+function invoke(channel, ...args) {
+  return ipcRenderer.invoke(channel, ...args);
 }
 
 contextBridge.exposeInMainWorld('localAIHub', {
   workerJobs: payload => invoke('worker-jobs',payload),
   bootstrap: () => invoke('app:bootstrap'),
   getAgentAccess: () => invoke('agent:get-access'),
+  phone: (action,args) => invoke('phone:control',action,args),
   setAgentAccess: (enabled) => invoke('agent:set-access', enabled),
   showAgentExtension: () => invoke('agent:show-extension'),
   browseModels: (payload) => invoke('models:browse', payload),

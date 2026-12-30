@@ -63,6 +63,7 @@ function createSystemAudioHarness(recordingsRoot, options = {}) {
     },
   };
   const service = createSystemAudioRecordingService({
+    probeRecording: options.probeRecording || (async()=>({durationSeconds:1.25})), // Process doubles write placeholder bytes.
     captureAdapter,
     fs: options.fs,
     ensureStorage: async () => ({ recordingsRoot }),
@@ -115,6 +116,7 @@ function createHarness(recordingsRoot, options = {}) {
   };
 
   const service = createRecordingService({
+    probeRecording: options.probeRecording || (async()=>({durationSeconds:1.25})), // Process doubles write placeholder bytes.
     fs: fsProxy,
     ensureStorage: async () => ({ recordingsRoot }),
     getAppPaths: () => ({ recordingsRoot }),
@@ -283,6 +285,12 @@ function verifyRegionSelectionOverlay() {
 
 async function verifyLifecycle(tempRoot) {
   const recordingsRoot = path.join(tempRoot, 'recordings');
+  const invalid=createHarness(path.join(tempRoot,'invalid-camera'),{probeRecording:async()=>{throw Error('private path');}});
+  await invalid.service.startRecording({mode:'screen',fps:15},{displays:SAMPLE_DISPLAYS});
+  const failedProbe=await invalid.service.stopRecording();
+  assert.equal(failedProbe.status,'interrupted');
+  assert.equal(failedProbe.durationSeconds,null);
+  assert(!failedProbe.errorSummary.includes('private'));
   const graceful = createHarness(recordingsRoot);
   const devices = await getDevices(graceful.service);
   const metadata = await graceful.service.startRecording({
@@ -302,6 +310,8 @@ async function verifyLifecycle(tempRoot) {
   );
   const recentScansBeforeStop = graceful.getRecentScanCalls();
   const completed = await graceful.service.stopRecording();
+  assert.strictEqual(completed.durationSeconds,1.25);
+  assert(Number.isFinite(completed.wallDurationSeconds));
   assert.deepStrictEqual(graceful.getChild().writes, ['q\n'], 'Graceful stop should write q before considering process termination.');
   assert.strictEqual(graceful.stopOrder[0], 'stdin:q', 'FFmpeg should receive q before stop metadata or termination fallback work.');
   assert.strictEqual(graceful.getRecentScanCalls(), recentScansBeforeStop, 'Stop finalization must not scan the recent-recordings list.');
@@ -394,6 +404,8 @@ async function verifySystemAudioLifecycle(tempRoot) {
   assert.match(started.mimeType, /^audio\/webm/, 'System-audio-only metadata should use an audio WebM MIME type.');
   await assert.rejects(() => harness.service.startRecording({ mode: 'systemAudio', systemAudio: true, displayId: 'display-primary' }, { displays }), /already active/, 'Only one Electron recording should run at a time.');
   const completed = await harness.service.stopRecording();
+  assert.strictEqual(completed.durationSeconds,1.25);
+  assert(Number.isFinite(completed.wallDurationSeconds));
   assert.strictEqual(completed.status, 'completed', 'A clean Electron MediaRecorder stop with output should complete.');
   assert(completed.sizeBytes > 0, 'Completed Electron metadata should include output size.');
   assert.strictEqual(completed.stopMethod, 'media-recorder-stop', 'Electron metadata should identify MediaRecorder stop.');
@@ -404,6 +416,9 @@ async function verifySystemAudioLifecycle(tempRoot) {
   assert.strictEqual(Object.prototype.hasOwnProperty.call(sidecar, 'outputPath'), false, 'Electron sidecars must not persist absolute output paths.');
 
   const config = { mode: 'systemAudio', systemAudio: true, displayId: 'display-primary' };
+  const malformed=createSystemAudioHarness(path.join(tempRoot,'invalid-audio'),{probeRecording:async()=>({durationSeconds:NaN})});
+  await malformed.service.startRecording(config,{displays});
+  assert.equal((await malformed.service.stopRecording()).status,'interrupted');
   const startGate = createDeferred();
   const startEntered = createDeferred();
   const pending = createSystemAudioHarness(path.join(tempRoot, 'pending-start'), { startGate, startEntered });
@@ -455,6 +470,8 @@ async function verifyListingAndDeletion(tempRoot) {
   await getDevices(harness.service);
   const started = await harness.service.startRecording({ mode: 'screen', fps: 15 });
   const completed = await harness.service.stopRecording();
+  assert.strictEqual(completed.durationSeconds,1.25);
+  assert(Number.isFinite(completed.wallDurationSeconds));
   const sidecarPath = path.join(path.dirname(started.outputPath), `${completed.id}.recording.json`);
 
   await fs.writeJson(path.join(recordingsRoot, 'malformed.recording.json'), { nope: true });

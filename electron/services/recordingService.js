@@ -612,12 +612,12 @@ function createRecordingService(dependencies = {}) {
     await updateMetadata(recording, {
       status,
       stoppedAt: stoppedAtDate.toISOString(),
-      durationSeconds: Math.max(0, Math.round((stoppedAtDate.getTime() - new Date(recording.metadata.startedAt).getTime()) / 100) / 10),
       sizeBytes,
       stopMethod: recording.stopMethod || (recording.stopRequested ? 'process-exit' : 'unexpected-exit'),
       exitCode: Number.isInteger(code) ? code : null,
       exitSignal: signal || null,
       errorSummary,
+      ...await require('./recordingTiming').finalized(recording,stoppedAtDate,status,dependencies),
     });
   }
 
@@ -905,7 +905,7 @@ function createRecordingService(dependencies = {}) {
       if (
         !isPathInside(recordingsRoot, outputPath)
         || path.basename(sidecarPath).toLowerCase() !== expectedSidecarName
-        || !['.mkv', '.wav', '.webm'].includes(outputExtension)
+        || !['.mkv', '.wav', '.webm', '.mp4', '.m4a'].includes(outputExtension)
         || path.basename(outputPath).toLowerCase() !== expectedOutputName
       ) {
         return null;
@@ -936,11 +936,33 @@ function createRecordingService(dependencies = {}) {
     return records;
   }
 
+  // Reconcile a bounded page of pre-probe sidecars in memory. Never rewrite originals.
+  const legacyTiming=new Map();
+  async function reconcile(row){
+    if(row.status!=='completed'||row.phone||row.timing||!row.fileExists)return row;
+    const wallDurationSeconds=row.durationSeconds;
+    try{
+      const stat=await fsApi.stat(row.outputPath);
+      const key=JSON.stringify([row.outputPath,stat.size,stat.mtimeMs]);
+      if(!legacyTiming.has(key)){
+        const pending=probeQueue.then(()=>require('./recordingTiming').probe(row.outputPath,row,dependencies.resolveFfprobePath));
+        probeQueue=pending.then(()=>{},()=>{});
+        if(legacyTiming.size>=256)legacyTiming.delete(legacyTiming.keys().next().value);
+        legacyTiming.set(key,pending);
+      }
+      return {...row,wallDurationSeconds,...await legacyTiming.get(key)};
+    }catch{
+      return {...row,wallDurationSeconds,durationSeconds:null,errorSummary:'Encoded duration unknown. Check playback before using this recording.'};
+    }
+  }
+
   async function listRecentRecordings(options = {}) {
     const records = await readRecentRecordings();
     const filtered = options.folder === undefined ? records : records.filter(r => (r.outputFolder || '') === options.folder);
     const offset = Math.max(0, Number(options.offset) || 0);
-    return filtered.slice(offset, offset + Math.max(1, Math.min(250, Number(options.limit || 100))));
+    const page=filtered.slice(offset, offset + Math.max(1, Math.min(250, Number(options.limit || 100))));
+    return Promise.all(page.map((row,i)=>i<12?reconcile(row):
+      row.status==='completed'&&!row.phone&&!row.timing?{...row,wallDurationSeconds:row.durationSeconds,durationSeconds:null}:row));
   }
 
   async function findRecording(id) {
@@ -1054,6 +1076,7 @@ function createRecordingService(dependencies = {}) {
   }
 
   return {
+    notifyPhoneImport: row=>emit({type:'recording-status',recording:row,active:getActiveRecording()||otherActiveRecording(),message:'Phone recording saved.'}),
     cancelRecording,
     organize,
     listRecordingFolders,
@@ -1089,6 +1112,7 @@ module.exports = {
   disposeRecording: (...args) => defaultService.disposeRecording(...args),
   getActiveRecording: (...args) => defaultService.getActiveRecording(...args),
   listRecordingDevices: (...args) => defaultService.listDevices(...args),
+  notifyPhoneImport: row=>defaultService.notifyPhoneImport(row),
   listRecentRecordings: (...args) => defaultService.listRecentRecordings(...args),
   openRecording: (...args) => defaultService.openRecording(...args),
   openRecordingsFolder: (...args) => defaultService.openRecordingsFolder(...args),

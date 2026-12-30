@@ -123,14 +123,20 @@ async function capture(scene,start,end,options,stats){
       check(Number.isFinite(c.inSeconds??0)&&(c.inSeconds??0)>=0,'Use a nonnegative camera sync time.');
       refs.push({...ref,start,inSeconds:c.inSeconds??0});
     }
+  }else if(options.cameras?.[0]?.filePath){
+    const c=options.cameras[0];
+    check(options.cameras.length===1&&Number.isFinite(c.inSeconds??0)&&(c.inSeconds??0)>=0,'Choose one recording and a valid in-point.');
+    refs.push({...await link(c.filePath),start,inSeconds:c.inSeconds??0});
   }else refs.push(scene.reference);
   const geometry=require('./captureGeometry');
   if(stereo&&options.clapSync){
-    check([true,'audio','hands'].includes(options.clapSync),'Choose audio or hands for clap synchronization.');
-    stats.clap=await geometry.sync(refs,options.clapSync==='hands');
+    check([true,'audio','clap','hands'].includes(options.clapSync),'Choose audio or hands for clap synchronization.');
+    stats.clap=await geometry.sync(refs,options.clapSync==='hands',options.clapSync==='clap');
+    stats.alignment=stats.clap[0].alignment;
   }
-  for(const r of refs){
+  for(const r of refs)
     check(r&&start>=r.start&&end<=last(r,scene.fps)&&await stamp(r.filePath)===r.version,'Select a range inside each current recording.');
+  for(const r of refs){
     const rows=await tracker.detect(r,start,count,scene.fps,false,stereo?undefined:options.crop,false,true);
     if(stereo&&options.selfCalibrate)for(const row of rows)for(const p of row?.image||[]){
       const span=Math.max(r.width,r.height);

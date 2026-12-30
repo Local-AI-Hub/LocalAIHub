@@ -552,6 +552,8 @@ async function draft(scene,args,observed){
     transitions(keys,prior?source:compile(rig),o.curve,b);
     warnings.add('Edge blending changes contact positions. Review the transition frames.');
   }
+  if(stats.sam?.alignment)stats.alignment=stats.sam.alignment;
+  if(stats.alignment)warnings.add(stats.alignment.warning);
   if(stats.calibration)warnings.add('Camera pose estimated from upright body motion. Scale depends on measured baseline. Check reprojection errors and synchronized frames.');
   if(observed){
     warnings.add('Single subject and fixed cameras only. Occluded joints are predictions. Detector score is not per-joint confidence.');

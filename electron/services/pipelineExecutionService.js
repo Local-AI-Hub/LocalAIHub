@@ -7079,6 +7079,39 @@ async function cancelPipelineRecordInput(runId, payload = {}) {
   return getActiveRunSnapshot();
 }
 
+async function acceptPhoneRecording({runId,nodeId,requestId,row,file,guard}) {
+  const pending=getPendingRecordInputOrThrow(runId,{nodeId,requestId});
+  const check=()=>{
+    guard();
+    if(getPendingRecordInputOrThrow(runId,{nodeId,requestId})!==pending||pending.status!=='waiting'||
+       activeRun.cancelRequested||pending.backendRequest.mode!==row.mode)throw Error('Record Input is no longer waiting.');
+  };
+  check();
+  const storage=require('./pipelineRecordingStorageService');
+  const target=await storage.resolvePipelineRecordingPaths({fs,getAppPaths:require('./configService').getAppPaths,
+    context:{recordingContext:{type:'pipelineRun',runId,nodeId}},extension:path.extname(file),id:row.id});
+  const kind=pending.outputKind;
+  check();
+  let wroteSidecar=false;
+  await fs.copyFile(file,target.outputPath,fs.constants.COPYFILE_EXCL);
+  try {
+    if(await require('./externalQueue').hash(target.outputPath)!==row.phone.sha256)throw Error('Recording changed during import.');
+    const recording={...row,...storage.buildPipelineRecordingMetadata(target,kind),outputRelativePath:target.outputRelativePath};
+    await fs.writeFile(target.sidecarPath,JSON.stringify(recording),{flag:'wx'});
+    wroteSidecar=true;
+    const artifact=await buildFileArtifact(target.outputPath,{displayName:pending.nodeLabel,kind,role:'generated'});
+    Object.assign(artifact,{artifactRole:'intermediate',nodeId,runId,recording:{backend:'Android',mode:row.mode,
+      recordingId:row.id,outputArtifactType:kind,runId}});
+    check();
+    pending.status='completed';
+    resolvePendingRecordInput({action:'complete',artifact});
+  }catch(error){
+    await fs.remove(target.outputPath);
+    if(wroteSidecar)await fs.remove(target.sidecarPath);
+    throw error;
+  }
+}
+
 async function handlePipelineRecordingStatus(payload = {}) {
   const recording = payload?.recording;
   if (!recording || recording.recordingContext !== 'pipelineRun') {
@@ -10696,6 +10729,7 @@ function resumePipelineValidation(runId, payload = {}) {
 module.exports = {
   withIdlePipelineForToolAction,
   analyzeWithCurrentContext,
+  acceptPhoneRecording,
   cancelPipelineRecordInput,
   cancelPipelineRun,
   getActiveRunSnapshot,

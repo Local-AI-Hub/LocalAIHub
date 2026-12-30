@@ -234,11 +234,11 @@ function createSystemAudioRecordingService(dependencies = {}) {
     await updateMetadata(recording, {
       status,
       stoppedAt: stoppedAt.toISOString(),
-      durationSeconds: Math.max(0, Math.round((stoppedAt.getTime() - new Date(recording.metadata.startedAt).getTime()) / 100) / 10),
       sizeBytes,
       mimeType: sanitizeText(result.mimeType || recording.metadata.mimeType, 120),
       stopMethod: recording.stopMethod || result.stopMethod || 'capture-window-exit',
       errorSummary,
+      ...await require('./recordingTiming').finalized(recording,stoppedAt,status,dependencies),
     });
   }
 

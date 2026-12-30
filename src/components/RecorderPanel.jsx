@@ -694,6 +694,13 @@ export default function RecorderPanel({ activeRecording, onToast }) {
                         <span className={`rounded-full border px-2 py-1 text-[11px] font-semibold uppercase tracking-wide ${statusClass(recording.status)}`}>{recording.status}</span>
                       </div>
                       <p className="mt-2 text-xs text-slate-400">{formatDate(recording.startedAt)} · {recording.mode} · {recording.backend || 'ffmpeg'} · {recording.audioSources?.includes('systemAudio') ? 'system audio · ' : ''}{formatBytes(recording.sizeBytes || 0)}{formatCaptureTarget(recording) ? ` · ${formatCaptureTarget(recording)}` : ''}</p>
+                      {!recording.phone&&recording.status==='completed'&&<p className="mt-2 text-xs text-cyan-200">
+                        {recording.durationSeconds?recording.durationSeconds.toFixed(3)+' s encoded':'Encoded duration unknown'}
+                        {Number.isFinite(recording.wallDurationSeconds)?' · '+recording.wallDurationSeconds.toFixed(1)+' s elapsed':''}
+                        {recording.measuredFps?' · '+recording.measuredFps.toFixed(2)+' fps measured · video ends at '+recording.videoEndSeconds.toFixed(3)+' s':''}
+                      </p>}
+                      {recording.timing?.warnings?.map(w=><p key={w} className="mt-1 text-xs text-amber-200">{w}</p>)}
+                      {recording.phone&&<p className="mt-2 text-xs text-cyan-200">Phone · {recording.phone.lens} · {recording.durationSeconds.toFixed(2)} s {recording.fps? '· '+recording.fps.toFixed(2)+' fps · estimated missing frames '+(recording.timing.estimatedMissing??'unknown'):''} {recording.phone.pc?'· '+recording.phone.pc+' · clock ±'+recording.phone.uncertaintyMs+' ms · verify clap':''}</p>}
                       {recording.errorSummary ? <p className="mt-2 text-sm text-amber-100">{recording.errorSummary}</p> : null}
                     </div>
                     <div className="flex flex-wrap gap-2">

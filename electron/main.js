@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const agentAccess = require('./services/agentAccessService');
+let phone;
 const {
   app,
   BrowserWindow,
@@ -468,6 +469,7 @@ async function requestAppQuit() {
   if (!shutdownPromise) {
     shutdownPromise = (async () => {
       isQuitting = true;
+      phone?.stop();
       await blenderJobs.shutdown();
       await agentAccess.stopAgentAccess();
       await shutdownOwnedResources();
@@ -1431,6 +1433,18 @@ function normalizeSettingsFolder(requestedPath) {
 }
 
 function registerIpcHandlers() {
+  ipcMain.handle('phone:control', (_event, action, args) => withPlainEnglishErrors(async () => {
+    phone ||= require('./companion/server').create({api:require('./companion/dashboard').live(notifyModelChange)});
+    const state = await phone.control(action,args);
+    if (state.invite) {
+      const QR = require('./companion/qr');
+      const qr = new QR(-1, 1);
+      qr.addData(state.invite);
+      qr.make();
+      state.matrix = qr.modules;
+    }
+    return state;
+  }, 'Could not update phone access.', {refreshMode:'none'}));
   ipcMain.handle('agent:get-access', () => withPlainEnglishErrors(() => agentAccess.getAgentAccess(), 'Could not read agent access settings.', { refreshMode: 'none' }));
   ipcMain.handle('agent:set-access', (_event, enabled) => withPlainEnglishErrors(() => agentAccess.setAgentAccess(enabled), 'Could not change agent access settings.'));
   ipcMain.handle('agent:show-extension', () => withPlainEnglishErrors(async () => {
@@ -2895,6 +2909,16 @@ function registerIpcHandlers() {
         properties:['openFile'],filters:[{name:python?'Python interpreter':'MediaPipe model',extensions:[python?'exe':'task']}]});
       if(pick.canceled||!pick.filePaths[0])return {canceled:true};
       return require('./services/motionCapture').configure(args.component,pick.filePaths[0]);
+    }
+    if(args.action==='checkAudioSync'){
+      const {link}=require('./services/performanceService');
+      if(!Array.isArray(args.cameras)||args.cameras.length!==2)throw Error('Choose two recordings first.');
+      const refs=[];
+      for(const camera of args.cameras){
+        if(!camera?.filePath||!Number.isFinite(camera.inSeconds??0)||(camera.inSeconds??0)<0)throw Error('Check both camera files and in-points.');
+        refs.push({...await link(camera.filePath),inSeconds:camera.inSeconds??0});
+      }
+      return (await require('./services/captureGeometry').sync(refs,false,args.strict===true))[0].alignment;
     }
     if(args.action==='link'||args.action==='cameraFile'){
       const pick=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Choose a performance reference',properties:['openFile'],filters:[{name:'Local video',extensions:['mp4','mov','mkv','webm','avi','m4v']}]});

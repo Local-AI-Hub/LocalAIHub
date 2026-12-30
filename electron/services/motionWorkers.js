@@ -103,16 +103,17 @@ async function recordings(scene,args){
     check(ref.width*ref.height<=34000000,'Use a recording up to 8K.');
     refs.push(ref);cams.push(cameraSpec(ref,c));
   }
+  let alignment;
   if(refs.length===2){
     if(b.clapSync){
-      check(['audio',true,'hands'].includes(b.clapSync),'Choose audio or visual clap sync.');
-      await geometry.sync(refs,b.clapSync==='hands');
+      check(['audio',true,'clap','hands'].includes(b.clapSync),'Choose audio or visual clap sync.');
+      alignment=(await geometry.sync(refs,b.clapSync==='hands',b.clapSync==='clap'))[0].alignment;
     }
     if(b.selfCalibrate)check(b.baselineMeters||b.heightMeters,'Enter measured camera separation or subject height.');
     else cams.forEach(require('./bodyCapture').camera);
   }
   for(const r of refs)check(args.frame>=r.start&&args.end<=last(r,scene.fps),'Keep the full range inside each synchronized recording.');
-  return {refs,cams};
+  return {refs,cams,alignment};
 }
 async function checked(file){await local(file);return file;}
 function environment(tmp,threads){
@@ -181,7 +182,7 @@ async function track(ctx,request,tmp,root,script,ffmpeg){
   }
   signal.throwIfAborted();
   const solved=solver.solve(observations,cams,{...b,start:args.frame},fps,calibration?.secondViewOffsetFrames);
-  Object.assign(solved.stats,{keys,reused,calibration,sourceSeconds:views.map(v=>v.inTime),focalPixels:views.map(v=>v.focal),
+  Object.assign(solved.stats,{alignment:request.alignment,keys,reused,calibration,sourceSeconds:views.map(v=>v.inTime),focalPixels:views.map(v=>v.focal),
     missingObservations:observations.map(v=>v.flatMap((r,i)=>r.missing?[{frame:args.frame+i,reason:r.missing}]:[]))});
   return {...solved,signal};
 }
@@ -215,7 +216,7 @@ function create({paths,worker,ffmpeg,discover}){
       const assets=await require('./studioPipeline').dependencies({objects:[actor]});
       return {inputs:digest([scene.id,scene.revision,actor,assets,clips]),clips,settings:digest(data),
         calibrator:digest([await hash(script('stereo.py')),await hash(script('sam_stereo.py'))]),tracker:await hash(script('sam_track.py')),tool:await hash(ffmpeg()),model:digest(sam.pins()),
-        solver:digest(await Promise.all(['./samSolve','./bodyDirector','./captureGeometry','../shared/character.cjs','./motionWorkers'].map(k=>hash(require.resolve(k)))))};
+        solver:digest(await Promise.all(['./samSolve','./bodyDirector','./captureGeometry','./audioAlignment','../shared/character.cjs','./motionWorkers'].map(k=>hash(require.resolve(k)))))};
     }
     const app=await discover();
     check(app&&app.exe===data.exe,'Relink the inspected Blender version.');
