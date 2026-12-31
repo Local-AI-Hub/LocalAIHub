@@ -22,16 +22,16 @@ import java.util.Base64;
 
 public class Main extends Activity {
     final ExecutorService io=Executors.newSingleThreadExecutor(),uploads=Executors.newSingleThreadExecutor();
-    final Handler timer=new Handler(Looper.getMainLooper());
+    long detail;
     LinearLayout panel;
     TextView banner;
     Credentials keys;
     Pinned client;
     String device,secret,pendingId,code="";
     long seq;
-    int delay=3000;
+
     volatile boolean connected;
-    boolean foreground,home,waiting;
+    boolean foreground,home;
     JSONObject state;
     interface Task { void run() throws Exception; }
     interface Result { void accept(JSONObject data)throws Exception; }
@@ -51,6 +51,9 @@ public class Main extends Activity {
     ScrollView scroll;
     LinearLayout nav,root;
     Recorder recorder;
+    RunInputs form;
+    Viewer viewer;
+    void stopViewer(){if(viewer!=null){viewer.close();viewer=null;}}
     String tab="Home",filter="",media="outputs";
     int page;
     volatile int epoch;
@@ -100,7 +103,7 @@ public class Main extends Activity {
         e.setPadding(dp(14),dp(12),dp(14),dp(12));add(e);return e;
     }
     void screen(String title){
-        epoch++;panel=root;panel.removeAllViews();home=false;scroll.scrollTo(0,0);
+        stopViewer();epoch++;panel=root;panel.removeAllViews();home=false;scroll.scrollTo(0,0);
         add(text(title,27,INK));
     }
     void navStyle(){
@@ -114,7 +117,7 @@ public class Main extends Activity {
         if(recorder.active){banner.setText("Stop recording before leaving");return;}
         if(recorder.uploading&&next.equals("Settings")){banner.setText("Pause upload to change connection");return;}
         positions.put(tab,scroll.getScrollY());recorder.release();tab=next;epoch++;navStyle();
-        if(!next.equals("Recorder")&&state==null){landing();return;}
+        if(!next.equals("Recorder")&&state==null){if(connected)connect();else landing();return;}
         switch(next){
             case "Home" -> dashboard();
             case "Pipelines" -> list("pipelines",filter,page);
@@ -124,10 +127,71 @@ public class Main extends Activity {
             default -> settings();
         }
     }
+    void toggle(String label,String key){
+        CheckBox box=new CheckBox(this);box.setText(label);box.setTextColor(INK);
+        box.setChecked(keys.prefs.getBoolean(key,true));
+        box.setOnCheckedChangeListener((v,on)->{
+            keys.prefs.edit().putBoolean(key,on).apply();
+            if(key.equals("background")&&Session.current!=null){
+                Session.current.limited=false;Session.current.configure();
+            }
+        });add(box);
+    }
+    String shownHistory="";
+    void history(long event)throws Exception{
+        recorder.release();tab="History";navStyle();detail=event;
+        screen(event==0?"Job history":"Job details");
+        shownHistory=keys.prefs.getString("history","[]");
+        JSONArray rows=new JSONArray(shownHistory);
+        if(event>0)button("All jobs",()->history(0));
+        else button(connected?"Overview":"Back",()->go("Home"));
+        if(state==null||Session.current==null||!"Online".equals(Session.current.message))line("Last known status on this phone");
+        long cursor=keys.prefs.getLong("cursor",0);
+        if(event==0&&state!=null&&cursor>state.optLong("ack"))
+            button("Mark all read",()->request("ack",obj("cursor",cursor),true,r->{
+                if(state!=null){state.put("ack",r.getLong("ack"));if(tab.equals("History"))history(detail);}
+            }));
+        boolean found=false;
+        for(int i=0;i<rows.length();i++){
+            JSONObject item=rows.getJSONObject(i);
+            long id=item.optLong("eventId");
+            if(event>0&&event!=id)continue;
+            found=true;panel=card();
+            String kind=item.getString("kind"),status=item.getString("status");
+            add(text(item.optString("name",Delivery.title(kind))+" / "+status,18,INK));
+            if(status.equals("running")){
+                if(item.has("percent")){progress().setProgress(item.optInt("percent"));line(item.optInt("percent")+"%");}
+                if(item.has("receivedBytes"))line(size(item.optLong("receivedBytes"))+" received");
+            }
+            if(item.has("issue"))line(item.optString("issue"));
+            line(java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(item.getLong("time"))));
+            line("Job "+item.getString("id"));
+            if(item.has("version"))line("Installed version "+item.getString("version"));
+            if(status.equals("failed")&&!item.has("issue"))line("Check the error on the PC before trying again.");
+            if(status.equals("interrupted"))line("The final result is unknown. Check the PC before resubmitting.");
+            if(event==0&&id>0)button("View job",()->history(id));
+            if(event>0&&state!=null){
+                if(kind.equals("pipeline")){
+                    if(status.equals("completed")&&scope("media"))button("View run outputs",()->{tab="Media";navStyle();list("runOutputs",item.getString("id"),0);});
+                    button("Pipelines",()->go("Pipelines"));
+                }else button("Tools",()->go("Tools"));
+            }
+            panel=root;
+        }
+        if(!found)line(event>0?"This job is no longer in recent history.":"No recent phone jobs.");
+    }
     void settings()throws Exception{
         screen("Connection");
         line(client.endpoint);line("Permissions  /  "+state.optJSONArray("scopes").join(" · "));
         line("Manage recording uploads and other permissions in desktop Settings.");
+        toggle("Stay connected in background","background");
+        for(String k:Monitor.KINDS)toggle(Delivery.title(k)+" alerts",k);
+        if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
+            line("Notifications are off. Job history is still saved.");
+            button("Notification settings",()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
+        }
+        button("Job history",()->history(0));
         button("Disconnect",this::landing);
         button("Unpair",()->confirm("Revoke this phone and erase its key?",()->request("unpair",obj(),true,r->forget())));
     }
@@ -171,15 +235,23 @@ public class Main extends Activity {
                 device=stored.getString("device");secret=stored.getString("secret");
                 seq=keys.prefs.getLong("seq",0);
             }
-            landing();
+            if(Session.current==null)landing();else connect();
         }catch(Exception e){line("Cannot open protected pairing.");button("Reset local pairing",this::forget);}
     }
     void landing(){
-        tab="Home";navStyle();connected=false;state=null;timer.removeCallbacksAndMessages(null);
-        screen("Local AI Hub");banner.setText("Offline");button("Record on this phone",()->go("Recorder"));
+        if(Session.current!=null){Session.current.disconnect("Disconnected");return;}
+        offline(client==null?"Offline":"Paired / Offline");
+    }
+    void offline(String reason){
+        connected=false;state=null;banner.setText(reason);
+        if(tab.equals("Recorder")&&(recorder.active||recorder.uploading))return;
+        if(recorder!=null)recorder.release();
+        tab="Home";navStyle();
+        screen("Local AI Hub");button("Record on this phone",()->go("Recorder"));
         if(client!=null){
             line(client.endpoint);
             button("Connect",this::connect);
+            button("Job history",()->history(0));
             button("Forget phone key",()->confirm("Also revoke this device on the PC. Forget locally?",this::forget));
             return;
         }
@@ -192,6 +264,8 @@ public class Main extends Activity {
         button("Use invitation",()->pair(entry.getText().toString()));
     }
     void forget()throws Exception{
+        if(Session.current!=null)Session.current.disconnect("Disconnected");
+        getSystemService(NotificationManager.class).cancelAll();
         connected=false;keys.clear();client=null;device=secret=null;seq=0;code="";landing();
     }
     void pair(String invite)throws Exception{
@@ -210,65 +284,94 @@ public class Main extends Activity {
         });
     }
     void connect(){
-        connected=true;delay=3000;
-        screen(code.isEmpty()?"Connecting":"Match on desktop · "+code);
+        tab="Home";navStyle();
+        if(Session.current==null)Session.current=new Session(this);
+        connected=true;
+        code=Session.current.code;
+        screen(code.isEmpty()?"Connecting":"Match on desktop  "+code);
         button("Disconnect",this::landing);
-        poll();
+        if(foreground)Session.current.attach(this);
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
         super.onRequestPermissionsResult(code,permissions,results);
         if(code==71&&tab.equals("Recorder"))recorder.permissionResult(results);
     }
-    @Override protected void onResume(){super.onResume();foreground=true;poll();}
-    @Override protected void onPause(){foreground=false;recorder.pause();timer.removeCallbacksAndMessages(null);super.onPause();}
-    @Override protected void onDestroy(){connected=false;io.shutdownNow();uploads.shutdownNow();super.onDestroy();}
-    void poll(){
-        if(!connected||!foreground||waiting)return;
-        waiting=true;timer.removeCallbacksAndMessages(null);
-        request("status",new JSONObject(),false,r->{
-            boolean first=state==null;state=r;code="";
-            seq=Math.max(seq,r.getLong("seq"));
-            if(first&&!tab.equals("Recorder"))dashboard();else if(home)updateHome();else if(tab.equals("Recorder"))recorder.refresh();
+    @Override protected void onResume(){
+        super.onResume();foreground=true;
+        if(Session.current!=null)Session.current.attach(this);
+        else if(connected)offline(Session.lastReason);
+        showIntent();
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);setIntent(intent);if(foreground)showIntent();
+    }
+    void showIntent(){
+        long event=getIntent().getLongExtra("event",0);
+        if(event<=0||keys==null)return;
+        getIntent().removeExtra("event");
+        if(recorder.active||recorder.uploading){banner.setText("Finish the take or upload before opening history.");return;}
+        action(()->history(event));
+    }
+    @Override protected void onPause(){
+        foreground=false;stopViewer();recorder.pause();
+        if(Session.current!=null)Session.current.detach(this);
+        super.onPause();
+    }
+    @Override protected void onDestroy(){
+        if(isFinishing()&&Session.current!=null&&!Session.current.background())Session.current.disconnect("Disconnected");
+        connected=false;io.shutdownNow();uploads.shutdownNow();super.onDestroy();
+    }
+    void poll(){if(Session.current!=null)Session.current.poll();}
+    void render(Session s){
+        banner.setText(s.message+(s.limited?" / Foreground only":""));
+        if(s.snapshot==null)return;
+        action(()->{
+            boolean first=state==null;state=s.snapshot;code="";
+            seq=Math.max(seq,state.getLong("seq"));
+            if(first&&tab.equals("Home"))dashboard();else if(home)updateHome();else if(tab.equals("Recorder"))recorder.refresh();
+            else if(tab.equals("History")&&!shownHistory.equals(keys.prefs.getString("history","[]")))history(detail);
+            if(Build.VERSION.SDK_INT>=33&&!keys.prefs.getBoolean("asked",false)&&!recorder.active&&tab.equals("Home")){
+                keys.prefs.edit().putBoolean("asked",true).apply();
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);
+            }
         });
     }
     JSONObject post(String route,JSONObject body)throws Exception{
-        if(!connected||Thread.currentThread().isInterrupted())throw new IOException();
+        if(!connected||Session.current==null||Thread.currentThread().isInterrupted())throw new IOException();
         // Android JSONStringer may escape every base64 slash, inflating a full chunk.
         String payload=body.toString();
-        if(route.equals("chunk"))payload=payload.replace("\\/","/");
+        if(route.equals("chunk")||route.equals("inputChunk"))payload=payload.replace("\\/","/");
         return new JSONObject(client.post(route,payload,device,secret));
     }
     void request(String route,JSONObject args,boolean mutation,Result callback){
-        if(mutation&&recorder.active)return;
-        boolean polling=route.equals("status");int origin=epoch;
+        if(!connected||(mutation&&recorder.active))return;
+        Session session=Session.current;int origin=epoch;
         if(mutation){
             if(!keys.prefs.edit().putLong("seq",++seq).commit())return;
             try{args.put("seq",seq);}catch(Exception e){return;}
         }
-        if(!polling)banner.setText("Working…");
+        banner.setText("Working…");
         io.execute(()->{
             try{
+                if(session==null||session!=Session.current)return;
                 JSONObject result=post(route,args);
                 ui(()->{
-                    if(!connected||(!polling&&!mutation&&origin!=epoch))return;
-                    delay=4000;banner.setText("Local AI Hub  /  Online");
+                    if(!connected||session!=Session.current||(!mutation&&origin!=epoch))return;
+                    banner.setText("Local AI Hub  /  Online");
                     callback.accept(result);
                 });
             }catch(Exception e){
                 ui(()->{
-                    if(!connected||(!polling&&!mutation&&origin!=epoch))return;
-                    delay=Math.min(30000,delay*2);
-                    if(!polling&&java.util.Arrays.asList("outputs","recordings","pipelines","models","tools").contains(route)){
+                    if(!connected||session!=Session.current||(!mutation&&origin!=epoch))return;
+                    if(java.util.Arrays.asList("outputs","recordings","pipelines","models","tools").contains(route)){
                         screen(tab);line("Cannot load this view. Check the PC connection and permissions.");
                         button("Retry",()->go(tab));
                     }
-                    if(!polling)Toast.makeText(this,route.equals("preview")?"Cannot read this frame. Refresh media or save the original.":"Request failed. Check permissions and desktop status.",Toast.LENGTH_LONG).show();
+                    Toast.makeText(this,route.equals("preview")?"Cannot read this frame. Refresh media or save the original.":"Request failed. Check permissions and desktop status.",Toast.LENGTH_LONG).show();
                     banner.setText(e instanceof Pinned.Failure f?
                       switch(f.code){case 403->"Waiting for approval or access denied";case 409->"Already submitted. Check status.";case 429->"Rate limited. Please wait.";default->"Unavailable. Check desktop or refresh.";}
                       :"Connection failed. Check Wi-Fi, certificate and PC.");
                 });
-            }finally{
-                if(polling)ui(()->{waiting=false;if(connected&&foreground)timer.postDelayed(this::poll,delay);});
             }
         });
     }
@@ -291,6 +394,7 @@ public class Main extends Activity {
         panel=card();add(text("MODEL TRANSFER",12,CYAN));downloadLabel=line("");downloadProgress=progress();
         cancelModel=btn("Cancel download",false,()->mutate("stopDownload",obj("id",state.getJSONObject("download").getString("id"))));add(cancelModel);panel=root;
         row(btn("New take",true,()->go("Recorder")),btn("Browse media",false,()->go("Media")));
+        button("Job history",()->history(0));
         updateHome();
     }
     void updateHome(){
@@ -310,14 +414,15 @@ public class Main extends Activity {
     }
     void list(String route,String filter,int offset)throws Exception{
         if(route.equals("pipelines")){this.filter=filter;page=offset;}
-        boolean isMedia=route.equals("outputs")||route.equals("recordings");
-        if(isMedia)media=route;
+        boolean isMedia=route.equals("runOutputs")||route.equals("outputs")||route.equals("recordings");
+        if(isMedia)media=route.equals("runOutputs")?"outputs":route;
         if(isMedia||route.equals("tools")||route.equals("models")||route.equals("pipelines")){
             screen(isMedia?"Media":tab);ProgressBar loading=progress();loading.setIndeterminate(true);
             line("Loading from PC…");
         }
         JSONObject a=obj("offset",offset);
         if(route.equals("tools"))a=obj();
+        if(route.equals("runOutputs"))a.put("id",filter);
         if(route.equals("models"))a.put("toolId",filter);
         if(route.equals("pipelines"))a.put("query",filter);
         request(route,a,false,r->{
@@ -332,6 +437,23 @@ public class Main extends Activity {
                 EditText query=field("Pipeline name");query.setText(filter);
                 button("Search",()->list(route,query.getText().toString(),0));
             }
+            if(route.equals("tools")){
+                line("Blender and Godot need separate PC permissions. Use the desktop for interactive setup, elevation, license review, updates or other tools.");
+
+                JSONArray supported=r.optJSONArray("managed");
+                if(supported!=null)for(int m=0;m<supported.length();m++){
+                    JSONObject target=supported.getJSONObject(m);
+                    String tool=target.getString("id"),title=target.getString("name");
+                    line(title+" / "+target.optString("status"));
+                    if(!target.optBoolean("eligible",true))continue;
+                    button("Install "+title,()->request("toolCheck",obj("toolId",tool),false,check->{
+                        if(check.has("reason")){new AlertDialog.Builder(this).setMessage(check.getString("reason")).setPositiveButton("OK",null).show();return;}
+                        confirm("Install "+title+" on the PC using its default drive? Requires "+size(check.getLong("bytes"))+
+                            ". Free space: "+size(check.getLong("free"))+(check.optBoolean("low")?". Warning: low disk space.":"."),
+                            ()->mutate("toolInstall",obj("toolId",tool,"revision",check.getString("revision"),"confirm",true)));
+                    }));
+                }
+            }
             JSONArray rows=r.getJSONArray("items");
             if(rows.length()==0)line("No items here");
             for(int i=0;i<rows.length();i++){
@@ -342,9 +464,7 @@ public class Main extends Activity {
                     case "pipelines" -> {
                         add(text(row.optInt("nodes")+" STEPS",12,CYAN));
                         if(scope("run"))button(name+"   ›",()->request("validate",obj("id",id),false,v->{
-                            String risk=v.optBoolean("paid")?"May send data to cloud services and incur charges. ":"";
-                            if(v.getBoolean("ready"))confirm(risk+"Run "+name+"?",()->mutate("start",obj("id",id,"revision",v.getString("revision"),"confirm",true)));
-                            else line(risk+"Cannot start. Check permissions and desktop validation. Phone inputs need upload access and a compatible mode.");
+                            form=new RunInputs(this,id,name,v);form.show();
                         }));else line(name);
                     }
                     case "tools" -> {
@@ -366,6 +486,9 @@ public class Main extends Activity {
                             ImageView image=new ImageView(this);image.setImageBitmap(BitmapFactory.decodeByteArray(bytes,0,bytes.length));
                             new AlertDialog.Builder(this).setView(image).show();
                         }));
+                        if(row.optBoolean("available")&&Viewer.supports(name))button(Viewer.action(name),()->{
+                            stopViewer();viewer=new Viewer(this);viewer.open(id,name);
+                        });
                         if(row.optBoolean("available"))button("Save to phone",()->{
                             pendingId=id;
                             startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -429,6 +552,8 @@ public class Main extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data){
         super.onActivityResult(request,result,data);
+        if(request==19&&result==RESULT_OK&&data!=null&&form!=null){form.importText(data.getData());return;}
+        if(request==18&&result==RESULT_OK&&data!=null&&form!=null){form.select(data.getData());return;}
         if(request!=17||result!=RESULT_OK||data==null||pendingId==null)return;
         Uri uri=data.getData();String id=pendingId;
         io.execute(()->{

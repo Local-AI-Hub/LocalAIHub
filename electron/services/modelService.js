@@ -2406,7 +2406,8 @@ async function waitForInvokeAiInstallJob(tool, job, options = {}) {
     if (status === 'completed') {
       return latest;
     }
-    if (status === 'error' || status === 'cancelled') {
+    if (status === 'cancelled') throw createModelDownloadCancelledError();
+    if (status === 'error') {
       throw new Error(buildInvokeAiInstallErrorMessage(latest));
     }
     emitProgress(options.onProgress, {
@@ -2418,7 +2419,7 @@ async function waitForInvokeAiInstallJob(tool, job, options = {}) {
     });
     await sleepWithSignal(INVOKEAI_MODEL_IMPORT_POLL_INTERVAL_MS, options.cancelSignal);
   }
-  throw new Error('InvokeAI is still importing this model. Open InvokeAI to check the model install job, then refresh Downloaded Models.');
+  throw Object.assign(new Error('InvokeAI is still importing this model. Open InvokeAI to check the model install job, then refresh Downloaded Models.'),{code:'MODEL_IMPORT_PENDING'});
 }
 function getInvokeAiImportStagePath(tool, payload = {}) {
   const fileName = sanitizePathSegment(payload.fileName || path.basename(payload.sourceArtifactPath || payload.name || 'model.safetensors')) || 'model.safetensors';
@@ -6260,6 +6261,7 @@ async function downloadInvokeAiImportedModel(tool, payload, options = {}) {
       await logger.info('InvokeAI model import cancelled.', { stagePath });
       throw isModelDownloadCancellationError(error) ? error : createModelDownloadCancelledError();
     }
+    if(error?.code==='MODEL_IMPORT_PENDING')throw error;
     await logger.warn('InvokeAI model import failed.', { error, stagePath });
     throw new Error(humanizeError(error, (payload.name || payload.fileName || 'That model') + ' could not be imported into InvokeAI.'));
   } finally {
@@ -6715,6 +6717,7 @@ async function downloadModel(tool, payload, options = {}) {
   try {
     return await downloadModelUncached(tool, payload, options);
   } catch (error) {
+    if(error?.code==='MODEL_IMPORT_PENDING')throw error;
     if (isModelDownloadCancellationError(error) || options.cancelSignal?.aborted || error?.name === 'AbortError') {
       recordSupportEvent({
         area: 'model-manager',

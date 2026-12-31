@@ -13,9 +13,9 @@ try {
     & "$env:ANDROID_HOME\build-tools\35.0.0\apksigner.bat" verify --verbose $apk
     if ($LASTEXITCODE) { throw 'APK signature verification failed.' }
     $description = & "$env:ANDROID_HOME\build-tools\35.0.0\aapt.exe" dump badging $apk
-    if ($LASTEXITCODE -or !($description -match "package: name='hub.phone' versionCode='751' versionName='0.75.0'")) { throw 'Unexpected Android package identity.' }
-    $folder=New-Item -ItemType Directory -Force ..\release\0.75.0
-    $destination=Join-Path $folder.FullName 'LocalAIHub-Companion-0.75.0-debug.apk'
+    if ($LASTEXITCODE -or !($description -match "package: name='hub.phone' versionCode='754' versionName='0.75.1'")) { throw 'Unexpected Android package identity.' }
+    $folder=New-Item -ItemType Directory -Force ..\release\0.75.1
+    $destination=Join-Path $folder.FullName 'LocalAIHub-Companion-0.75.1-debug.apk'
     Copy-Item -LiteralPath $apk -Destination $destination
     Get-FileHash -LiteralPath $destination
 } finally { Pop-Location }

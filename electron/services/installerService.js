@@ -6286,13 +6286,14 @@ module.exports = {
     return require('./humanoit').action('install',{root:await resolvePreferredInstallRoot(installRoot),
       download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'humanoit',toolName:'Humanoit'})});
   },
-  async installGodot(installRoot,progress,update=false){
+  resolvePreferredInstallRoot,
+  async installGodot(installRoot,progress,update=false,freshOnly=false){
     return require('./godotService').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
-      download:downloadFile,progress,update,logger:createLogger('installer',{toolId:'godot',toolName:'Godot'})});
+      download:downloadFile,progress,update,freshOnly,logger:createLogger('installer',{toolId:'godot',toolName:'Godot'})});
   },
-  async installBlender(installRoot,progress){
+  async installBlender(installRoot,progress,freshOnly=false){
     return require('./blenderService').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),
-      download:downloadFile,extract:extractArchive,progress,logger:createLogger('installer',{toolId:'blender',toolName:'Blender'})});
+      download:downloadFile,extract:extractArchive,progress,freshOnly,logger:createLogger('installer',{toolId:'blender',toolName:'Blender'})});
   },
   async installAudacity(installRoot,progress){
     return require('./audacity').install({paths:getAppPaths(),root:await resolvePreferredInstallRoot(installRoot),

@@ -29,7 +29,7 @@ async function main(){
   const make=()=>require('../electron/companion/capture').createCapture({paths,execution,recorder:{getActiveRecording:()=>({mode:'webcamMic',status:'recording',id:'recording-20261230151200-12345678',startedAt:new Date().toISOString()})}});
   let instance=make();
   const capture={clock:d=>instance.clock(d),call:(...args)=>instance.call(...args)};
-  const api=createDashboard({execution,media,store,manager,capture,hardware:async()=>({gpuModel:'GPU',secret:'x'})});
+  const api=createDashboard({paths,execution,media,store,manager,capture,hardware:async()=>({gpuModel:'GPU',secret:'x'})});
   let time=Date.now(),saved={devices:[]};
   const address='127.0.0.1',port=27856;
   const host=create({storage:{read:()=>saved,write:v=>saved=v},interfaces:()=>[{address}],allowed:ip=>ip===address,now:()=>time,api});
@@ -90,6 +90,10 @@ async function main(){
     for(let i=0;i<100&&execution.getActiveRunSnapshot().status==='running';i++)await new Promise(r=>setTimeout(r,50));
     const run=execution.getActiveRunSnapshot();
     assert.equal(run.status,'completed',run.message);
+    const [completed]=(await request('status')).jobs;
+    assert.equal(completed.id,run.runId);
+    assert.equal(completed.status,'completed');
+    assert.equal(completed.kind,'pipeline');
     const out=await request('outputs',{offset:0});
     assert(out.items.length,JSON.stringify(out));
     const file=await request('files',{id:out.items[0].id});
@@ -134,6 +138,7 @@ async function main(){
     await control('disable');await assert.rejects(request('status'));
     await control('enable',{address,port});assert.equal((await request('status')).seq,3);
     await require('./companion-capture-checks')({request,root,paths,store,execution,reset:()=>instance=make(),device,control});
+    await require('./companion-input-checks')({request,root,store,execution,device,control,proof});
     await control('revoke',{device});assert.equal((await request('status')).code,403);
     assert.equal((await pair(await invite())).code,202);
     await control('approve',{device});

@@ -7,8 +7,8 @@ android {
         applicationId 'hub.phone'
         minSdk 28
         targetSdk 35
-        versionCode 751
-        versionName '0.75.0'
+        versionCode 754
+        versionName '0.75.1'
     }
     if (System.getenv('HUB_PHONE_KEYSTORE')) {
         signingConfigs.debug.storeFile = file(System.getenv('HUB_PHONE_KEYSTORE'))

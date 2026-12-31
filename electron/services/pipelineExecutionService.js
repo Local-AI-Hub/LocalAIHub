@@ -560,7 +560,13 @@ function setPipelineEventSink(listener) {
   pipelineEventSink = typeof listener === 'function' ? listener : null;
 }
 
+const runCompletions = new WeakMap();
 function emitPipelineEvent() {
+  if (activeRun && runCompletions.has(activeRun) && ['completed','cancelled','failed'].includes(activeRun.status)) {
+    const finish = runCompletions.get(activeRun);
+    runCompletions.delete(activeRun);
+    finish(activeRun.status);
+  }
   if (typeof pipelineEventSink !== 'function' || !activeRun) {
     return;
   }
@@ -10615,7 +10621,7 @@ async function withIdlePipelineForToolAction(operation) {
   externalToolActionPending = true;
   try { return await operation(); } finally { externalToolActionPending = false; }
 }
-async function runPipeline(definition) {
+async function runPipeline(definition, onAccepted, stageInputs) {
   if (externalToolActionPending || pipelineStartPending || (activeRun && (activeRun.status === 'running' || activeRun.status === 'paused'))) {
     throw new Error('A pipeline is already running. Wait for it to finish or cancel it before starting another one.');
   }
@@ -10633,6 +10639,11 @@ async function runPipeline(definition) {
     const nextRun = createRunRecord(analysis, graph, null);
     nextRun.directories = await ensureRunDirectories(nextRun.runId);
     await require('./pipelineOutputFolders').assignRunFolder(nextRun.directories.root, nextRun.runSettings.outputFolder);
+    if (typeof stageInputs === 'function') await stageInputs(nextRun.directories, graph.nodeMap);
+    if (typeof onAccepted === 'function') {
+      const finish = onAccepted(nextRun.runId);
+      if (typeof finish === 'function') runCompletions.set(nextRun, finish);
+    }
     activeRun = nextRun;
     activeRunAbortController = new AbortController();
     emitPipelineEvent();

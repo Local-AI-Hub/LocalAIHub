@@ -3448,6 +3448,10 @@ async function startApplication() {
     console.error('Agent access could not start:', humanizeError(error));
   });
   appStartupComplete = true;
+  try {
+    phone ||= require('./companion/server').create({api:require('./companion/dashboard').live(notifyModelChange)});
+    void phone.restore().catch(() => phone.stop());
+  } catch { /* Settings retries protected storage and reports the error. */ }
 }
 
 process.on('uncaughtException', (error) => {

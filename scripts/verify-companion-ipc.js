@@ -106,6 +106,10 @@ if(!process.versions.electron){
     const approved=await ok('approve',{device,media:true,run:true,paid:false,models:true});
     assert.deepEqual(approved.devices[0].scopes,['read','media','run','models']);
     assert.equal(await post('status',{}),200);
+    for(const scope of ['inputs','blenderInstall','toolInstall']){
+      assert((await ok(scope,{device,enabled:true})).devices[0].scopes.includes(scope));
+      assert(!(await ok(scope,{device,enabled:false})).devices[0].scopes.includes(scope));
+    }
     assert((await ok('capture',{device,enabled:true})).devices[0].scopes.includes('capture'));
     assert(!(await ok('capture',{device,enabled:false})).devices[0].scopes.includes('capture'));
     await denied(/paired phone/,'revoke',{});

@@ -10,6 +10,13 @@ const digest=v=>typeof v==='string'&&/^[0-9a-f]{64}$/.test(v);
 const take=v=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
 const optional=v=>v===''||token(v);
 const routes = {
+  inputBegin:['inputs',{id,node:id,revision:token,sha:digest,size:v=>seq(v)&&v<=268435456,mime:v=>typeof v==='string'&&/^[a-z]+\/[a-z0-9.-]{1,24}$/.test(v)}],
+  inputChunk:['inputs',{upload:token,at:number,sha:digest,data:v=>typeof v==='string'&&v.length<=699052&&/^[A-Za-z0-9+/]+=*$/.test(v)}],
+  inputFinish:['inputs',{upload:token}],
+  prepare:['run',{id,revision:token,values:v=>Array.isArray(v)&&v.length<=24&&v.every(x=>x&&id(x.node)&&Object.keys(x).length===2&&
+    (token(x.upload)||typeof x.text==='string'&&x.text.trim()&&!/[\ud800-\udfff]/u.test(x.text)&&!x.text.includes('\0')))&&
+    v.reduce((sum,x)=>sum+(typeof x.text==='string'?Buffer.byteLength(x.text):0),0)<=65536}],
+  launch:['run',{id,revision:token,prepared:token,confirm:yes,seq}],
   clock:['capture',{}],
   begin:['capture',{take,sha:digest,size:v=>number(v)&&v>0&&v<=2147483648,
     mode:v=>['microphone','webcam','webcamMic'].includes(v),lens:v=>['front','back','none'].includes(v),
@@ -25,8 +32,12 @@ const routes = {
   pipelines:['read',{...page,query:v=>v===''||label(v)}],
   validate:['run',{id}], start:['run',{id,revision:token,confirm:yes,seq}],
   cancel:['run',{id,seq}],
-  outputs:['media',page], recordings:['media',page],
+  runOutputs:['media',{id,...page}], outputs:['media',page], recordings:['media',page],
+  modelPreview:['media',{id:token}],
   files:['media',{id:token}], preview:['media',{id:token}], download:['media',{id:token,offset:number}],
+  ack:['read',{cursor:seq,seq}],
+  toolCheck:['toolInstall',{toolId:id}],
+  toolInstall:['toolInstall',{toolId:id,revision:token,confirm:yes,seq}],
   tools:['read',{}], models:['read',{toolId:id,...page}],
   search:['models',{toolId:id,source:id,query:label}],
   check:['models',selection],
@@ -38,7 +49,7 @@ function validate(route,data){
   if(!spec || !data || Array.isArray(data) || typeof data!=='object' ||
     Object.keys(data).length!==Object.keys(spec[1]).length ||
     !Object.entries(spec[1]).every(([k,test])=>Object.hasOwn(data,k)&&test(data[k]))) throw Error();
-  return spec[0];
+  return ['toolCheck','toolInstall'].includes(route)&&data.toolId==='blender'?'blenderInstall':spec[0];
 }
 module.exports={validate,token};
 

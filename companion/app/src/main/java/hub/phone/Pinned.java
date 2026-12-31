@@ -51,7 +51,7 @@ final class Pinned {
         try{
             c.setSSLSocketFactory(factory);
             c.setInstanceFollowRedirects(false);
-            c.setConnectTimeout(6000);c.setReadTimeout(route.equals("finish")?180000:30000);
+            c.setConnectTimeout(6000);c.setReadTimeout((route.equals("finish")||route.equals("inputFinish"))?180000:30000);
             c.setRequestMethod("POST");c.setDoOutput(true);
             c.setRequestProperty("Content-Type","application/json");
             if(!route.equals("pair")){

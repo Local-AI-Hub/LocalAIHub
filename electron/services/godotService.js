@@ -60,11 +60,12 @@ async function launch(app,start=require('child_process').spawn){
  });
 }
 let installing=false;
-async function install({paths,root,download,progress=()=>{},logger,update}){
+async function install({paths,root,download,progress=()=>{},logger,update,freshOnly}){
  if(installing)throw Error('Godot setup is already running.');
  installing=true;
  let tmp;
  try{
+  if(freshOnly&&await fs.pathExists(config(paths)))throw Error('Manage the existing Godot entry on the PC.');
   if(!local(root))throw Error('Choose a local drive for Godot.');
   const {appDir}=resolveManagedToolPaths('godot','.venv',{managedRoot:root});
   await assertNoReparsePointTraversal(root,appDir);
@@ -104,6 +105,7 @@ async function install({paths,root,download,progress=()=>{},logger,update}){
   const bin=path.join(appDir,v+'-'+crypto.randomUUID().slice(0,8));
   await assertNoReparsePointTraversal(root,bin);
   await fs.rename(target,bin);
+  if(freshOnly&&await fs.pathExists(config(paths)))throw Error('Godot was linked during installation. Check Library.');
   return save(paths,{bin,exe:path.join(bin,exe),version:v});
  }finally{
   if(tmp)await fs.remove(tmp).catch(()=>{});

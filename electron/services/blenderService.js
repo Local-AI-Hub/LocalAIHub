@@ -99,7 +99,7 @@ async function check(app,signal,run=runCommand) {
 }
 
 let installing=false;
-async function install({paths,root,download,extract,progress,logger,digest=computeFileSha256}) {
+async function install({paths,root,download,extract,progress,logger,freshOnly,digest=computeFileSha256}) {
   if (installing) throw Error('Blender setup is already running.');
   installing=true;
   let tmp;
@@ -107,6 +107,7 @@ async function install({paths,root,download,extract,progress,logger,digest=compu
     const {appDir}=resolveManagedToolPaths('blender','.venv',{managedRoot:root});
     const staging=path.join(root,'downloads','blender');
     for (const dir of [appDir,staging]) await assertNoReparsePointTraversal(root,dir);
+    if (freshOnly && (await discover(paths)||await fs.pathExists(appDir))) throw Error('Manage existing Blender on the PC.');
     if (await find(appDir)) return link(paths,appDir);
     if (await fs.pathExists(appDir)) throw Error('Choose a different install location. The Blender app folder already exists.');
     await fs.ensureDir(staging);
@@ -134,6 +135,10 @@ async function install({paths,root,download,extract,progress,logger,digest=compu
     if (!await find(target)) throw Error(missing);
     await fs.ensureDir(path.dirname(appDir));
     await assertNoReparsePointTraversal(root,appDir);
+    if(freshOnly){
+      const info=await check(await find(target));
+      if(info.version!==version||await discover(paths))throw Error('Blender setup verification failed.');
+    }
     await fs.rename(target,appDir);
     return link(paths,appDir);
   } finally {
