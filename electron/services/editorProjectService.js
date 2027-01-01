@@ -12,7 +12,7 @@ const assets=require('./editorAssets');
 const operations=require('../shared/editorOperations.cjs');
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const image = new Set(['.png','.jpg','.jpeg','.webp','.bmp','.gif','.tif','.tiff','.avif']);
-const video = new Set(['.mp4','.mov','.mkv','.webm','.avi','.m4v','.wmv','.mpg','.mpeg']);
+const video = new Set(['.mxf','.mp4','.mov','.mkv','.webm','.avi','.m4v','.wmv','.mpg','.mpeg']);
 function sourceInfo(file, type) {
   if (typeof file !== 'string' || !path.isAbsolute(file) || /^[/\\]{2}/.test(file)) throw new Error('Choose a local media file.');
   const ext = path.extname(file).toLowerCase();
@@ -82,6 +82,9 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     for (const draft of pristine.values()) rewrite(draft);
   });
   const composite=require('./photoCompositeService');
+  async function resolved(id,signal){
+    return require('./editorNested').resolve(await read(id),read,paths().tempRoot,signal);
+  }
   async function linked(id){
     const p=await read(id);
     return {id,type:p.working.type,name:p.working.name,asset:p.working.asset,recipe:recipeOf(p.working),revision:p.revision};
@@ -93,40 +96,77 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     await fs.ensureDir(dir);
     const created=[];
     try{
-      const documents=await require('./openRaster').readOra(file,dir);
+      const documents=await (/\.ps[db]$/i.test(file)?require('./photoshopReader').readPhotoshop(file,dir):require('./openRaster').readOra(file,dir));
       let project;
       for(const item of documents){
         const doc=emptyDocument('photoEditor',item.name,sourceInfo(item.source,'photoEditor'),item.recipe);
+        if(item.warnings?.length)doc.importWarnings=item.warnings;
         created.push(await fileFor(item.id));
         project=await fresh(doc,'',false,item.id);
       }
       return project;
     }catch(e){for(const f of created)await fs.remove(f);await fs.remove(dir);throw e;}
   }
-  const previewJobs=new Map();
-  async function compositeView(args){
-    const doc=await linked(args.projectId);
-    if(doc.type!=='photoEditor')throw Error('Choose a photo project.');
-    if(args.revision!==doc.revision)throw Error('The project changed. Reload its latest revision.');
-    const revisions=new Map([[doc.id,doc.revision]]);
+  const previewJobs=new Map(),windows=new Map();
+  async function photoDependencies(doc){
+    const revisions=new Map([[doc.id,doc.revision]]),files=new Set([doc.asset.filePath]);
+    function collect(obj){
+      if(!obj||typeof obj!=='object')return;
+      if(obj.filePath)files.add(obj.filePath);
+      for(const v of Object.values(obj))if(typeof v==='object')collect(v);
+    }
     async function visit(recipe){
+      collect(recipe.sourceEffects);collect(recipe.sourceFilters);collect(recipe.groupEffects);
+      for(const s of recipe.strokes)if(!s.hidden)collect(s);
       for(const s of recipe.strokes.filter(s=>s.shape==='linked'&&!s.hidden)){
         if(revisions.has(s.projectId))continue;
-        const child=await linked(s.projectId);revisions.set(child.id,child.revision);await visit(child.recipe);
+        const child=await linked(s.projectId);files.add(child.asset.filePath);revisions.set(child.id,child.revision);await visit(child.recipe);
       }
     }
     await visit(doc.recipe);
-    const version=JSON.stringify([...revisions]);
+    const dependencies=[doc.id,[...revisions].slice(1),await Promise.all([...files].map(require('./editorSegments').stamp))];
+    return dependencies;
+  }
+  async function compositeView(args){
+    if(args.progressOnly){
+      const current=previewJobs.get(args.projectId);
+      return current?.revision===args.revision?current.progress||{}:{};
+    }
+    const doc=await linked(args.projectId);
+    if(doc.type!=='photoEditor')throw Error('Choose a photo project.');
+    if(args.revision!==doc.revision)throw Error('The project changed. Reload its latest revision.');
+    const dependencies=await photoDependencies(doc);
+    if((await read(doc.id)).revision!==doc.revision)throw Error('The photo changed during preview.');
+    const version=require('./photoTiles').hash([dependencies,doc.revision]);
     if(args.version===version)return {version};
     await fs.ensureDir(paths().tempRoot);
     const dir=await fs.mkdtemp(path.join(paths().tempRoot,'composite-preview-'));
     const controller=new AbortController();
     const old=previewJobs.get(doc.id);
-    if(old&&old.revision<doc.revision)old.controller.abort();
-    previewJobs.set(doc.id,{revision:doc.revision,controller});
+    if(old&&old.revision<=doc.revision)old.controller.abort();
+    if(old?.revision>doc.revision){await fs.remove(dir);throw Error('A newer preview is already running.');}
+    const job={revision:doc.revision,controller,dependencies};
+    previewJobs.set(doc.id,job);
     try{
-      const result=await renderMediaEdit('photoEditor',doc.asset,{...doc.recipe,crop:{x:0,y:0,width:1,height:1},imageSize:undefined,canvasSize:undefined,delivery:undefined},dir,controller.signal);
-      return {version,url:await photoThumbnail({url:pathToFileURL(result.destinationPath).href})};
+      let last=Date.now();
+      const preview={dependencies,reused:0,async progress(i,total,base,w,h,working){
+        controller.signal.throwIfAborted();
+        if(!i||Date.now()-last<1800)return;
+        last=Date.now();
+        const scale=Math.min(1,640/Math.max(w,h)),dw=Math.max(1,Math.round(w*scale)),dh=Math.max(1,Math.round(h*scale));
+        const small=working?new Uint16Array(dw*dh*4):Buffer.alloc(dw*dh*4);
+        for(let y=0;y<dh;y++)for(let x=0;x<dw;x++){
+          const at=4*(Math.floor(y*h/dh)*w+Math.floor(x*w/dw));
+          small.set(base.subarray(at,at+4),4*(y*dw+x));
+        }
+        if(working)require('./photoICC').convert(small,working,'srgb');
+        const file=path.join(dir,'partial-'+i+'.png');
+        await composite.png(file,working?Buffer.from(small.map(v=>Math.round(v/257))):small,dw,dh,controller.signal);
+        job.progress={completed:i,total,url:'data:image/png;base64,'+(await fs.readFile(file)).toString('base64')};
+      }};
+      const result=await renderMediaEdit('photoEditor',doc.asset,{...doc.recipe,crop:{x:0,y:0,width:1,height:1},imageSize:undefined,canvasSize:undefined,delivery:undefined},dir,controller.signal,undefined,{cache:new Map(),parents:[],dir,storage:{bytes:0},preview});
+      controller.signal.throwIfAborted();
+      return {version,reusedPlates:preview.reused,url:await photoThumbnail({url:pathToFileURL(result.destinationPath).href})};
     }finally{
       if(previewJobs.get(doc.id)?.controller===controller)previewJobs.delete(doc.id);
       await fs.remove(dir);
@@ -161,11 +201,16 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const start=all.indexOf(layers[0]);
     if(!layers.length||ids.size!==layers.length||layers.some((s,i)=>s.locked||s!==all[start+i]))
       throw Error('Choose adjacent unlocked layers to make a shared document.');
-    if(layers[0].clipped||layers.some(s=>s.atop||(!s.clipped&&(s.shape==='adjustment'||s.effects?.blend&&s.effects.blend!=='normal'))))
+    if(layers[0].clipped||layers.some(s=>!doc.recipe.groupEffects?.[s.groupId]&&(s.atop||(!s.clipped&&(s.shape==='adjustment'||s.effects?.blend&&s.effects.blend!=='normal')))))
       throw Error('Include a normal base and layers that can render independently of the backdrop.');
     if(all[start+layers.length]?.clipped)throw Error('Include the entire clipping stack in the shared document.');
     const id=randomUUID(),name=title(args.name||layers[0].name||'Shared photo');
-    const child=emptyDocument('photoEditor',name,sourceInfo(doc.asset.filePath,'photoEditor'),{sourceOpacity:0,strokes:layers});
+    for(const key of Object.keys(doc.recipe.groupEffects||{})){
+      const member=s=>require('../shared/photoGroups.cjs').ancestry(s,doc.recipe.groupEffects).includes(key);
+      if(layers.some(member)&&(all.some(s=>member(s)&&!ids.has(s.id))||!['normal',undefined].includes(doc.recipe.groupEffects[key].blend)))
+        throw Error('Include complete isolated groups with normal blending when creating a linked document.');
+    }
+    const child=emptyDocument('photoEditor',name,sourceInfo(doc.asset.filePath,'photoEditor'),{sourceOpacity:0,strokes:layers,depth16:doc.recipe.depth16,groupEffects:doc.recipe.groupEffects});
     const replacement={id:randomUUID(),shape:'linked',projectId:id,name,color:'#ffffff',width:.01,points:[[0,0],[1,1]]};
     try{
       await fresh(child,'',false,id);
@@ -188,7 +233,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const controller=new AbortController(),signal=controller.signal;
     job={projectId:args.projectId,controller,message:'Checking the video timeline'};
     try{
-      const p=await read(args.projectId),doc=p.working;
+      const p=['exportOtio','exportPortableOtio'].includes(args.action)?await read(args.projectId):await resolved(args.projectId,signal),doc=p.working;
       if(p.revision!==args.revision||doc.type!=='sceneEditor'||!doc.timelineRecipe)
         throw Error('Open the current video timeline before exporting.');
       const recipe=checkedRecipe(doc.type,recipeOf(doc));
@@ -200,7 +245,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
       }
       if(args.openInAudacity&&args.action==='exportRepairCopy'&&!await require('./audacity').discover(paths()))
         throw Error(require('./audacity').missing);
-      const result=await videoHandoff.deliver({asset:doc.asset,recipe,name:doc.name,revision:p.revision,
+      const result=await videoHandoff.deliver({child:async id=>(await read(id)).working,asset:doc.asset,recipe,name:doc.name,revision:p.revision,
         clipId:args.clipId,repairRange:args.repairRange,format:videoHandoff.formats[args.action],root,signal,progress:message=>{job.message=message;},
         check:async()=>{if((await read(p.id)).revision!==p.revision)throw Error('The timeline changed. Reload before exporting again.');}});
       if(args.openInAudacity&&args.action==='exportRepairCopy')await require('./audacity').launch(paths(),result.filePath);
@@ -234,6 +279,10 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
       tmp=dest+'.'+randomUUID()+'.tmp';
       let note=handoff.layeredWarning;
       if(format==='psd'||format==='psb'){
+        if(doc.recipe.depth16){
+          if(!doc.recipe.depth16.photoshop16)throw Error('Enable 16-bit Photoshop raster copies in Export. The legacy writer is 8-bit.');
+          note='16-bit working ICC raster copy. '+note;
+        }
         await require('./photoshopWriter').writePhotoshop(doc,dir,tmp,w,h,format==='psb',signal,progress);
       }else note=await handoff.master(doc,dir,tmp,w,h,format,signal,progress,args.allow8Bit===true);
       signal.throwIfAborted();
@@ -260,7 +309,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const dir=await fs.mkdtemp(path.join(storage.tempRoot,'ora-export-')),tmp=dest+'.'+randomUUID()+'.tmp';
     try{
       await require('./openRaster').writeOra(doc,dir,tmp);await fs.rename(tmp,dest);
-      return {filePath:dest,revision:doc.revision};
+      return {filePath:dest,revision:doc.revision,note:'OpenRaster uses working-space raster plates. Masks, links, styles and adjusted groups are baked. Keep the native project.'};
     }finally{await fs.remove(dir);await fs.remove(tmp);}
   }
   const root = () => path.join(paths().projectsRoot, 'editors');
@@ -277,6 +326,13 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     return target;
   }
   async function write(p) {
+    for(const jobs of [previewJobs,asyncPhotos,windows]){
+      const job=jobs.get(p.id);
+      if(job&&job.revision<p.revision){job.controller.abort();jobs.delete(p.id);}
+      for(const [id,active] of jobs)if(active.dependencies?.[1]?.some(([child,rev])=>child===p.id&&rev<p.revision)){
+        active.controller.abort();jobs.delete(id);
+      }
+    }
     const target = await fileFor(p.id);
     await fs.ensureDir(root());
     const tmp = target+'.'+randomUUID()+'.tmp';
@@ -309,7 +365,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const doc = p.working;
     const media=await assets.inspect(doc);
     return {id:p.id,version:p.version,revision:p.revision,updatedAt:p.updatedAt,draft:!!p.draft, ...doc,
-      media,missingDependencies:media.filter(a=>a.missing&&a.uses.length).map(a=>a.id),recipe:recipeOf(doc), fileUrl:pathToFileURL(doc.asset.filePath).href, missingSource:media.some(a=>a.id===doc.asset.id&&a.missing),missing:media.some(a=>a.missing&&a.uses.length),
+      media,...(doc.smartBins?{binMatches:assets.matches(doc,media)}:{}),missingDependencies:media.filter(a=>a.missing&&a.uses.length).map(a=>a.id),recipe:recipeOf(doc), fileUrl:pathToFileURL(doc.asset.filePath).href, missingSource:media.some(a=>a.id===doc.asset.id&&a.missing),missing:media.some(a=>a.missing&&a.uses.length),
       dirty:JSON.stringify(doc)!==JSON.stringify(p.saved),canUndo:!!p.undo.length,canRedo:!!p.redo.length};
   }
   async function fresh(doc, folder, draft=false,id=randomUUID()) {
@@ -322,8 +378,21 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
   }
   async function create(args) {
     let {type,filePath,recipe,name} = args;
+    if(type==='sceneEditor'&&typeof filePath==='string'&&/\.otio$/i.test(filePath)){
+      const imported=await require('./editorOtioImport').read(filePath,args.mediaRoot);
+      const doc=emptyDocument(type,name||path.parse(filePath).name,sourceInfo(imported.source,type),imported.recipe);
+      doc.importWarnings=imported.warnings;
+      const created=[];
+      try{
+        for(const child of imported.children){
+          const d=emptyDocument(type,child.name,sourceInfo(child.source,type),child.recipe);
+          await fresh(d,'',false,child.id);created.push(child.id);
+        }
+        return await fresh(doc,'');
+      }catch(e){for(const id of created)await fs.remove(await fileFor(id));throw e;}
+    }
     if(args.packageFolder)return require('./editorPackage').restore(args.packageFolder,type,paths().projectsRoot,{emptyDocument,sourceInfo,fresh,fileFor});
-    if(type==='photoEditor'&&typeof filePath==='string'&&/\.ora$/i.test(filePath))return importOra(filePath);
+    if(type==='photoEditor'&&typeof filePath==='string'&&/\.(ora|psd|psb)$/i.test(filePath))return importOra(filePath);
     if(!filePath&&!args.outputId&&!args.reopen&&['photoEditor','sceneEditor'].includes(type)){
       const canvas=path.join(paths().projectsRoot,'editor-assets','canvas-1280x720.png');
       await assertNoReparsePointTraversal(paths().projectsRoot,canvas);
@@ -478,6 +547,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
         break;
       }
       case 'packageProject':
+        if(previous.timelineRecipe&&previous.sequence.tracks.some(tr=>tr.clips.some(c=>c.nestedId)))throw Error('Live child projects need separate storage. Replace live placements with pinned compounds before packaging.');
         return require('./editorPackage').collect(args.folderPath,p.id,read,recipeOf,args.production?.includeFonts===true);
       case 'production': {
         const result=await require('./productionAssets').manage(p.working,args,paths());
@@ -508,7 +578,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
       case 'appendCompound': case 'refreshCompound': {
         if(job)throw Error('Wait for the current export to finish.');
         if(p.id===args.childId)throw Error('A compound cannot contain its own project.');
-        const child=await read(args.childId),recipe=structuredClone(recipeOf(previous));
+        const child=await resolved(args.childId),recipe=structuredClone(recipeOf(previous));
         const controller=new AbortController();
         job={projectId:p.id,controller,message:'Preparing compound clip'};
         try{
@@ -518,7 +588,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
               const source=child.working.asset;
               const probe=await require('./mediaCompositionService').probeVideoFile(source.filePath);
               await require('./editorSequenceRender').renderSequence(checkedRecipe('sceneEditor',recipeOf(child.working)).timeline,
-                source,probe,file,{signal:controller.signal,master:'422',delivery:{fps}});
+                source,probe,file,{signal:controller.signal,master:'422',delivery:{fps,burnIn:child.working.timelineRecipe?.delivery?.burnIn}});
             }});
         }finally{job=null;}
         return change({projectId:p.id,revision:p.revision,action:'edit',recipe});
@@ -541,8 +611,22 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
         edit(p.working,recipe);
         break;
       }
+      case 'indexCamera': case 'smartBins': case 'importSequence': {
+        if(!previous.timelineRecipe)throw Error('Open a video timeline first.');
+        const ingest=require('./editorIngest');
+        if(args.action==='indexCamera')await ingest.index(p.working);
+        else if(args.action==='smartBins'){
+          if(!Array.isArray(args.queries)||args.queries.length>32||args.queries.some(q=>typeof q!=='string'||!q.trim()||q.length>100))throw Error('Save up to 32 short search phrases.');
+          p.working.smartBins=[...new Set(args.queries)];
+        }else{
+          const f=await ingest.sequence(args.filePath,args.frameCount,previous.sequence.settings?.fps||30,paths().projectsRoot);
+          await assets.change(p.working,'importMedia',{files:[f]});
+        }
+        break;
+      }
       case 'importMedia': case 'relinkAsset': case 'relinkFolder':
         await assets.change(p.working,args.action,args);
+        if(args.action!=='importMedia')delete p.working.camera;
         checkedRecipe(previous.type,recipeOf(p.working));
         if(args.action!=='importMedia'&&p.working.timelineRecipe)await require('./editorInterview').checkConform(p.working.sequence);
         break;
@@ -587,7 +671,12 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
             if(!replacement || !require('util').isDeepStrictEqual({...item,locked:false},{...replacement,locked:false}) || (label==='layer' && updated.indexOf(replacement)!==i))throw Error('Unlock the '+label+' before changing it.');
           }
         }
-        if(previous.type==='photoEditor')checkLocked(prior.strokes,next.strokes,'layer');
+        if(previous.type==='photoEditor'){
+          checkLocked(prior.strokes,next.strokes,'layer');
+          const parents=(s,r)=>require('../shared/photoGroups.cjs').ancestry(s,r.groupEffects).map(id=>[id,r.groupEffects[id]]);
+          for(const s of prior.strokes)if(s.locked&&s.groupId&&!require('util').isDeepStrictEqual(parents(s,prior),parents(s,next)))
+            throw Error('Unlock group members before changing group effects.');
+        }
         if(prior.timeline?.tracks.some(t=>t.locked)&&(prior.timeline.settings?.fps||30)!==(next.timeline?.settings?.fps||30))throw Error('Unlock tracks before changing sequence frame rate.');
         if(prior.timeline)require("../shared/editorTimeline.cjs").keepLockedCuts(prior.timeline,next.timeline);
         if(prior.timeline)checkLocked(checkedRecipe(previous.type,prior).timeline.tracks,next.timeline?.tracks||[],'track');
@@ -603,7 +692,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
       case 'moveGroup': {
         if(previous.type!=='photoEditor'||!uuid.test(args.groupId))throw Error('Choose a photo layer group.');
         const recipe=recipeOf(previous);
-        const ids=recipe.strokes.filter(s=>s.groupId===args.groupId).map(s=>s.id);
+        const ids=recipe.strokes.filter(s=>s.groupId===args.groupId||require("../shared/photoGroups.cjs").ancestry(s,recipe.groupEffects).includes(args.groupId)).map(s=>s.id);
         const size=recipe.strokes.some(s=>s.layout&&ids.includes(s.id))?await require('./mediaCompositionService').probeVideoFile(previous.asset.filePath):{};
         recipe.strokes=require('../shared/photoGeometry.cjs').translateLayers(recipe.strokes,ids,args.dx,args.dy,size.rotated?size.height:size.width,size.rotated?size.width:size.height);
         edit(p.working,recipe);
@@ -673,12 +762,64 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     }
     return result.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
   }
-  async function render(args, preview) {
+  const asyncPhotos=new Map();
+  async function previewRequest(args){
+    if(!args.asyncPreview&&!args.cancelPreview)return render(args,true);
     const p=await read(args.projectId);
+    if(p.working.type!=='photoEditor'||p.revision!==args.revision)throw Error('Choose the latest photo revision.');
+    const old=asyncPhotos.get(p.id);
+    if(args.cancelPreview){old?.controller.abort();asyncPhotos.delete(p.id);return {status:'cancelled'};}
+    if(old){
+      if(old.status==='running')return {status:old.status,...old.progress};
+      asyncPhotos.delete(p.id);
+      if(old.error)throw old.error;
+      return {...old.result,status:'completed'};
+    }
+    if(asyncPhotos.size>=4)throw Error('Finish or cancel earlier previews first.');
+    const job={revision:p.revision,controller:new AbortController(),status:'running'};
+    asyncPhotos.set(p.id,job);
+    render(args,true,job).then(result=>{job.result=result;},error=>{job.error=error;}).finally(()=>{
+      job.status='done';
+      setTimeout(()=>{if(asyncPhotos.get(p.id)===job)asyncPhotos.delete(p.id);},60000).unref();
+    });
+    return {status:'running'};
+  }
+  async function variants(args){
+    if(job)throw Error('Wait for the current export to finish.');
+    const doc=await linked(args.projectId);
+    if(job)throw Error('Wait for the current export to finish.');
+    if(doc.type!=='photoEditor'||doc.revision!==args.revision||!doc.recipe.variants?.length)throw Error('Open a current photo with saved variants.');
+    const root=paths().projectsRoot,folder=path.join(root,'editor-assets','exchange','variants-'+randomUUID());
+    await assertNoReparsePointTraversal(root,folder);await fs.ensureDir(folder);
+    const controller=new AbortController(),signal=controller.signal,files=[];
+    job={controller,projectId:doc.id};
+    try{
+      for(const [i,v] of doc.recipe.variants.entries()){
+        signal.throwIfAborted();
+        job.message='Rendering variant '+(i+1);
+        const recipe=require('../shared/photoVariants.cjs').apply(doc.recipe,v);
+        const out=await renderMediaEdit('photoEditor',doc.asset,recipe,folder,signal);
+        const name=String(i+1).padStart(2,'0')+'-'+v.name.replace(/[^a-zA-Z0-9_-]/g,'_')+path.extname(out.destinationPath);
+        await fs.rename(out.destinationPath,path.join(folder,name));
+        files.push({file:name,...v});
+      }
+      if((await read(doc.id)).revision!==doc.revision)throw Error('The document changed during export.');
+      const filePath=path.join(folder,'variants.json');
+      await fs.writeJson(filePath,{version:1,files},{spaces:2});
+      return {folder,filePath,files,revision:doc.revision};
+    }catch(e){await fs.remove(folder);throw e;}finally{job=null;}
+  }
+  async function render(args, preview,job) {
+    const p=await resolved(args.projectId,job?.controller.signal);
     if (args.revision !== undefined && p.revision!==args.revision) throw new Error('The project changed. Reload before rendering.');
     const doc=p.working;
     await assets.requireDependencies(doc);
-    const recipe=recipeOf(doc);
+    let recipe=recipeOf(doc);
+    if(args.variant!=null){
+      const v=recipe.variants?.[args.variant];
+      if(!Number.isInteger(args.variant)||!v)throw Error('Choose an existing artboard or layer comp.');
+      recipe=require('../shared/photoVariants.cjs').apply(recipe,v);
+    }
     if (preview) {
       const dir=path.join(paths().tempRoot,'editor-previews');
       await assertNoReparsePointTraversal(paths().tempRoot,dir);
@@ -694,8 +835,11 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
           throw Error('Choose a frame within the sequence.');
         args={...args,timeSeconds:frame/fps};
       }
-      const result=await previewEditor({directories:{artifactsDir:dir}},{artifact:doc.asset,requestId:p.id,reviewContext:{editorType:doc.type,recipe}},args,inspect);
-      if(!timeline)return result;
+      const preview=doc.type==='photoEditor'?{dependencies:await photoDependencies({...doc,id:p.id,revision:p.revision,recipe}),reused:0}:null;
+      if(job&&preview)job.dependencies=preview.dependencies;
+      if(job&&preview)preview.progress=(completed,total)=>{job.progress={completed,total};};
+      const result=await previewEditor({directories:{artifactsDir:dir},preview,signal:job?.controller.signal},{artifact:doc.asset,requestId:p.id,reviewContext:{editorType:doc.type,recipe}},args,inspect);
+      if(!timeline)return preview?{...result,reusedPlates:preview.reused}:result;
       const frame=Math.round(result.timeSeconds*fps);
       return {...result,frame,timecode:clock.format(frame,fps,df),timebase:clock.text(fps)};
     }
@@ -706,9 +850,14 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const rendered=await renderMediaEdit(doc.type,doc.asset,recipe,dirs.artifactsDir);
     const artifact=Object.values(rendered.outputs)[0];
     artifact.mediaEdit.projectId=p.id;
+    for(const tr of artifact.mediaEdit.recipe.timeline?.tracks||[])for(const c of tr.clips)if(c.nestedId)c.filePath=null;
     const output=await copyArtifactToOutput(artifact,dirs,{runId,title:doc.name});
-    const sidecarPath=recipe.delivery?.captionSidecar?await require('./editorSidecar').writeSidecar(output.filePath,recipe):undefined;
-    return {projectId:p.id,revision:p.revision,runId,filePath:output.filePath,sidecarPath};
+    const sidecarPaths=[];
+    const format=recipe.delivery?.captionSidecar;
+    for(const captionSidecar of format==='both'?['srt','vtt']:format?[format]:[])
+      sidecarPaths.push(...await require('./editorSidecar').writeTracks(output.filePath,{...recipe,delivery:{...recipe.delivery,captionSidecar}}));
+    const [sidecarPath]=sidecarPaths;
+    return {projectId:p.id,revision:p.revision,runId,filePath:output.filePath,sidecarPath,sidecarPaths,loudness:artifact.loudness};
   }
   const previews=new Map();
   async function proxy(args){
@@ -726,7 +875,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     finally{if(previews.get(id)===job)previews.delete(id);}
   }
   async function renderProxy(args,signal){
-    const p=await read(args.projectId);
+    const p=await resolved(args.projectId,signal);
     if(p.revision!==args.revision)throw Error('Reload the latest timeline before previewing.');
     const doc=p.working, t=recipeOf(doc).timeline;
     if(!t)throw Error('Open the timeline before rendering a preview.');
@@ -734,7 +883,8 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const dir=path.join(paths().tempRoot,'editor-proxies',p.id);
     await assertNoReparsePointTraversal(paths().tempRoot,dir);
     await fs.ensureDir(dir);
-    const size=args.size??640;
+    const size=args.size==='auto'?require('./editorSegments').adaptive(t):args.size??640;
+    let segments;
     if(![360,640,720,960].includes(size))throw Error('Choose a supported preview size.');
     const files=new Set([doc.asset.filePath]);
     function dependencies(node) {
@@ -755,7 +905,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
       return require('crypto').createHash('sha256').update(JSON.stringify(stamps)).digest('hex').slice(0,24);
     }
     const key=await fingerprint();
-    const name=p.revision+'-'+size+'-studio4-'+key+'.mp4';
+    const name=p.revision+'-'+size+'-studio9-'+key+'.mp4';
     const out=path.join(dir,name);
     async function checkCurrent() {
       if ((await read(p.id)).revision!==p.revision || await fingerprint()!==key)
@@ -768,7 +918,9 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
         signal?.throwIfAborted();
         const probe=await require('./mediaCompositionService').probeVideoFile(doc.asset.filePath);
         signal?.throwIfAborted();
-        await require('./editorSequenceRender').renderSequence(t,doc.asset,probe,temp,{proxy:true,proxySize:size,signal});
+        const frames=require('../shared/editorTimeline.cjs').duration(t);
+        if(frames>6*(t.settings?.fps||30))segments=await require('./editorSegments').segments(doc,paths().tempRoot,p.id,probe,temp,size,0,frames,signal);
+        else await require('./editorSequenceRender').renderSequence(t,doc.asset,probe,temp,{delivery:recipeOf(doc).delivery,proxy:true,proxySize:size,signal});
         await checkCurrent();
         await fs.rename(temp,out);
       }finally{await fs.remove(temp);}
@@ -776,12 +928,12 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     await checkCurrent();
     for(const f of await fs.readdir(dir)){
       signal?.throwIfAborted();
-      const old=/^(\d+)(?:-(\d+))?(?:-studio[34]?(?:-[a-f0-9]{16,24})?)?\.mp4$/.exec(f);
+      const old=/^(\d+)(?:-(\d+))?(?:-studio[3456789]?(?:-[a-f0-9]{16,24})?)?\.mp4$/.exec(f);
       if(old && f!==name && (+old[1]<p.revision || (+old[1]===p.revision && +old[2]===size)))
         await fs.remove(path.join(dir,f)).catch(()=>{});
     }
     signal?.throwIfAborted();
-    return {url:pathToFileURL(out).href};
+    return {url:pathToFileURL(out).href,size,segments};
   }
   async function sampleColor({projectId,revision,x,y}){
     const p=await read(projectId);
@@ -815,14 +967,14 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const p=await read(args.projectId),t=p.working.sequence;
     if(!t||p.working.type!=='sceneEditor'||p.revision!==args.revision)throw Error('Reload the current video timeline first.');
     const media=await assets.inspect(p.working),service=require('./editorInterview');
-    if(!['align','buildProxy','removeProxy','proxyStatus'].includes(args.action))throw Error('Choose a source proxy or sync action.');
-    const data=args.action==='align'?await service.align(args,media,t.settings?.fps||30,paths().tempRoot):
+    if(!['alignMany','align','buildProxy','removeProxy','proxyStatus'].includes(args.action))throw Error('Choose a source proxy or sync action.');
+    const data=args.action==='alignMany'?await service.alignMany(args,media,t.settings?.fps||30,paths().tempRoot):args.action==='align'?await service.align(args,media,t.settings?.fps||30,paths().tempRoot):
       await service.proxy(args,media,paths().tempRoot,p.id);
     if((await read(p.id)).revision!==p.revision)throw Error('The timeline changed. Reload before using the result.');
     return {...data,revision:p.revision};
   }
   async function grading(args){
-    const p=await read(args.projectId);
+    const p=await resolved(args.projectId);
     if(p.revision!==args.revision||p.working.type!=='sceneEditor'||!p.working.timelineRecipe)
       throw Error('Open the current video timeline before grading.');
     await assets.requireDependencies(p.working);
@@ -835,8 +987,24 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     const p=await read(args.projectId);
     if(p.revision!==args.revision)throw Error('Reload the latest revision before auditioning.');
     if(p.working.type!=='sceneEditor'||!p.working.timelineRecipe)throw Error('Choose a video timeline.');
-    const result=await require('./editorRange').audition(p.working,p.id,paths().tempRoot,args);
-    return {...result,projectId:p.id,revision:p.revision};
+    let job,result;
+    if(args.progressive&&args.playerToken){
+      const old=windows.get(p.id);
+      if(args.stopPlayer){
+        if(old?.token===args.playerToken)old.controller.abort();
+        return {cancelled:true};
+      }
+      old?.controller.abort();
+      job={token:args.playerToken,controller:new AbortController(),revision:p.revision};
+      windows.set(p.id,job);
+    }
+    try{
+      const tree=await require('./editorNested').resolve(p,read,paths().tempRoot,job?.controller.signal);
+      result=await require('./editorRange').audition(tree.working,p.id,paths().tempRoot,args,job?.controller.signal);
+      job?.controller.signal.throwIfAborted();
+    }finally{if(job&&windows.get(p.id)===job)windows.delete(p.id);}
+    if((await read(p.id)).revision!==p.revision)throw Error('Timeline changed while preparing playback.');
+    return {...result,nextFrame:args.endFrame,projectId:p.id,revision:p.revision};
   }
   async function analyze(args){
     const p=await read(args.projectId);if(p.revision!==args.revision)throw Error('Reopen the current photo revision before measuring.');
@@ -867,7 +1035,7 @@ function createEditorProjectService(paths = getAppPaths, resolveRepairTool=id=>r
     }finally{await fs.remove(tmp);}
   }
   const api={ sharedPhoto:args=>serialize(()=>sharedPhoto(args)), interview,glyphs:require("./photoGlyphs").glyphs,proofCmyk:args=>photoTask({...args,action:'proofCmyk'},true), exportVideo,exportDocument,handoffStatus,compositeView,captureFilterMask,exportOra,installCutout:()=>require('./photoCutoutService').install(paths()),analyze,presets:args=>serialize(()=>require('./editorFinishing').presets(paths().projectsRoot,args)),grading,audition,photoThumbnail,sampleColor,proxy,clipInfo:args=>require('./editorClipInfo').clipInfo(args,paths), create:args=>serialize(()=>create(args)), open:async id=>view(await read(id)),
-    inpaintStatus,repairSelection,change:args=>args.action==='dialogue'||(args.action==='footage'&&args.footage?.mode!=='insert')?change(args):Object.hasOwn(videoHandoff.formats,args.action)?exportVideo(args):['developRaw','useCameraVersion','proofCmyk'].includes(args.action)?photoTask(args):Object.hasOwn(handoff.formats,args.action)?exportDocument(args):args.action==='exportOra'?exportOra(args):args.action==='repair'?repair(args):serialize(()=>args.action==='makeLinked'?makeLinked(args):change(args)), list, preview:args=>render(args,true), export:args=>render(args,false) };
+    inpaintStatus,repairSelection,change:args=>args.action==='exportVariants'?variants(args):args.action==='dialogue'||(args.action==='footage'&&args.footage?.mode!=='insert')?change(args):Object.hasOwn(videoHandoff.formats,args.action)?exportVideo(args):['developRaw','useCameraVersion','proofCmyk'].includes(args.action)?photoTask(args):Object.hasOwn(handoff.formats,args.action)?exportDocument(args):args.action==='exportOra'?exportOra(args):args.action==='repair'?repair(args):serialize(()=>args.action==='makeLinked'?makeLinked(args):change(args)), list, preview:previewRequest, export:args=>render(args,false) };
   return Object.fromEntries(Object.entries(api).map(([key,fn])=>[key,require("./storageOperations").writer((...args)=>composite.withProjects(linked,()=>fn(...args)))]));
 }
 module.exports = {...createEditorProjectService(),createEditorProjectService};

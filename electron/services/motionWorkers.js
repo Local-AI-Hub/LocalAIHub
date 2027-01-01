@@ -250,7 +250,7 @@ function create({paths,worker,ffmpeg,discover}){
           },'Blender could not evaluate motion. Check the actor, support, linked files and rig constraints.');
         result=qa.analyze(data.spec,await read(path.join(tmp,'probe.json'),64*1024*1024));
         summary={actor:data.spec.actor,status:result.status,issueCount:result.issueCount,gait:result.gait,
-          unavailable:result.unavailable,issues:result.issues.slice(0,8)};
+          actors:result.actors.map(a=>({actor:a.actor,issueCount:a.issueCount,suppressed:a.suppressed})),unavailable:result.unavailable.slice(0,40),issues:result.issues.slice(0,8)};
       }
       await recheck();signal.throwIfAborted();
       progress({completed:total,total,status:'publishing',message:'Saving verified motion output.'});
@@ -286,6 +286,8 @@ function create({paths,worker,ffmpeg,discover}){
       check(selection&&selection.id===args.selectionId,'Inspect the trusted Blender file before motion QA.');
       const stat=await fs.stat(await checked(selection.source));
       check(selection.signature===[stat.size,stat.mtimeMs,stat.ino].join(':'),'The Blender file changed. Inspect it again.');
+      const problem=require('../agent/motionOptions.cjs').validate(args.qa,args.armature,args.start,args.end);
+      check(!problem,problem);
       const spec=qa.prepare(selection,{...args.qa,actor:args.armature,scene:args.scene,start:args.start,end:args.end});
       data={revision:1,source:selection.source,exe:selection.exe,stamp:selection.dependencyStamp,spec};
     }
@@ -312,7 +314,16 @@ function create({paths,worker,ffmpeg,discover}){
     check(digest(await fingerprints({planId,revision}))===digest(job.identity.stamps),'Capture source or rig changed. Start a fresh draft.');
     return read(job.filePath,32*1024*1024);
   }
-  return {submit,draft,backends:{capture:{...backend,resources:()=>({memoryMB:4100,lock:'sam-tracking'})},motionQC:backend}};
+  async function page(store,{jobId,offset=0,limit=100}){
+    check(Number.isSafeInteger(offset)&&offset>=0&&Number.isInteger(limit)&&limit>0&&limit<=250,'Read up to 250 findings at a time.');
+    const job=await store.action({action:'status',jobId});
+    check(job.engine==='motionQC'&&job.status==='completed'&&await backend.verifyArtifact(store.input(jobId),job.artifact),'Choose a completed motion report with unchanged contents.');
+    const report=await read(job.filePath,32*1024*1024);
+    const items=report.issues.slice(offset,offset+limit);
+    return {total:report.issueCount,stored:report.issues.length,truncated:report.truncated,items,
+      nextOffset:offset+items.length<report.issues.length?offset+items.length:null};
+  }
+  return {submit,draft,page,backends:{capture:{...backend,resources:()=>({memoryMB:4100,lock:'sam-tracking'})},motionQC:backend}};
 }
 async function wait(job,signal,progress){
   const call=require('./studioActions').workerJobs;

@@ -11,7 +11,7 @@ export default function TimelineClipControls({t,track,clip,local,patch,seek,at})
     patch({keys:[...points.filter(k=>k.frame!==frame),next].sort((a,b)=>a.frame-b.frame)});
   }
   return <>
-    {(visual||layer)&&<details open><summary>Motion keys</summary>
+    {(visual||layer||track.kind==="picture")&&<details open><summary>Motion keys</summary>
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label="Seek to motion key" value={key?frame:''} onChange={e=>seek(at+Number(e.target.value))}><option value="">Choose key</option>{keys.map(k=><option key={k.frame} value={k.frame}>Frame {k.frame}</option>)}</select>
         <button disabled={!!key||local!==frame} onClick={()=>writeKey({})}>Add key at playhead</button>

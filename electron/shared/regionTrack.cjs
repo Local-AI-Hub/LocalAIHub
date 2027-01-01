@@ -8,7 +8,15 @@ function position(region,frame){
   return {x:a.x+(b.x-a.x)*p,y:a.y+(b.y-a.y)*p};
 }
 function slice(grade,start,end){
+  if(grade?.stack){
+    const {stack,...base}=grade;
+    return {...slice(base,start,end),stack:stack.map(s=>s.type==='region'?slice({secondary:s},start,end).secondary:s)};
+  }
   const s=grade?.secondary;
+  if(s?.planeKeys?.length){
+    const pin={points:s.points,keys:s.planeKeys};
+    return {...grade,secondary:{...s,planeKeys:require('./videoFx.cjs').slice({pin},start,end).pin.keys}};
+  }
   if(!s?.keys?.length)return grade;
   const key=f=>({frame:f-start,...position(s,f)});
   const keys=[key(start),...s.keys.filter(k=>k.frame>start&&k.frame<end-1).map(k=>({...k,frame:k.frame-start}))];

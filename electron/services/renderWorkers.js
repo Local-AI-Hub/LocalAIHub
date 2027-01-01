@@ -46,6 +46,7 @@ function attach(config){
   let store,root,current;
   const external=new Set();
   const soft=require("./softBake").create({...config,discover});
+  const walk=require('./walkthrough').create({...config,discover});
   const motion=require('./motionWorkers').create({...config,discover});
   async function resolve(input){
     const app=await discover();
@@ -131,7 +132,7 @@ function attach(config){
     if(root!==next){
       if(store?.busy())throw Error('Wait for the active worker storage to finish.');
       root=next;current=null;external.clear();
-      store=create({root,scheduler:config.scheduler,adapters:{...require('./workerAdapters').adapters({...motion.backends,...soft.backends}),externalRender:{...adapter,stopQueueOnFailure:true},studioRender:adapter}});
+      store=create({root,scheduler:config.scheduler,adapters:{walkthrough:walk.adapter,...require('./workerAdapters').adapters({...motion.backends,...soft.backends}),externalRender:{...adapter,stopQueueOnFailure:true},studioRender:adapter}});
     }
     return store;
   }
@@ -179,7 +180,7 @@ function attach(config){
     return row;
   }
   require('./storageOperations').watch(()=>store?.busy()||resources.shared.busy());
-  return {start,status,action,bake:args=>soft.submit(jobs(),args,legacy.status().selection),motionDraft:args=>motion.draft(jobs(),args),motion:args=>motion.submit(jobs(),args,legacy.status().selection),studio:input=>jobs().submit('studioRender',input),
+  return {start,status,action,walk:args=>walk.submit(jobs(),args),bake:args=>soft.submit(jobs(),args,legacy.status().selection),motionDraft:args=>motion.draft(jobs(),args),motionPage:args=>motion.page(jobs(),args),motion:args=>motion.submit(jobs(),args,legacy.status().selection),studio:input=>jobs().submit('studioRender',input),
     inUse:()=>legacy.busy()||!!store?.busy(),
     cancel:id=>store?.cancel(id)||legacy.cancel(id),busy:()=>legacy.busy()||!!pending().length,
     async shutdown(){await Promise.all([store?.shutdown(),legacy.shutdown()]);}};

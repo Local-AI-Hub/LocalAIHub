@@ -39,3 +39,5 @@ Use hub_editor_interview with projectId, revision, action align, method waveform
 Switch frames are absolute sequence frames. Source proxy actions are buildProxy, proxyStatus and removeProxy with assetId. For compounds use hub_editor_update action appendCompound or refreshCompound with childId. Use the latest parent revision for each change.
 
 Run node scripts/verify-interview.js for synthetic sync, conform, render, audio continuity and compound tests.
+
+See [Production editing](video-production.md) for the additional Sequence controls and MCP fields.

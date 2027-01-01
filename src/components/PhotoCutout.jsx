@@ -16,6 +16,31 @@ export async function loadMatte(filePath,width,height){
   for(let i=0;i<pixels.length;i++)pixels[i]=rgba[i*4];
   return {filePath,width,height,pixels};
 }
+export function usePreviewMask(mask,image){
+  const paths=[mask,...(mask?.combine||[]).map(v=>v.selection)].filter(m=>m?.shape==='matte').map(m=>m.filePath);
+  const key=JSON.stringify([paths,image?.width,image?.height]);
+  const [cache,setCache]=useState(null);
+  useEffect(()=>{
+    if(!image||!paths.length)return;
+    let live=true;
+    async function read(){
+      const planes=new Map();
+      for(const file of new Set(paths)){
+        if(!live)return;
+        planes.set(file,await loadMatte(file,image.width,image.height));
+      }
+      if(live)setCache({key,planes});
+    }
+    read().catch(e=>{if(live)setCache({key,error:e.message});});
+    return ()=>{live=false;};
+  },[key]);
+  return React.useMemo(()=>{
+    if(!paths.length)return {mask};
+    if(cache?.key!==key||!cache.planes)return {error:cache?.key===key&&cache.error};
+    const load=m=>m.shape==='matte'?{...m,plane:cache.planes.get(m.filePath)}:m;
+    return {mask:{...load(mask),combine:mask.combine?.map(step=>({...step,selection:load(step.selection)}))}};
+  },[mask,key,cache]);
+}
 function pathData(contour){
   if(!contour.length)return '';
   let d='M'+contour[0].anchor.join(' ');
@@ -36,7 +61,7 @@ export default function CutoutPanel({recipe,setRecipe,layer,url,fx,cutout}){
   const [pathName,setPathName]=useState(''),[savedPath,setSavedPath]=useState('');
   const [name,setName]=useState(''),[channel,setChannel]=useState('');
   const [useSelection,setUseSelection]=useState(false);
-  const [source,setSource]=useState(null),[preview,setPreview]=useState(''),[overlay,setOverlay]=useState(null);
+  const [source,setSource]=useState(null),[preview,setPreview]=useState('');
   const [zoom,setZoom]=useState(1);
   const active=useRef(null),pad=useRef(null),mounted=useRef(true);
   const current=contours[ci]||[],channels=recipe.alphaChannels||[];
@@ -50,25 +75,21 @@ export default function CutoutPanel({recipe,setRecipe,layer,url,fx,cutout}){
     thumbnail(url).then(img=>{if(live)setSource(img);}).catch(e=>{if(live)setStatus(e.message);});
     return ()=>{live=false;};
   },[open,url]);
-  const mattePath=fx.mask?.shape==='matte'&&fx.mask.filePath;
-  useEffect(()=>{
-    let live=true;setOverlay(null);
-    if(open&&source&&mattePath)loadMatte(mattePath,source.width,source.height).then(p=>{if(live)setOverlay(p);}).catch(e=>{if(live)setStatus(e.message);});
-    return ()=>{live=false;};
-  },[open,source,mattePath]);
+  const {mask:loadedMask,error:maskError}=usePreviewMask(fx.mask,open?source:null);
   useEffect(()=>{
     if(!open||!source)return;
-    if(mattePath&&overlay?.filePath!==mattePath){setPreview('');return;}
+    if(maskError)setStatus(maskError);
+    if(fx.mask&&!loadedMask){setPreview('');return;}
     const canvas=document.createElement('canvas');canvas.width=source.width;canvas.height=source.height;
     const ctx=canvas.getContext('2d');ctx.drawImage(source,0,0);
     if(fx.mask && back!=='original'){
       const rgba=ctx.getImageData(0,0,canvas.width,canvas.height);
-      processing.processBand(rgba.data,canvas.width,canvas.height,0,{mask:mattePath?{...fx.mask,plane:overlay}:fx.mask,refine:fx.refine});
+      processing.processBand(rgba.data,canvas.width,canvas.height,0,{mask:loadedMask,refine:fx.refine});
       if(back==='alpha')for(let i=0;i<rgba.data.length;i+=4){rgba.data[i]=rgba.data[i+1]=rgba.data[i+2]=rgba.data[i+3];rgba.data[i+3]=255;}
       ctx.putImageData(rgba,0,0);
     }
     setPreview(canvas.toDataURL());
-  },[open,source,overlay,fx.mask,fx.refine,back,mattePath]);
+  },[open,source,loadedMask,fx.mask,fx.refine,back,maskError]);
   function setEffect(change,selection){
     setRecipe(r=>{
       const delta=selection?{selection,selectionLayerId:layer?.id}:{};

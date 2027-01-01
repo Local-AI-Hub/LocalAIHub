@@ -198,4 +198,4 @@ async function run({app,config,assets={},dir,signal,progress=()=>{}}){
   throw e;
  }
 }
-module.exports={run,stage,preset,verify};
+module.exports={bundle,run,stage,preset,verify};

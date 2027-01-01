@@ -20,7 +20,7 @@ async function main() {
   const completion = new Promise((resolve, reject) => { output.on('close', resolve); output.on('error', reject); archive.on('error', reject); });
   archive.pipe(output);
   archive.append(JSON.stringify(manifest, null, 2), { name: 'manifest.json' });
-  for (const file of ['server.cjs', 'client.cjs', 'contracts.cjs', 'bridge.cjs']) archive.file(path.join(root, 'electron', 'agent', file), { name: file });
+  for (const file of ['server.cjs', 'client.cjs', 'contracts.cjs', 'bridge.cjs','walkthrough.cjs','motionOptions.cjs']) archive.file(path.join(root, 'electron', 'agent', file), { name: file });
   await archive.finalize(); await completion;
   const releaseDirectory = path.join(root, 'release', version);
   fs.mkdirSync(releaseDirectory, { recursive: true });

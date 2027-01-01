@@ -173,7 +173,7 @@ function createOperations(deps) {
       case 'hub_tool_action':
       case 'hub_model_install':
       case 'hub_model_uninstall': {
-        const key = JSON.stringify([name, args.toolId, args.action, args.selectionId, args.choiceIndex, Boolean(args.lowDiskConfirmed), args.removalId, args.projectId, args.revision, args.capability, args.confirmUninstall]);
+        const key = JSON.stringify([name, args.toolId, args.action, args.selectionId, args.choiceIndex, Boolean(args.lowDiskConfirmed), args.removalId, args.projectId, args.revision, args.variant, args.capability, args.confirmUninstall]);
         const previous = jobRequests.get(args.requestId);
         if (previous) {
           if (previous.key !== key) throw fault('REQUEST_CONFLICT', 'That request ID was used for another tool action or model operation.');

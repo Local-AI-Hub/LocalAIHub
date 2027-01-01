@@ -9,9 +9,9 @@ const clock=require('../shared/editorClock.cjs');
 const options={errorMessage:'Could not read the audio. Choose an accessible local audio file.'};
 const input=file=>['-protocol_whitelist','file,pipe','-i',file];
 const wav=['-c:a','pcm_f32le','-rf64','auto'];
-async function probe(file){
+async function probe(file,audioStream=0){
   if(typeof file!=='string'||!path.isAbsolute(file)||/^[/\\]{2}/.test(file)||!/\.(wav|flac|aiff?|mp3|mp4|mov|aac|ogg|opus|m4a|webm|mkv|wma)$/i.test(file))throw Error(options.errorMessage);
-  const data=await runCommand(resolveFfprobePath(),['-v','error','-protocol_whitelist','file,pipe','-select_streams','a:0',
+  const data=await runCommand(resolveFfprobePath(),['-v','error','-protocol_whitelist','file,pipe','-select_streams','a:'+audioStream,
     '-show_entries','stream=duration_ts,time_base,channels,sample_rate,duration:format=duration','-of','json',file],options);
   const meta=JSON.parse(data.stdout),s=meta.streams?.[0];
   if(!s?.channels||!Number(s.sample_rate))throw Error(options.errorMessage);
@@ -24,7 +24,7 @@ async function plan(t,{clipId,repairRange}){
   const track=t?.tracks.find(tr=>audioTrack(tr.kind)&&tr.clips.some(c=>c.id===clipId));
   if(!track)throw Error('Select a narration, music or effects clip to repair.');
   const {c,at}=positions(track,t).find(p=>p.c.id===clipId);
-  const fps=t.settings?.fps||30,source=await probe(c.filePath);
+  const fps=t.settings?.fps||30,source=await probe(c.filePath,c.audioStream);
   const sample=f=>Math.round(f*source.rate/fps);
   let start=0,end=source.samples;
   if(repairRange!=null){
@@ -42,7 +42,7 @@ async function exportCopy(t,args,folder,signal){
   const {c,placement:p}=await plan(t,args);
   const filter=p.repairRange?['-af','atrim=start_sample='+p.startSample+':end_sample='+p.endSample+',asetpts=PTS-STARTPTS']:[];
   const file=path.join(folder,'working.wav');
-  await runCommand(resolveFfmpegPath(),['-v','error','-nostdin',...input(c.filePath),'-map','0:a:0',...filter,...wav,file],
+  await runCommand(resolveFfmpegPath(),['-v','error','-nostdin',...input(c.filePath),'-map','0:a:'+(c.audioStream??0),...filter,...wav,file],
     {signal,errorMessage:'Could not copy this audio source. Check its format and free space.'});
   const copy=await probe(file);
   if(copy.rate!==p.source.rate||copy.channels!==p.source.channels||p.repairRange&&copy.samples!==p.endSample-p.startSample)
@@ -56,7 +56,8 @@ async function take(t,args,root){
   const file=args.filePath,prior=c.takes||[],switching=prior.some(v=>v.filePath===file);
   if(typeof file!=='string'||file.toLowerCase()===c.filePath.toLowerCase())throw Error('Choose a separate edited export.');
   if(switching&&p.repairRange)throw Error('Switch saved takes using the full source.');
-  const edited=await probe(file),original=p.source,expected=p.endSample-p.startSample;
+  const selected=prior.find(v=>v.filePath===file)?.audioStream;
+  const edited=await probe(file,selected),original=p.source,expected=p.endSample-p.startSample;
   const deltaSeconds=edited.samples/edited.rate-expected/original.rate;
   let issue='';
   if(!switching&&(original.channels!==edited.channels||original.rate!==edited.rate))issue='Export using the original sample rate and channel count.';
@@ -76,7 +77,7 @@ async function take(t,args,root){
     if(p.repairRange){
       // Stitch at source sample boundaries. The clip's timeline trim and automation stay untouched.
       command.push(...input(c.filePath),'-filter_complex',
-        '[1:a:0]aformat=sample_fmts=fltp,asplit[left][right];[left]atrim=end_sample='+p.startSample+',asetpts=N/SR/TB[l];'+
+        '[1:a:'+(c.audioStream??0)+']aformat=sample_fmts=fltp,asplit[left][right];[left]atrim=end_sample='+p.startSample+',asetpts=N/SR/TB[l];'+
         '[right]atrim=start_sample='+p.endSample+',asetpts=N/SR/TB[r];'+
         '[0:a:0]aformat=sample_fmts=fltp,asetpts=N/SR/TB[edit];[l][edit][r]concat=n=3:v=0:a=1[out]','-map','[out]');
     }else command.push('-map','0:a:0');
@@ -87,8 +88,9 @@ async function take(t,args,root){
         throw Error('The repaired take changed the source timing or format.');
     }catch(e){await fs.remove(target);throw e;}
   }
-  c.takes=[{filePath:c.filePath},...prior.filter(x=>x.filePath!==file)];
+  c.takes=[{filePath:c.filePath,...c.audioStream!=null?{audioStream:c.audioStream}:{}},...prior.filter(x=>x.filePath!==file)];
   c.filePath=target;
+  if(selected==null)delete c.audioStream;else c.audioStream=selected;
   return review;
 }
 module.exports={probe,exportCopy,take};

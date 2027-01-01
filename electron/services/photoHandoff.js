@@ -9,7 +9,7 @@ const {adjustBand}=require('../shared/photoFinish.cjs');
 const {filterStack}=require('./photoCompositeService');
 
 const formats={exportPsd:'psd',exportPsb:'psb',exportTiff:'tiff',exportExr:'exr'};
-const layeredWarning='Source canvas before crop or resize. Text, drawings, links, masks and effects become pixels. Clipping chains are combined. Adjustments become approximate clipping plates. Groups flatten into the layer list. Keep the Hub project for native editing.';
+const layeredWarning='Source canvas before crop or resize. Text, drawings, links, transformed or styled masks and effects become pixels. Clipping chains are combined. Adjustments become approximate clipping plates. Simple isolated folders and untransformed image mattes remain editable. Complex group effects bake to plates. Keep the Hub project for native editing.';
 const masterWarning='Uses 16-bit SDR processing for supported edits. Text, drawing, transformed images, links, edge refinement, softening or profile conversion can require an 8-bit render. EXR stores normalized display values, without HDR reconstruction.';
 
 async function dimensions(file){
@@ -20,13 +20,14 @@ async function dimensions(file){
 }
 async function supports16(doc,w,h,dir,signal){
   const r=doc.recipe;
-  if(r.sourceEffects?.refine)return false;
+  const styled=require('../shared/photoComposite.cjs').styled;
+  if(r.groupEffects||styled(r.sourceEffects)||r.sourceEffects?.refine||[r.sourceEffects,...r.strokes.map(s=>s.effects)].some(f=>styled(f)||f?.mask?.seed||f?.mask?.combine||f?.mask?.expand))return false;
   for(const layer of [{filePath:doc.asset.filePath,filters:r.sourceFilters,source:true},...r.strokes.filter(s=>!s.hidden)]){
     signal.throwIfAborted();
     if(!layer.source&&(layer.shape!=='image'||layer.warp||layer.clipped||layer.atop||layer.layout||layer.rotation||
       (layer.scale??1)!==1||layer.effects?.refine||
       JSON.stringify(layer.points)!=='[[0,0],[1,1]]'))return false;
-    if(layer.filters?.some(f=>!f.disabled&&(f.mask?.shape==='matte'||f.type==='soften')))return false;
+    if(layer.filters?.some(f=>!f.disabled&&(f.mask?.shape==='matte'||f.mask?.combine||f.mask?.expand||f.radius||f.type==='soften'||f.type==='lens'||f.mask?.seed)))return false;
     const [x,y]=await dimensions(layer.filePath);
     if(x!==w||y!==h||await require('./photoProfile').normalized(layer.filePath,dir,signal)!==layer.filePath)return false;
   }
@@ -36,14 +37,19 @@ async function ff(args,signal){
   await runCommand(resolveFfmpegPath(),['-v','error','-nostdin','-filter_threads','1','-protocol_whitelist','file,pipe',...args],
     {signal,errorMessage:'Could not process this photo master. Check the input image and free disk space.'});
 }
-async function master(doc,dir,target,w,h,format,signal,progress,allow8){
+async function master(doc,dir,target,w,h,format,signal,progress,allow8,context){
   const r=doc.recipe,raw=path.join(dir,'master.rgba');
-  const native=await supports16(doc,w,h,dir,signal);
+  if(r.depth16&&format==='exr'&&r.depth16.output!=='linear')throw Error('Choose linear sRGB output for untagged linear EXR.');
+  const native=r.depth16||await supports16(doc,w,h,dir,signal);
   let input,filters=[];
   if(native){
     const layers=[{filePath:doc.asset.filePath,filters:r.sourceFilters,opacity:r.sourceOpacity,effects:r.sourceEffects},...r.strokes.filter(s=>!s.hidden)];
     let base;
-    for(const [index,l] of layers.entries()){
+    if(r.depth16){
+      progress('Compositing 16-bit layers in '+r.depth16.working);
+      base=(await require('./photoCompositeService').compose(renderMediaEdit,doc.asset,r,w,h,dir,signal,context)).pixels;
+      require('./photoICC').convert(base,r.depth16.working,r.depth16.output);
+    }else for(const [index,l] of layers.entries()){
       progress('Processing 16-bit layer '+(index+1)+' of '+layers.length);
       await ff(['-i',l.filePath,'-frames:v','1','-pix_fmt','rgba64le','-f','rawvideo',raw],signal);
       const data=await fs.readFile(raw);
@@ -82,8 +88,12 @@ async function master(doc,dir,target,w,h,format,signal,progress,allow8){
     input=['-i',out.destinationPath];
   }
   progress('Encoding '+format.toUpperCase());
-  filters.push('format='+(format==='exr'?'gbrapf32le':'rgba64le'));
+  filters.push('format='+(format==='exr'?'gbrapf32le':format==='png'?'rgba64be':'rgba64le'));
   await ff([...input,'-vf',filters.join(','),'-frames:v','1','-threads','1','-c:v',format,'-f','image2','-update','1',target],signal);
+  if(r.depth16){
+    if(format!=='exr')await require('./photoProfile').tag(target,w,h,require('./photoICC').profile(r.depth16.output).bytes);
+    return '16-bit SDR composite. '+(format==='exr'?'Untagged linear sRGB EXR.':'Embedded RGB profile: '+r.depth16.output);
+  }
   return native?'16-bit SDR processing.':'8-bit render stored in a higher-depth container.';
 }
 module.exports={formats,dimensions,master,layeredWarning,masterWarning};

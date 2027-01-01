@@ -117,7 +117,14 @@ export function DesignFields({s,patch,items}){
   if(!['path','text','brush','image','ellipse','rectangle'].includes(s.shape||'brush'))return null;
   return <fieldset disabled={s.locked} className="design-controls">
     {s.shape==='image'&&<label>Warp<select value={s.warp?.mode||'none'} onChange={e=>{const mode=e.target.value;patch({warp:mode==='none'?undefined:{mode,points:design.grid(mode)}});}}>{['none','perspective','mesh'].map(v=><option key={v}>{v}</option>)}</select></label>}
-    {s.warp&&<><small>Drag the grid points inside the image. Folded cells are blocked.</small><button onClick={()=>patch({warp:{...s.warp,points:design.grid(s.warp.mode)}})}>Reset grid</button></>}
+    {s.warp?.mode==='mesh'&&['columns','rows'].map(axis=>{
+      const cols=s.warp.columns??Math.sqrt(s.warp.points.length),rows=s.warp.points.length/cols;
+      return <label key={axis}>Reset mesh {axis}<select value={axis==='columns'?cols:rows} onChange={e=>{
+        const n=axis==='columns'?+e.target.value:cols,m=axis==='rows'?+e.target.value:rows;
+        patch({warp:{mode:'mesh',columns:n,points:Array.from({length:n*m},(_,i)=>[i%n/(n-1),Math.floor(i/n)/(m-1)])}});
+      }}>{[3,4,5,6,7,8,9].map(n=><option key={n}>{n}</option>)}</select></label>;
+    })}
+    {s.warp&&<><small>Drag the grid points inside the image. Folded cells are blocked.</small><button onClick={()=>patch({warp:{mode:s.warp.mode,points:design.grid(s.warp.mode)}})}>Reset grid</button></>}
     {s.shape==='text'&&<><Glyphs key={s.font} s={s} patch={patch}/>
       {!s.path&&<select aria-label="Text on path" value="" onChange={e=>{
         const source=items.find(l=>l.id===e.target.value);
@@ -151,7 +158,7 @@ export function DesignGuides({s,w,h,patch,onGesture}){
       }}
       onLostPointerCapture={()=>{drag.current=null;onGesture(false);}}/>;
   }
-  const path=s.path,warp=s.warp,fill=s.fill,grid=warp?.points,n=grid?.length===4?2:3;
+  const path=s.path,warp=s.warp,fill=s.fill,grid=warp?.points,n=warp?.columns??Math.sqrt(grid?.length||0);
   return <g transform={transform}>
     {path&&<><polyline points={design.pathPixels(s,w,h).join(' ')} stroke="#66ebf2" strokeDasharray="4 4" vectorEffect="non-scaling-stroke" fill="none" pointerEvents="none"/>
       {path.nodes.map((node,i)=><g key={i}>

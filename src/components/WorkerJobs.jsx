@@ -66,7 +66,7 @@ export function WorkerJobs(){
     {page?.total===0&&<p>Captures, motion reports and renders will appear here.</p>}
     {page?.items.map(j=><article key={j.id} className="rounded-xl border border-white/10 bg-slate-950/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h4 className="font-medium">{j.engine==='capture'?'SAM capture':j.engine==='motionQC'?'Motion QA':j.engine==='studioRender'?'Studio render':j.engine==='externalRender'?'Blender render':'Worker record'} · {j.status} {j.total? ' · '+j.completed+' / '+j.total:''}</h4>
+        <h4 className="font-medium">{j.engine==='walkthrough'?'Blender to Godot':j.engine==='capture'?'SAM capture':j.engine==='motionQC'?'Motion QA':j.engine==='studioRender'?'Studio render':j.engine==='externalRender'?'Blender render':'Worker record'} · {j.status} {j.total? ' · '+j.completed+' / '+j.total:''}</h4>
         <div className="flex gap-2">
           {['queued','running'].includes(j.status)&&<button type="button" className="ghost-button" onClick={()=>act('cancel',j.id)}>Cancel</button>}
           {['interrupted','failed','canceled'].includes(j.status)&&<button type="button" className="primary-button" onClick={()=>act('resume',j.id)}>Resume</button>}
@@ -79,7 +79,7 @@ export function WorkerJobs(){
       {detail?.id===j.id&&<div className="mt-3 max-h-64 overflow-auto break-all text-xs">
         {detail.planId&&<p>Plan ID {detail.planId}</p>}
         <p>Request {detail.requestId} · Attempt {detail.attempt} · Threads {detail.threads||'pending'}</p>
-        <p>{detail.identity?.input?.selection?.source||detail.identity?.input?.projectId}</p>
+        <p>{detail.identity?.input?.source||detail.identity?.input?.selection?.source||detail.identity?.input?.projectId}</p>
         <p>Fingerprint {detail.fingerprint}</p>
         {detail.events.map((e,i)=><p key={i}>{new Date(e.time).toLocaleTimeString()} · {e.message}</p>)}
       </div>}

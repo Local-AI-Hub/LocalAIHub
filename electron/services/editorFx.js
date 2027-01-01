@@ -62,9 +62,14 @@ function inverse([a,b,c,d]){
   return [E-F*h,C*h-B,B*F-C*E,F*g-D,A-C*g,C*D-A*F,D*h-E*g,B*g-A*h].map(n=>n/z);
 }
 function warp(f){
-  if(!f?.pin&&!f?.stabilize)return '';
+  if(!f?.pin&&!f?.stabilize&&!f?.lens)return '';
   let x,y;
-  if(f.pin){
+  if(f.lens){
+    const {radial,skew,crop}=f.lens;
+    const factor='((1+('+radial+')*2*((X/W-.5)^2+(Y/H-.5)^2))/'+crop+')';
+    x='.5+(X/W-.5)*'+factor+'+('+skew+')*(Y/H-.5)';
+    y='.5+(Y/H-.5)*'+factor;
+  }else if(f.pin){
     const p=f.pin,base=inverse(p.points),keys=p.keys.map(k=>({frame:k.frame,v:inverse(k.points)}));
     const coeff=i=>'('+curve(keys,k=>k.v[i],base[i])+')';
     const row=i=>coeff(i)+'*X/W+'+coeff(i+1)+'*Y/H+';
@@ -80,4 +85,4 @@ function warp(f){
   return ',geq='+['lum','cb','cr'].map(k=>k+"='"+init+sample(k)+"'").join(':')+
     ":a='"+init+"between(ld(0),0,1)*between(ld(1),0,1)*"+sample('alpha')+"'";
 }
-module.exports={retime,matte,warp};
+module.exports={curve,retime,matte,warp};

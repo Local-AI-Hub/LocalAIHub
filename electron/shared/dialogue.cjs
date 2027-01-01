@@ -24,11 +24,12 @@ function shift(c,delta){
 }
 function history(rows){
   if(!Array.isArray(rows)||rows.length>1000)throw Error('Keep up to 1,000 dialogue decisions per timeline.');
-  return rows.map(({clipId,operation,start,end,delta,crossfadeMs,before,after})=>{
+  return rows.map(({timing,tempo,clipId,operation,start,end,delta,crossfadeMs,before,after})=>{
     if(!['remove','replace'].includes(operation)||typeof clipId!=='string'||clipId.length>64||
       ![before,after].every(s=>typeof s==='string'&&s.length<=4000)||![start,end,delta,crossfadeMs].every(Number.isFinite))
       throw Error('Check the dialogue edit history.');
-    return {clipId,operation,start,end,delta,crossfadeMs,before,after};
+    if(timing!=null&&(!['fit','ripple'].includes(timing)||!Number.isFinite(tempo)||tempo<.5||tempo>2))throw Error('Check the saved take timing.');
+    return {...timing?{timing,tempo}:{},clipId,operation,start,end,delta,crossfadeMs,before,after};
   });
 }
 module.exports={find,shift,history};

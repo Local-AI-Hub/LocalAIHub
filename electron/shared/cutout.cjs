@@ -39,7 +39,7 @@ function matteSample(plane,x,y,w,h) {
   const x0=Math.floor(u), y0=Math.floor(v), x1=Math.min(x0+1,plane.width-1), y1=Math.min(y0+1,plane.height-1);
   const pixels=plane.pixels, row=y0*plane.width, next=y1*plane.width;
   return ((pixels[row+x0]*(1-(u-x0))+pixels[row+x1]*(u-x0))*(1-(v-y0))+
-    (pixels[next+x0]*(1-(u-x0))+pixels[next+x1]*(u-x0))*(v-y0))/255;
+    (pixels[next+x0]*(1-(u-x0))+pixels[next+x1]*(u-x0))*(v-y0))/(pixels instanceof Uint16Array?65535:255);
 }
 function radiusPixels(settings,width) {
   return settings && (settings.strength || settings.decontaminate) ? clamp(Math.ceil(settings.radius*width),1,64) : 0;
@@ -47,9 +47,10 @@ function radiusPixels(settings,width) {
 // Propagate the closest known interior and exterior colors in two sweeps.
 // Coordinates are band-local. The renderer supplies unchanged neighboring rows.
 function nearest(mask,w,inside) {
+  const scale=mask instanceof Uint16Array?257:1;
   const ids=new Int32Array(mask.length).fill(-1);
   const distance=new Float32Array(mask.length).fill(Infinity);
-  for(let i=0;i<mask.length;i++) if(inside ? mask[i]>=245 : mask[i]<=10) { ids[i]=i; distance[i]=0; }
+  for(let i=0;i<mask.length;i++) if(inside ? mask[i]>=245*scale : mask[i]<=10*scale) { ids[i]=i; distance[i]=0; }
   function visit(i,j,cost) {
     if(distance[j]+cost<distance[i]) { distance[i]=distance[j]+cost; ids[i]=ids[j]; }
   }
@@ -68,7 +69,7 @@ function nearest(mask,w,inside) {
 function refine(mask,rgba,w,settings,top=0,fullHeight=mask.length/w) {
   const radius=radiusPixels(settings,w);
   if(!radius)return;
-  const fg=nearest(mask,w,true), bg=nearest(mask,w,false), src=new Uint8Array(rgba);
+  const fg=nearest(mask,w,true), bg=nearest(mask,w,false), src=rgba instanceof Uint16Array?rgba.slice():new Uint8Array(rgba),max=src instanceof Uint16Array?65535:255;
   const height=mask.length/w;
   const regions=settings.regions?.length?require('./photoFinish.cjs').maskBand(settings.regions,w,fullHeight,top,height):null;
   for(let i=0;i<mask.length;i++){
@@ -85,14 +86,23 @@ function refine(mask,rgba,w,settings,top=0,fullHeight=mask.length/w) {
     const f=4*interior(fi,1,fg), b=4*interior(bi,-1,bg), p=4*i;
     let dot=0,norm=0;
     for(let k=0;k<3;k++){const d=src[f+k]-src[b+k];dot+=(src[p+k]-src[b+k])*d;norm+=d*d;}
-    const prior=mask[i]/255;
-    const confidence=clamp((norm-100)/1200,0,1);
+    const maskMax=mask instanceof Uint16Array?65535:255,prior=mask[i]/maskMax;
+    const confidence=clamp((norm*(255/max)**2-100)/1200,0,1);
     const reach=clamp(1-Math.max(fg.distance[i],bg.distance[i])/(radius+1),0,1);
-    const alpha=prior+(clamp(dot/(norm||1),0,1)-prior)*settings.strength*confidence*reach*weight;
-    mask[i]=Math.round(alpha*255);
+    const estimate=clamp(dot/(norm||1),0,1);
+    let trust=confidence*reach;
+    if(settings.fine){
+      // Fine strands can extend well outside the coarse contour. Favor a
+      // consistent two-color mixture over proximity to the original edge.
+      let residual=0;
+      for(let k=0;k<3;k++)residual+=(src[p+k]-src[b+k]-estimate*(src[f+k]-src[b+k]))**2;
+      trust=confidence*Math.sqrt(reach)/(1+32*residual/(norm||1));
+    }
+    const alpha=prior+(estimate-prior)*settings.strength*trust*weight;
+    mask[i]=Math.round(alpha*maskMax);
     if(alpha<=0||alpha>=1||!settings.decontaminate)continue;
     for(let k=0;k<3;k++){
-      const unspilled=clamp((src[p+k]-(1-alpha)*src[b+k])/Math.max(alpha,.04),0,255);
+      const unspilled=clamp((src[p+k]-(1-alpha)*src[b+k])/Math.max(alpha,.04),0,max);
       rgba[p+k]=Math.round(src[p+k]+(unspilled-src[p+k])*settings.decontaminate*weight);
     }
   }

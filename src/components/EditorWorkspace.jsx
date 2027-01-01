@@ -21,6 +21,7 @@ async function pick(kind){
 }
 
 export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onCancel,onCopy,onSaved,navigation}){
+  const [mediaRoot,setMediaRoot]=useState('');
   const [cameraOpen,setCameraOpen]=useState(false);
   const [progress,setProgress]=useState('');
   const [project,setProject]=useState(null),[recipe,showRecipe]=useState(null);
@@ -147,7 +148,7 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
         if(which==='importAudioTake'||['shotBoard','production','footage','dialogue'].includes(which)&&out.recipe)display(out);
         return out;
       }
-      const videoExport=['exportProRes','exportProResAlpha','exportPngSequence','exportRepairCopy','exportStems','exportOtio'].includes(which);
+      const videoExport=['exportProRes','exportProResAlpha','exportPngSequence','exportRepairCopy','exportStems','exportOtio','exportPortableOtio','exportMxf','exportExrSequence','exportPolyWave'].includes(which);
       if(videoExport||['exportPsd','exportPsb','exportTiff','exportExr'].includes(which)){
         let active=true;
         const timer=setInterval(()=>call('handoffStatus',{projectId:args.projectId}).then(s=>{if(active)setProgress(s.message);}).catch(()=>{}),600);
@@ -157,10 +158,11 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           return out;
         }finally{active=false;clearInterval(timer);setProgress('');}
       }
+      if(which==='exportVariants'){const out=await call('change',{...args,action:which});setExported(out.folder);return;}
       if(which==='saveOra'){const out=await call('saveOra',args);if(out.filePath)setExported(out.filePath);return;}
-      if(which==='export'){const out=await call('export',args);setExported([out.filePath,out.sidecarPath].filter(Boolean).join(' · '));return;}
+      if(which==='export'){const out=await call('export',{...args,variant:filePath});setExported([out.filePath,...(out.sidecarPaths||[out.sidecarPath]),out.loudness&&('Mix '+(out.loudness.before.lufs??'silent')+' to '+(out.loudness.after.lufs??'silent')+' LUFS, '+(out.loudness.after.dBTP??'silent')+' dBTP. '+out.loudness.warning)].filter(Boolean).join(' · '));return;}
       if(which==='relink'){args.filePath=filePath||await pick(doc.asset.kind);if(!args.filePath)return;}
-      if(['appendCompound','refreshCompound','importMedia','relinkFolder','relinkAsset','batch','cutout','repair','makeLinked'].includes(which))Object.assign(args,filePath);
+      if(['appendCompound','refreshCompound','indexCamera','smartBins','importSequence','importMedia','relinkFolder','relinkAsset','batch','cutout','repair','makeLinked'].includes(which))Object.assign(args,filePath);
       if(which==='save'||which==='saveAs')args.name=name.trim();
       if(which==='restore'&&!window.confirm('Restore this project to its last explicit save?'))return;
       const changed=await call('change',{...args,action:which});
@@ -211,9 +213,17 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           }}>Collect portable project…</button>}
           {navigation&&<>{type==='photoEditor'&&<button disabled={leaving} onClick={async()=>{
               closeMenu();try{const {filePath}=await call('pickOra');if(filePath)leave(async()=>{try{onCopy(await call('create',{type,filePath}));}catch(e){setError(e.message);}});}catch(e){setError(e.message);}
-            }}>Open layered OpenRaster file…</button>}<button disabled={leaving} onClick={()=>{closeMenu();leave(navigation.create);}}>New {labels[type]?.toLowerCase()} project</button>{picker()}</>}
+            }}>Open layered ORA, PSD or PSB…</button>} {type==='sceneEditor'&&<label>OTIO replacement folder (optional)<input placeholder="Match all original filenames" value={mediaRoot} onChange={e=>setMediaRoot(e.target.value)}/></label>}
+            {type==='sceneEditor'&&<button disabled={leaving} onClick={async()=>{
+              closeMenu();try{
+                const filePath=await pick('file');
+                if(!filePath)return;
+                if(!/\.otio$/i.test(filePath))throw Error('Choose an OTIO timeline.');
+                leave(async()=>{try{onCopy(await call('create',{type,filePath,mediaRoot:mediaRoot.trim()||undefined}));}catch(e){setError(e.message);}});
+              }catch(e){setError(e.message);}
+            }}>Open editable OTIO timeline</button>}<button disabled={leaving} onClick={()=>{closeMenu();leave(navigation.create);}}>New {labels[type]?.toLowerCase()} project</button>{picker()}</>}
           {project&&<>
-            {type==='sceneEditor'&&Object.entries({exportProRes:'ProRes 422 HQ',exportProResAlpha:'ProRes 4444 with alpha',exportPngSequence:'PNG sequence + WAV',exportStems:'Sound stems + pre-limiter mix',exportOtio:'Editable timeline (.otio)'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}</button>)}
+            {type==='sceneEditor'&&Object.entries({exportProRes:'ProRes 422 HQ',exportProResAlpha:'ProRes 4444 with alpha',exportPngSequence:'PNG sequence + WAV',exportStems:'Sound stems + pre-limiter mix',exportOtio:'Editable timeline (.otio)',exportPortableOtio:'OTIO + local media copies',exportMxf:'MXF · DNxHR HQX',exportExrSequence:'EXR sequence + WAV (SDR)',exportPolyWave:'Multichannel bus WAV'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}</button>)}
             {type==='photoEditor'&&Object.entries({exportPsd:'Layered PSD',exportPsb:'Large document PSB',exportTiff:'16-bit TIFF',exportExr:'Float EXR'}).map(([key,label])=><button key={key} disabled={locked} onClick={()=>action(key)}>Export {label}…</button>)}
             {navigation&&type==='photoEditor'&&<>
               <button disabled={locked} onClick={()=>action('sharePhoto')}>Update shared PNG for 3D and Video</button>
@@ -237,11 +247,14 @@ export function ProjectSession({projectId,reviewing=false,busy=false,onApply,onC
           <button disabled={locked||!project.canRedo} onClick={()=>action('redo')}>Redo</button></div>
         <button aria-pressed={details} onClick={()=>{setDetails(!details);localStorage.setItem('hub-editor-properties',details?'hidden':'shown');}}>Properties</button></>}
       {reviewing&&<button disabled={locked} onClick={onCancel}>Cancel run</button>}
-      {project&&<button className="editor-primary" disabled={locked||project.missingDependencies?.length>0||project.missing||!!recipe?.timeline&&!timeline.duration(recipe.timeline)} onClick={()=>action(reviewing?'apply':'export')}>{reviewing?'Apply and resume':'Export to Outputs'}</button>}
+      {project&&!reviewing&&!!recipe?.variants?.length&&<button disabled={locked} onClick={()=>action('exportVariants')}>Export all variants + manifest</button>}
+      {project&&!reviewing&&!!recipe?.variants?.length&&<select disabled={locked} value="" onChange={e=>action('export',Number(e.target.value))}><option disabled value="">Export variant…</option>{recipe.variants.map((v,i)=><option key={i} value={i}>{v.name}</option>)}</select>}
+      {project&&<button className="editor-primary"  disabled={locked||project.missingDependencies?.length>0||project.missing||!!recipe?.timeline&&!timeline.duration(recipe.timeline)} onClick={()=>action(reviewing?'apply':'export')}>{reviewing?'Apply and resume':'Export to Outputs'}</button>}
     </header>
     {error&&<div className="editor-notice" role="alert">{error} <button disabled={locked} onClick={()=>action('reload')}>Reload project</button></div>}
     {cameraOpen&&project&&<CameraPhoto project={project} locked={locked} action={action} error={error} progress={progress} close={()=>setCameraOpen(false)} cancel={()=>call('handoffStatus',{projectId:project.id,cancel:true}).catch(e=>setError(e.message))}/>}
     {!cameraOpen&&progress&&<div className="editor-notice" role="status">{progress} <button onClick={()=>call('handoffStatus',{projectId:project.id,cancel:true}).catch(e=>setError(e.message))}>Cancel export</button></div>}
+    {project?.importWarnings?.map(w=><div key={w} className="editor-notice" role="status">{w}</div>)}
     {exported&&<div className="editor-notice" role="status">{exported} <button onClick={()=>setExported('')}>Dismiss</button></div>}
     {!!project?.missingDependencies?.filter(id=>id!==project.asset.id).length&&<p className="editor-notice" role="alert">This project has missing media. Open Media to relink it.</p>}
     {project?.missingSource&&<div className="editor-notice" role="alert">Missing source · {project.asset.filePath} <button disabled={locked} onClick={()=>action('relink')}>Relink source</button></div>}

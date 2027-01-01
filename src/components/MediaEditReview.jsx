@@ -1,5 +1,6 @@
 import PhotoRepair from './PhotoRepair';
-import PhotoComposite,{useCompositePreview} from './PhotoComposite';
+import PhotoAuthoring from './PhotoAuthoring';
+import PhotoComposite,{GroupControls,useCompositePreview} from './PhotoComposite';
 import compositeSpec from '../../electron/shared/photoComposite.cjs';
 import PhotoEffects from './PhotoEffects';
 import {assetDrag} from './EditorMediaBin';
@@ -21,7 +22,7 @@ export default function MediaEditReview({ saving, review, recipe, setRecipe, onG
   const { editorType } = review.reviewContext;
   const photo = editorType === 'photoEditor';
   const video = review.artifact.kind === 'video';
-  const complex=photo&&(compositeSpec.advanced(recipe)||recipe.strokes?.some(design.special));
+  const complex=photo&&(compositeSpec.advanced(recipe)||recipe.strokes?.some(s=>design.special(s)||s.shape==='text'||s.effects?.mask||s.effects?.blend)||recipe.sourceEffects?.mask);
   const [cropError,setCropError]=useState('');
   React.useEffect(()=>setCropError(''),[project?.id,recipe.crop]);
   const compositePreview=useCompositePreview(project,complex,saving);
@@ -273,7 +274,7 @@ export default function MediaEditReview({ saving, review, recipe, setRecipe, onG
           <button aria-pressed={light} onClick={()=>setLight(!light)}>{light?'Light':'Dark'} backdrop</button>
           <button disabled={tool==='Repair'} aria-pressed={resultView} onClick={()=>setResultView(!resultView)}>Output layout</button>
         </div></>}
-      {complex&&(compositePreview.error||compositePreview.pending)&&<small className="preview-state" role="status">{compositePreview.error||'Preparing composite…'} {compositePreview.url?'Showing previous preview.':'Showing base layers.'}</small>}
+      {complex&&(compositePreview.error||compositePreview.pending)&&<small className="preview-state" role="status">{compositePreview.error||'Preparing composite…'} {compositePreview.partial?'Partial stack '+compositePreview.partial+' (640 px limit).':compositePreview.url?'Showing previous preview.':'Showing base layers.'}</small>}
       <div ref={viewport} className="editor-viewport">
       <div style={photo&&viewWidth&&!resultView?{width:'max-content',boxSizing:'content-box',padding:'25vh 50%'}:undefined}>
       <div ref={art} hidden={photo&&resultView} className="relative mx-auto overflow-hidden bg-black" style={{ backgroundColor:photo?backgroundColor:undefined,aspectRatio: w+'/'+h, width:photo&&viewWidth?viewWidth:'min(100%, '+(100*w/h)+'cqh)' }}>
@@ -336,8 +337,10 @@ export default function MediaEditReview({ saving, review, recipe, setRecipe, onG
            try{mediaEdits.validateRecipe('photoEditor',next);setRecipe(next);selectLayer(id);}catch(e){setError(e.message);}
          }}/>
          <LayersPanel makeLinked={makeLinked} recipe={recipe} setRecipe={setRecipe} id={selected} select={selectLayer} addImage={()=>addImage()} sourceUrl={review.artifact.fileUrl} w={w} h={h}/>
+         {project&&layer?.groupId&&<GroupControls key={layer.groupId} {...{recipe,setRecipe,project,layer,maskForSelection,w,h}} sourceUrl={review.artifact.fileUrl}/>}
+         {project&&<PhotoAuthoring {...{recipe,setRecipe,layer}}/>}
          {project&&<PhotoComposite {...{recipe,setRecipe,project,layer,openChild,maskForSelection,w,h}} select={selectLayer}/>}
-         {(!layer||layer.shape==='image')&&<PhotoEffects cutout={cutout} key={selected||'source'} recipe={recipe} setRecipe={setRecipe} layer={layer} sourceUrl={review.artifact.fileUrl}/>}
+         {<PhotoEffects cutout={cutout} key={selected||'source'} recipe={recipe} setRecipe={setRecipe} layer={layer} sourceUrl={review.artifact.fileUrl}/>}
         <PhotoInspection analyze={analyze} layerId={selected} revision={project?.revision}/><FinishControls recipe={recipe} setRecipe={setRecipe} range={range} setTool={choose}/>
         </>}{panel==='Canvas'&&<PhotoLayout {...layoutProps}/>}{panel==='Export'&&<DeliveryControls photo recipe={recipe} setRecipe={setRecipe}/>}</> : <>
         {project&&<button className="primary-button" onClick={()=>{

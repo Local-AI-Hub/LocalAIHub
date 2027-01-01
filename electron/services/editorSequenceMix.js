@@ -5,6 +5,10 @@ const sound=require('../shared/editorSound.cjs');
 function inserts(settings){
   if(!settings||settings.bypass)return [];
   const s=sound.sound(settings),chain=[];
+  if(s.gate)chain.push('agate=threshold='+10**(s.gate/20)+':ratio=4:attack=3:release=120');
+  if(s.lowpass)chain.push('lowpass=f='+s.lowpass);
+  if(s.width!=null)chain.push('extrastereo=m='+s.width+':c=0');
+  if(s.pan)chain.push('pan=stereo|c0='+Math.min(1,1-s.pan)+'*c0|c1='+Math.min(1,1+s.pan)+'*c1');
   if(s.highpass)chain.push('highpass=f='+s.highpass);
   if(s.hum)for(const n of [1,2,3])chain.push('bandreject=f='+s.hum*n+':t=q:w=20');
   // At 48 kHz afftdn queues two 600-sample hops. Flush the tail before removing latency.
@@ -15,6 +19,18 @@ function inserts(settings){
   if(s.deess)chain.push('deesser=i='+s.deess/100+':m=0.9');
   if(s.threshold!=null)chain.push('acompressor=threshold='+10**(s.threshold/20)+':ratio='+(s.ratio??4)+':attack='+(s.attack??10)+':release='+(s.release??150));
   return chain.length?['aformat=sample_fmts=fltp',...chain]:chain;
+}
+function channelMap(c){
+  return c.channels?'pan=stereo|c0=c'+c.channels[0]+'|c1=c'+c.channels[1]+',':'';
+}
+function automate(keys,origin=0){
+  if(!keys?.length)return '';
+  let expr=String(keys.at(-1).gain);
+  for(let j=keys.length-2;j>=0;j--){
+    const a=keys[j],b=keys[j+1];
+    expr='if(lt(n+'+origin+','+b.sample+'),'+a.gain+'+max(0,n+'+origin+'-'+a.sample+')*('+(b.gain-a.gain)+')/'+(b.sample-a.sample)+','+expr+')';
+  }
+  return "aeval=exprs='val(ch)*("+expr+")':c=same";
 }
 function gainFilters(c,tr,fps){
   const parts=[...inserts(c.sound),'volume='+((c.gain??1)*(tr.volume??1))];
@@ -46,9 +62,18 @@ function mixTimeline(t,input,filters,fps,meter=false,stems=false){
     for(const {c,at} of positions(tr,t)){
       const start=Math.max(0,at),skip=start-at,end=Math.min(total,at+c.frames);
       if(start>=end)continue;
-      const i=input(c.filePath,c.inFrame,c.frames,false,c.loop);
+      const edit=c.sampleEdit;
+      const i=input(c.filePath,c.inFrame,Math.ceil(c.frames*(c.speed||1))+(edit?fps:0),false,c.loop);
+      const extra=[];
+      if(c.speed)extra.push('atempo='+Math.sqrt(c.speed),'atempo='+Math.sqrt(c.speed),'apad');
+      if(edit){
+        const {keys,skip:head,delay:pad,length}=edit;
+        extra.push('atrim=start_sample='+head+(length?':end_sample='+(head+length):''),'asetpts=N/SR/TB');
+        if(keys.length)extra.push(automate(keys));
+        if(pad)extra.push('adelay='+pad+'S:all=1');
+      }
       const delay=sample(start,fps);
-      filters.push('['+i+':a:0]aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,'+gainFilters(c,tr,fps)+',atrim=start_sample='+sample(skip,fps)+':end_sample='+(sample(skip,fps)+sample(end,fps)-delay)+',asetpts=PTS-STARTPTS,adelay='+delay+'S:all=1[m'+i+']');
+      filters.push('['+i+':a:'+(c.audioStream??0)+']'+channelMap(c)+'aresample=48000,aformat=channel_layouts=stereo,asetpts=PTS-STARTPTS,'+(extra.length?extra.join(',')+',':'')+gainFilters(c,tr,fps)+',atrim=start_sample='+sample(skip,fps)+':end_sample='+(sample(skip,fps)+sample(end,fps)-delay)+',asetpts=PTS-STARTPTS,adelay='+delay+'S:all=1[m'+i+']');
       clips.push('[m'+i+']');
     }
     if(clips.length){
@@ -70,16 +95,29 @@ function mixTimeline(t,input,filters,fps,meter=false,stems=false){
     });
   }
   // Duck keys are upstream of the bus faders. Soloing music retains the dialogue envelope.
+  // Post-insert sends fan out once. No bus can feed back into itself.
+  for(const [i,b] of [...buses].entries()){
+    const sends=Object.entries(b.tr.sends||{}).filter(([name,gain])=>gain&&name!==sound.route(b.tr));
+    if(!sends.length)continue;
+    const direct='[dry'+i+']';
+    filters.push(b.stream+'asplit='+(1+sends.length)+direct+sends.map(([name])=>'[tap'+i+name+']').join(''));
+    b.stream=direct;
+    for(const [name,gain] of sends){
+      const stream='[send'+i+name+']';
+      filters.push('[tap'+i+name+']volume='+gain+stream);
+      buses.push({tr:{bus:name},stream});
+    }
+  }
   const mix=t.buses||{},solo=Object.values(mix).some(b=>b.solo);
-  const inputs=sound.buses.map(name=>{
+  const inputs=sound.names(mix).map(name=>{
     const b=mix[name]||{},gain=b.mute||(solo&&!b.solo)?0:b.volume??1;
     const tracks=buses.filter(x=>sound.route(x.tr)===name).map(x=>x.stream);
     const src=tracks.length?tracks.join('')+'amix=inputs='+tracks.length+':normalize=0':
       'anullsrc=r=48000:cl=stereo,atrim=end_sample='+samples;
-    filters.push(src+',aformat=sample_fmts=fltp,volume='+gain+(stems?',asplit[stem'+name+']':'')+'[sum'+name+']');
+    filters.push(src+','+[...inserts(b.sound),'aformat=sample_fmts=fltp'].join(',')+',volume='+gain+(b.automation?.length?','+automate(b.automation,t.sampleOrigin):'')+(stems?',asplit[stem'+name+']':'')+'[sum'+name+']');
     return '[sum'+name+']';
   });
-  filters.push(inputs.join('')+'amix=inputs=3:duration=first:normalize=0'+
+  filters.push(inputs.join('')+'amix=inputs='+inputs.length+':duration=first:normalize=0'+
     (stems?'[reference]':(meter?',asplit[preMeter][master];[master]':',')+'alimiter=limit=0.98:latency=1[a]'));
 }
-module.exports={mixTimeline,gainFilters,audible,inserts};
+module.exports={channelMap,mixTimeline,gainFilters,audible,inserts};

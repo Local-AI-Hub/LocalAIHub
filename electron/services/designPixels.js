@@ -39,9 +39,9 @@ function inverse([a,b,c,d]){
   return [E-F*h,C*h-B,B*F-C*E,F*g-D,A-C*g,C*D-A*F,D*h-E*g,B*g-A*h,A*E-B*D];
 }
 async function warp(input,grid,w,h,signal){
-  const {pixels:p,width:sw,height:sh}=input,out=Buffer.alloc(w*h*4);
-  const n=grid.mode==='mesh'?3:2;
-  for(let j=0;j<n-1;j++)for(let i=0;i<n-1;i++){
+  const {pixels:p,width:sw,height:sh}=input,out=p instanceof Uint16Array?new Uint16Array(w*h*4):Buffer.alloc(w*h*4);
+  const n=grid.columns??Math.sqrt(grid.points.length),rows=grid.points.length/n;
+  for(let j=0;j<rows-1;j++)for(let i=0;i<n-1;i++){
     const k=j*n+i,points=grid.points,[a,b,c,d]=[k,k+1,k+n,k+n+1].map(q=>points[q]);
     const fourth=(x,y,z)=>x.map((v,t)=>y[t]+z[t]-v);
     const maps=n===2?[inverse([a,b,c,d])]:[inverse([a,b,c,fourth(a,b,c)]),inverse([fourth(d,b,c),b,c,d])];
@@ -54,8 +54,8 @@ async function warp(input,grid,w,h,signal){
           const X=(x+.5)/w,Y=(y+.5)/h,den=m[6]*X+m[7]*Y+m[8];
           if(!den)continue;
           const u=(m[0]*X+m[1]*Y+m[2])/den,v=(m[3]*X+m[4]*Y+m[5])/den;
-          if(u<0||v<0||u>1||v>1||n===3&&(index?u+v<1-1e-9:u+v>1+1e-9))continue;
-          const sx=Math.max(0,Math.min(sw-1,(i+u)*sw/(n-1)-.5)),sy=Math.max(0,Math.min(sh-1,(j+v)*sh/(n-1)-.5));
+          if(u<0||v<0||u>1||v>1||n>2&&(index?u+v<1-1e-9:u+v>1+1e-9))continue;
+          const sx=Math.max(0,Math.min(sw-1,(i+u)*sw/(n-1)-.5)),sy=Math.max(0,Math.min(sh-1,(j+v)*sh/(rows-1)-.5));
           const x0=Math.floor(sx),y0=Math.floor(sy),tx=sx-x0,ty=sy-y0;
           const start=4*(x0+sw*y0),rx=x0+1<sw?4:0,ry=y0+1<sh?4*sw:0;
           const aa=p[start+3]*(1-tx)*(1-ty),ab=p[start+rx+3]*tx*(1-ty),ac=p[start+ry+3]*(1-tx)*ty,ad=p[start+rx+ry+3]*tx*ty;
@@ -70,18 +70,22 @@ async function warp(input,grid,w,h,signal){
 }
 async function paint(s,w,h,signal){
   const b=s.brush,r=Math.max(.65,s.width*w/2),color=rgb(s.color);
+  const bound=b.tip==='square'?1.42:1;
   const xs=s.points.map(p=>p[0]*w),ys=s.points.map(p=>p[1]*h);
-  const x0=Math.floor(Math.min(...xs)-r-1),y0=Math.floor(Math.min(...ys)-r-1);
-  const width=Math.ceil(Math.max(...xs)+r+1)-x0,height=Math.ceil(Math.max(...ys)+r+1)-y0;
+  const x0=Math.floor(Math.min(...xs)-r*bound-1),y0=Math.floor(Math.min(...ys)-r*bound-1);
+  const width=Math.ceil(Math.max(...xs)+r*bound+1)-x0,height=Math.ceil(Math.max(...ys)+r*bound+1)-y0;
   const data=Buffer.alloc(width*height*4);
+  const angle=(b.angle||0)*Math.PI/180,cos=Math.cos(angle),sin=Math.sin(angle);
   let cost=0,dabs=0;
   function dab(x,y,pressure){
     const radius=Math.max(.5,r*(['size','both'].includes(b.pressure)?pressure:1));
     const flow=b.flow*(['opacity','both'].includes(b.pressure)?pressure:1);
-    if((cost+=(radius*2+2)**2)>300000000)throw Error('Shorten the stroke or increase brush spacing.');
+    if((cost+=(bound*radius*2+2)**2)>300000000)throw Error('Shorten the stroke or increase brush spacing.');
     if(!pressure&&b.pressure!=='off')return;
-    for(let j=Math.floor(y-radius);j<=Math.ceil(y+radius);j++)for(let i=Math.floor(x-radius);i<=Math.ceil(x+radius);i++){
-      const distance=Math.sqrt((i+.5-x)**2+(j+.5-y)**2);
+    for(let j=Math.floor(y-bound*radius);j<=Math.ceil(y+bound*radius);j++)for(let i=Math.floor(x-bound*radius);i<=Math.ceil(x+bound*radius);i++){
+      const dx=i+.5-x,dy=j+.5-y;
+      const u=dx*cos+dy*sin,v=(dy*cos-dx*sin)/(b.aspect||1);
+      const distance=b.tip==='square'?Math.max(Math.abs(u),Math.abs(v)):Math.sqrt(u*u+v*v);
       const mix=flow*clamp((radius+.5-distance)/Math.max(1,radius*(1-b.hardness)));
       if(!mix)continue;
       const o=4*((j-y0)*width+i-x0);

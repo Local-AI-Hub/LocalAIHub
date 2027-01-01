@@ -49,4 +49,36 @@ function match(master,camera,fps){
   const confidence=Math.max(0,Math.min(1,score,(score-Math.max(0,peaks[1]?.score||0))*4));
   return {offset:Math.round(delay*fps/200),confidence:Math.round(confidence*100),reliable:confidence>=.55};
 }
-module.exports={match};
+// Fit recorder time = camera time + lag + slope * camera time.
+// Independent 5 ms envelope correlations must agree across the recording.
+function drift(master,camera,fps){
+  const basic=match(master,camera,fps);
+  const fallback={...basic,speed:1,driftAccepted:false};
+  if(!master||!camera)return fallback;
+  const a=envelope(master,40),b=envelope(camera,40);
+  if(Math.min(a.length,b.length)<6000)return fallback;
+  const start=match(master.subarray(0,480000),camera.subarray(0,480000),200);
+  const expected=start.reliable?start.offset:basic.reliable?Math.round(basic.offset*200/fps):null;
+  if(expected==null)return fallback;
+  const lo=Math.max(0,-expected)+150,hi=Math.min(b.length,a.length-expected)-150;
+  if(hi-lo<5000)return fallback;
+  const anchors=[];
+  for(let k=0;k<7;k++){
+    const x=Math.round(lo+800+(hi-lo-1600)*k/6);
+    const window=b.subarray(x-800,x+800);
+    const scores=[];
+    for(let d=expected-140;d<=expected+140;d++)scores.push({d,r:scoreAt(a,window,x-800+d,1600)});
+    scores.sort((u,v)=>v.r-u.r);
+    const best=scores[0],second=scores.find(v=>Math.abs(v.d-best.d)>8);
+    if(best.r>.72&&best.r-second.r>.09)anchors.push({x,y:best.d,score:best.r});
+  }
+  if(anchors.length<5||anchors.at(-1).x-anchors[0].x<(hi-lo)*.55)return fallback;
+  const mean=k=>anchors.reduce((s,p)=>s+p[k],0)/anchors.length;
+  const x=mean('x'),y=mean('y'),sum=fn=>anchors.reduce((s,p)=>s+fn(p),0);
+  const slope=sum(p=>(p.x-x)*(p.y-y))/sum(p=>(p.x-x)**2);
+  const intercept=y-slope*x,residual=Math.max(...anchors.map(p=>Math.abs(p.y-intercept-p.x*slope)));
+  if(residual>2||Math.abs(slope)>.002||Math.abs(slope)*(hi-lo)<2)return fallback;
+  return {offset:Math.round(intercept*fps/200),confidence:Math.floor(100*mean('score')),reliable:true,
+    speed:1/(1+slope),driftAccepted:true,ppm:Math.round(slope*1e6),maxErrorMs:residual*5,anchors:anchors.length};
+}
+module.exports={match,drift};

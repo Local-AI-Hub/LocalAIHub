@@ -46,11 +46,17 @@ export function MarkerControls({markers,frame,seek,apply}){
     <input placeholder="Marker name" aria-label="Marker name" maxLength={100} value={name} onChange={e=>setName(e.target.value)}/><button disabled={!name.trim()} onClick={()=>apply({kind:'setMarker',frame,name})}>Add at playhead</button>
     <button disabled={!selected||!name.trim()} onClick={()=>apply({kind:'setMarker',id:selected,frame,name})}>Update at playhead</button><button disabled={!selected} onClick={()=>{apply({kind:'deleteMarker',id:selected});setSelected('');}}>Remove marker</button></div></details>;
 }
+import {DataField} from './FinishingStack';
 export function TimingControls({clip:c,track,info,frame,apply}){
-  const patch=p=>apply({kind:'patchClip',id:c.id,patch:p}),picture=track.kind==='visual'&&!c.gap,at=Math.max(0,Math.min(c.frames-1,frame));
+  const patch=p=>apply({kind:'patchClip',id:c.id,patch:p}),picture=['picture','visual'].includes(track.kind)&&!c.gap,at=Math.max(0,Math.min(c.frames-1,frame));
   const gainKeys=c.gainKeys||[],key=gainKeys.find(k=>k.frame===at),speed=c.speed||1;
   const replaceGain=gain=>patch({gainKeys:[...gainKeys.filter(k=>k.frame!==at),...(gain!=null?[{frame:at,gain}]:[])].sort((a,b)=>a.frame-b.frame)});
   return <details><summary>Source timing and finishing</summary>
+    {['music','effects','narration'].includes(track.kind)&&<details><summary>48 kHz sample editing</summary>
+      <small>Skip source samples, limit length, then delay within the clip. Gain keys use samples after skipping.</small>
+      <DataField label="Sample edits (JSON)" value={c.sampleEdit||{skip:0,delay:0,keys:[{sample:0,gain:1}]}} change={sampleEdit=>patch({sampleEdit})}/>
+      <button onClick={()=>patch({sampleEdit:null})}>Reset sample edits</button>
+    </details>}
     {info&&<p>{info.durationSeconds??'Still'} {info.durationSeconds?'seconds':''} · {info.nativeFrameRate||'—'} fps · {info.streams?.map(s=>s.codec_name).join(', ')}</p>}
     {!c.gap&&track.kind!=='title'&&<><Numeric label="Source in (frames)" value={c.inFrame} min={0} step={1} onChange={inFrame=>apply({kind:'trimClip',id:c.id,inFrame})}/>
     {!c.freeze&&!c.fx?.ramp&&<Numeric label="Source out (exclusive)" value={c.inFrame+Math.ceil(c.frames*speed)} min={c.inFrame+1} step={1} onChange={outFrame=>apply({kind:'setSourceRange',id:c.id,inFrame:c.inFrame,outFrame})}/>}</>}

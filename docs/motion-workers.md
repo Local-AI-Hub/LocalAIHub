@@ -26,7 +26,37 @@ Monocular depth, inferred focal length, ground, finger axes and stance are estim
 
 Inspect a trusted local .blend, choose a scene, armature and inclusive frame interval (2–3000 frames). In Studio or Blender controls use motion QA. In hub_blender or hub_studio_action use motionQA with selectionId, scene, armature, start, end and qa. Example options for an annotated left plant are `{"plane":{"point":[0,0,0],"normal":[0,0,1]},"heightMeters":1.76,"plants":{"left":[[2,8]]},"map":{"leftFoot":"Foot.L"}}`. Omit plants to infer stance. An empty side array denotes no plants on that side. For a moving platform replace plane with surface set to its object name. The support is its local XY plane. Set soleMeters for bone height above support. The blenderMotionQA pipeline node accepts these options and requires a trusted source.
 
-The JSON report includes measured peaks, stance intervals, gait fractions, up to 200 threshold violations and unavailable metrics. Review rest-relative wrist excursions, rotation and translation speed and support-relative drift. Projected bone locations approximate contact. Inferred stance can confuse low swing with sliding. No mesh contact, grip or skin test is performed. Unavailable metrics prevent a clear result.
+Reports contain peaks, gait, stance intervals and up to 2,000 findings per actor. The issue count includes overflow. Use hub_blender motionReport with jobId, offset and limit (1–250) to page through stored findings. Frame times are seconds from the first sampled frame. Missing checks yield incomplete unless a deviation needs review. No corrections are applied.
+
+An expanded QA request can use these options.
+
+~~~json
+{
+  "plane":{"point":[0,0,0],"normal":[0,0,1]},
+  "heightMeters":1.8,
+  "heading":[0,1,0],
+  "stanceFraction":0.32,
+  "actors":[{"actor":"Guest","map":{"hips":"Pelvis"}}],
+  "colliders":["Counter"],
+  "contacts":[
+    {"role":"leftHand","object":"Cup","start":12,"end":18,"offset":[0,0,0.05],"limit":0.04},
+    {"role":"hips","object":"Seat","start":1,"end":8,"offset":[0,0,0.12]}
+  ],
+  "props":[{"kind":"door","object":"Panel","start":1,"end":8}],
+  "references":[
+    {"role":"head","start":2,"end":2,"position":[0,0,1.6]},
+    {"role":"head","start":3,"end":4,"direction":[0,1,0],"limit":20},
+    {"object":"Face","shape":"MouthOpen","start":5,"end":6,"value":0,"limit":0.1}
+  ],
+  "intentional":[{"metric":"rotation speed","role":"leftHand","start":12,"end":14}]
+}
+~~~
+
+Up to three additional actors inherit the shot interval and support. Specify other settings per actor. Heading uses the moving support frame or world space for a fixed plane. Supply a lateral stance limit as a fraction of height. Without heading the thigh or hip axes give an estimate. Inferred contacts, apparent flight and single-frame reversals can be legitimate. A named intentional interval suppresses only that exact metric and role. Peaks and suppressed counts remain available.
+
+Contact offsets use meters along the target's rotating axes. Mark intervals when a prop or door should stay still. Mesh tests use joint points inside evaluated bounds and nearest surface normals, with a bounded box fallback. Open surfaces and reversed normals can mislead. Torso capsules approximate self and other actor collisions. These tests cannot certify collision-free skin or grasp quality.
+
+Provide expected positions in world meters, gaze as a world direction for the selected bone's positive Y axis, or expected shape-key weights over inclusive intervals. Use known dialogue or viseme timings to supply mouth targets. No automatic speech alignment, frozen-performance judgment or inference of acting intent is made from a scene alone. Reduce the range when the combined rig and object sample budget exceeds 110,000. Interrupted QA evaluates the interval again.
 
 Run node scripts/verify-motion-workers.js with local Blender for tiny evaluated scenes and substituted inference. This test does not measure SAM accuracy or exercise a GPU.
 ## Clean Windows setup from the matching Hub source

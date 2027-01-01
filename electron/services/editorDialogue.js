@@ -19,21 +19,21 @@ function context(t,clipId){
   return {c,at,first,last,fps,cues,positions,track};
 }
 const input=file=>['-protocol_whitelist','file,pipe','-i',file];
-async function render(c,file,target,rate,channels,left,right,fades,takeSamples){
+async function render(c,file,target,rate,channels,left,right,fades,takeSamples,tempo){
   const command=['-v','error','-nostdin',...input(c.filePath)];
   const graph=[],parts=[];
   const format='aresample='+rate+',aformat=sample_fmts=fltp:channel_layouts='+(channels===1?'mono':'stereo');
   if(left){
-    graph.push('[0:a:0]'+format+',atrim=end_sample='+left+',asetpts=N/SR/TB[a]');
+    graph.push('[0:a:'+(c.audioStream??0)+']'+format+',atrim=end_sample='+left+',asetpts=N/SR/TB[a]');
     parts.push('[a]');
   }
   if(file){
     command.push(...input(file));
-    graph.push('[1:a:0]'+format+',apad,atrim=end_sample='+takeSamples+',asetpts=N/SR/TB[b]');
+    graph.push('[1:a:0]'+format+(tempo===1?'':',atempo='+tempo)+',apad,atrim=end_sample='+takeSamples+',asetpts=N/SR/TB[b]');
     parts.push('[b]');
   }
   if(right!=null){
-    graph.push('[0:a:0]'+format+',atrim=start_sample='+right+',asetpts=N/SR/TB[c]');
+    graph.push('[0:a:'+(c.audioStream??0)+']'+format+',atrim=start_sample='+right+',asetpts=N/SR/TB[c]');
     parts.push('[c]');
   }
   let head=parts.shift();
@@ -95,7 +95,7 @@ async function task(recipe,args,paths,resolveTool,adapters={}){
   const replace=d.operation==='replace',file=replace?args.filePath:null;
   if(replace&&(!file||!text||text.length>4000))throw Error('Choose a replacement recording and enter its caption.');
   if(positions.some(p=>p.c!==c&&p.at<at+c.frames&&p.at+p.c.frames>at))throw Error('Move overlapping narration to another track before editing.');
-  const original=await probe(c.filePath),rate=original.rate;
+  const original=await probe(c.filePath,c.audioStream),rate=original.rate;
   if(original.channels>2)throw Error('Select a mono or stereo narration clip.');
   const from=d.from??0,to=d.to??cue.words.length,partial=d.from!=null||d.to!=null;
   if(partial&&(!Number.isInteger(from)||!Number.isInteger(to)||from<0||to<=from||to>cue.words.length))throw Error('Choose a valid range of timed words.');
@@ -105,13 +105,20 @@ async function task(recipe,args,paths,resolveTool,adapters={}){
   const right=Math.min(original.samples,Math.round((end-first+c.inFrame/fps)*rate));
   if(right<=left)throw Error('The selection is outside the audio source.');
   const edited=file?await probe(file):null;
-  const length=edited?Math.round(edited.samples*rate/edited.rate):0;
+  const rawLength=edited?Math.round(edited.samples*rate/edited.rate):0;
   const ms=d.crossfadeMs??10;
   if(!Number.isFinite(ms)||ms<0||ms>500)throw Error('Use a crossfade of 0 to 500 milliseconds.');
   // Only crossfade audible joins. Keep unused source handles intact for later trims.
   const hasLeft=left>0&&start>first+.000001,hasRight=right<original.samples&&end<last-.000001;
   const fade=Math.round(ms*rate/1000);
   const fadeIn=hasLeft&&(replace||hasRight)?fade:0,fadeOut=replace&&hasRight?fade:0;
+  const timing=d.timing??'ripple';
+  const fit=timing==='fit';
+  if(!['fit','ripple'].includes(timing)||fit&&!replace)throw Error('Choose ripple for cuts or fit for a replacement.');
+  if(edited?.channels>2)throw Error('Use a mono or stereo replacement recording.');
+  const length=fit?right-left+fadeIn+fadeOut:rawLength;
+  const tempo=fit?rawLength/length:1;
+  if(tempo<.5||tempo>2)throw Error('Choose a closer take for slot fit (0.5 to 2 times speed) or review a ripple edit.');
   const fades=replace?[...(left?[fadeIn]:[]),...(right<original.samples?[fadeOut]:[])]:[fadeIn];
   if(fadeIn>Math.min(left,Math.round((start-first)*rate))||
      (replace?fadeOut:fadeIn)>Math.min(original.samples-right,Math.round((last-end)*rate))||
@@ -119,9 +126,9 @@ async function task(recipe,args,paths,resolveTool,adapters={}){
   const delta=(length-(right-left)-fadeIn-fadeOut)/rate;
   const frames=Math.round(c.frames+delta*fps),move=frames-c.frames;
   if(frames<1||last-first+delta<=0)throw Error('Keep at least one frame of speech or remove the clip instead.');
-  const decision={clipId:c.id,operation:d.operation,start,end,delta,crossfadeMs:fadeIn||fadeOut?ms:0,
+  const decision={clipId:c.id,timing,tempo,operation:d.operation,start,end,delta,crossfadeMs:fadeIn||fadeOut?ms:0,
     before:partial?cue.words.slice(from,to).map(w=>w.word.trim()).join(' '):cue.text,after:replace?text:''};
-  const review={...decision,frames,moveFrames:move,sourceSeconds:end-start,replacementSeconds:length/rate,
+  const review={...decision,timing,tempo,recordingSeconds:rawLength/rate,markersUnchanged:true,otherTracksUnchanged:true,frames,moveFrames:move,sourceSeconds:end-start,replacementSeconds:length/rate,
     pictureUnchanged:true,extendsPicture:at+frames>t.tracks[0].clips.reduce((n,v)=>n+v.frames,0)};
   const all=t.captions.cues.filter(q=>q.id!==cue.id);
   if(all.some(q=>q.start<end&&q.end>start))throw Error('Resolve overlapping captions before editing this line.');
@@ -141,13 +148,14 @@ async function task(recipe,args,paths,resolveTool,adapters={}){
       .map(w=>({...w,start:Math.max(w.start,start),end:Math.min(w.end,end)}))};
   };
   const lineStart=start-fadeIn/rate,lineEnd=lineStart+length/rate;
-  const a=(start+lineStart)/2,b=replace?(lineEnd+end+delta)/2:a;
+  const a=fit?start:(start+lineStart)/2,b=fit?end:replace?(lineEnd+end+delta)/2:a;
   later.push(...before.map(q=>q.end>a?limit(q,0,a):q),...after.map(q=>q.start<b?limit(q,b,Infinity):q));
   if(replace){
     if(d.retimeWithWhisper&&mode==='apply'){
       const spoken=await transcribe(file);
       for(const q of spoken){
-        const moved=shift(q,lineStart);
+        const scale=v=>({...v,start:v.start/tempo,end:v.end/tempo});
+        const moved=shift({...scale(q),words:q.words.map(scale)},lineStart);
         if(moved.start<b&&moved.end>a)later.push(limit(moved,a,b));
       }
       if(later.length===before.length+after.length)throw Error('No speech detected in the replacement. Enter the caption manually.');
@@ -158,11 +166,23 @@ async function task(recipe,args,paths,resolveTool,adapters={}){
   const downstream=new Set(all.filter(q=>q.start>=last).map(q=>q.id));
   t.captions=captions.validate({...t.captions,cues:later.map(q=>
     !downstream.has(q.id)&&q.end>clipEnd?limit(q,0,clipEnd):q)});
-  for(const p of positions)if(p.at>=at+c.frames){
+  const oldCues=new Map(cues.concat(all).map(q=>[q.id,q]));
+  const changes=[];
+  for(const q of t.captions.cues){
+    const old=oldCues.get(q.id);
+    oldCues.delete(q.id);
+    if(!old||old.start!==q.start||old.end!==q.end||old.text!==q.text)
+      changes.push({id:q.id,from:old?[old.start,old.end]:null,to:[q.start,q.end]});
+  }
+  for(const q of oldCues.values())changes.push({id:q.id,from:[q.start,q.end],to:null});
+  review.cueCount=changes.length;review.cueChanges=changes.slice(0,100);
+  review.narrationChanges=positions.filter(p=>move&&p.at>=at+c.frames).map(p=>({id:p.c.id,from:p.at,to:p.at+move}));
+  review.whisperOnApply=!!(replace&&d.retimeWithWhisper);
+  for(const p of positions)if(move&&p.at>=at+c.frames){
     p.c.at+=move;
     if(p.c.syncId)p.c.syncOffset=(p.c.syncOffset||0)+move;
   }
-  if(c.gainKeys){
+  if(c.gainKeys&&!fit){
     const a=Math.round((start-first)*fps),b=Math.round((end-first)*fps);
     const keys=c.gainKeys.filter(k=>k.frame<a||k.frame>=b).map(k=>({...k,frame:k.frame>=b?k.frame+move:k.frame}));
     c.gainKeys=Array.from(new Map(keys.filter(k=>k.frame>=0&&k.frame<frames).map(k=>[k.frame,k])).values()).sort((a,b)=>a.frame-b.frame);
@@ -176,11 +196,12 @@ async function task(recipe,args,paths,resolveTool,adapters={}){
     recipe.delivery.endFrame=duration;
     recipe.delivery.startFrame=Math.min(recipe.delivery.startFrame||0,duration-1);
   }
+  review.delivery=recipe.delivery;
   if(mode==='review')return review;
   const target=path.join(dir,id()+'.wav');
   try{
-    await render(c,file,target,rate,original.channels,left,right===original.samples?null:right,fades,length);
-    c.filePath=target;
+    await render(c,file,target,rate,original.channels,left,right===original.samples?null:right,fades,length,tempo);
+    c.filePath=target;delete c.audioStream;
     return {commit:true,target};
   }catch(e){await fs.remove(target);throw e;}
 }

@@ -12,7 +12,7 @@ Use the wheels or RGB sliders for lift, gamma and gain. Link a local 3D .cube wi
 
 Add an elliptical secondary, load the ungraded source frame and click the subject. Set radii, feather, level, saturation and tint. Position is normalized in source space before camera motion. Invert the mask to adjust the surroundings.
 
-Track forward from a visible edge on normal-speed footage. The tracker follows translation by matching a luminance patch at 240 × 136. It stops on weak matches. The editor tracks up to 32 frames per pass with 64 positions per clip. Check the result after fast motion, occlusion or a source trim. Scrub and click the source again or adjust X and Y to replace a position. Between keys the center interpolates linearly. Size and rotation are not tracked.
+Track forward from a visible edge on normal-speed footage. The tracker follows translation by matching a luminance patch at 240 × 136. It bridges up to three missing positions if the original texture returns and reports the weak frames. Longer losses stop the track. The editor tracks up to 32 frames per pass with 64 positions per clip. Check the result after fast motion, occlusion or a source trim. Scrub and click the source again or adjust X and Y to replace a position. Between keys the center interpolates linearly. Size and rotation are not tracked.
 
 ## Color pipeline
 
@@ -26,3 +26,11 @@ Track forward from a visible edge on normal-speed footage. The tracker follows t
 Call `hub_editor_grading` with projectId, revision and action. For `scopes`, pass a sequence frame. Each 96 × 96 density grid is row-major, top to bottom. For `source` and `track`, pass clipId and a clip-local frame. Track accepts a count of 2–64 and returns proposed keys. Apply them with `hub_editor_update` batch `patchClip`, preserving the other grade and secondary fields. The grade patch replaces the whole grade. Timeline color is set via the timeline recipe.
 
 Run `node scripts/verify-video-grade.js` to check render samples, scopes, tracking and metadata.
+
+## Ordered finishing
+
+After the secondary, use up to eight editable stages under Grading. Move or disable stages to compare their combined effect. This is a linear stack, without arbitrary graph connections. MCP grade.stack entries use type curve (channel rgb, r, g or b and normalized point pairs), hsl (hue, width and softness in degrees, s and l ranges from 0 to 1, exposure and saturation), opacity (amount 0 to 1) or region (secondary controls with optional points). HSL qualification uses a sampled LUT, so check narrow selections on the actual footage.
+
+Each region can track separately. Use an ellipse or 3–12 clockwise convex polygon vertices in normalized source coordinates. Request track with zero-based stage and apply the reviewed keys to that region. For three to five corners use planar:true and store the proposals as planeKeys instead of translation keys. Independent vertex texture patches approximate planar motion. Check every corner for drift, occlusion and perspective changes. Use short normal-speed runs of up to 64 frames. Run `node scripts/verify-editor-gh.js` for neutral timing, pixel, audio and interchange checks.
+
+See [Production editing](video-production.md) for the additional Sequence controls and MCP fields.

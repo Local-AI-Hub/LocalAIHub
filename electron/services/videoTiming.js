@@ -32,4 +32,25 @@ async function presentationDuration(file,video,containerDuration,ffprobe){
   }catch{/* Non-seekable sources still have their declared timing. */}
   return duration;
 }
-module.exports={presentationDuration};
+function variableRate(v){
+  const a=rate(v.avg_frame_rate),r=rate(v.r_frame_rate);
+  return !!(r&&(!a||Math.abs(a-r)>1e-5||v.nb_frames&&Number(v.duration)>0&&Math.round(a*Number(v.duration))!==Number(v.nb_frames)));
+}
+// Hold the previous presentation through a long gap, including a trim inside that gap.
+function conform(rate,offset){
+  return 'setpts=PTS-STARTPTS,fps=fps='+rate+':round=up:start_time=0,trim=start_frame='+offset+',setpts=PTS-STARTPTS';
+}
+// Matroska often reports identical nominal and average rates even across
+// large gaps. Check a bounded packet prefix in presentation order.
+async function detect(file,v,ffprobe,signal){
+  if(variableRate(v))return true;
+  const fps=rate(v.r_frame_rate);
+  if(!fps||v.nb_frames||!/\.(mkv|webm)$/i.test(file))return false;
+  try{
+    const {stdout}=await runCommand(ffprobe,['-v','error','-protocol_whitelist','file,pipe','-read_intervals','%+#256','-select_streams','v:0','-show_entries','packet=pts_time','-of','json',file],{signal,timeoutMs:10000});
+    const pts=JSON.parse(stdout).packets.map(p=>Number(p.pts_time)).filter(Number.isFinite).sort((a,b)=>a-b);
+    if(pts.length===256)pts.splice(-16);
+    return pts.some((v,i)=>i>0&&Math.abs(v-pts[i-1]-1/fps)>Math.max(.002,0.1/fps));
+  }catch{signal?.throwIfAborted();return false;}
+}
+module.exports={detect,presentationDuration,variableRate,conform};

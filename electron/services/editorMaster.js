@@ -20,6 +20,9 @@ function transform(c,base){
     "a='alpha("+xy+")*("+expression(c,'opacity','N')+")'"].join(':')+':interpolation='+(pan?'bilinear':'nearest');
 }
 function encode(master){
+  if(master==='mxf')return ['-map','[a]','-c:v','dnxhd','-profile:v','dnxhr_hqx','-pix_fmt','yuv422p10le','-threads','2','-c:a','pcm_s24le','-ar','48000'];
+  if(master==='exr')return ['-c:v','exr','-compression','zip1','-pix_fmt','gbrapf32le','-threads','2','-start_number','1','-f','image2'];
+  if(master==='nested')return ['-map','[a]','-c:v','ffv1','-threads','2','-pix_fmt','yuv444p10le','-c:a','pcm_f32le','-ar','48000'];
   if(master==='png')return ['-c:v','png','-threads','2','-pix_fmt','rgba64be','-start_number','1','-f','image2'];
   const alpha=master==='4444';
   return ['-map','[a]','-c:v','prores_ks','-profile:v',alpha?'4':'3','-threads','2',

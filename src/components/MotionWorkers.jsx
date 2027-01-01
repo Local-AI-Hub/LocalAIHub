@@ -59,7 +59,7 @@ export function MotionJob({id,load,setError}){
       <button type="button" onClick={apply}>Create editable copy</button>
       {copy?.id===id&&<p>{copy.file}</p>}</>}
     {report?.actor&&<><p>{report.actor} · {report.status} · {report.issueCount} measurements over limit</p>
-      {report.issues.map((r,i)=><p key={i}>Frame {r.frame} · {r.role} {r.metric} · {r.value.toFixed(3)} {r.unit} ({r.confidence})</p>)}
+      {report.issues.map((r,i)=><p key={i}>{r.actor} · Frame {r.frame} · {r.role} {r.metric} · {r.value.toFixed(3)} {r.unit} (limit {r.limit.toFixed(3)}, {r.confidence})</p>)}
       {report.unavailable.length>0&&<p>Unavailable · {report.unavailable.join(', ')}</p>}
       <p>{job.filePath}</p></>}
   </div>;
@@ -77,7 +77,7 @@ export function BlenderQA({selectionId,scene,actor,setError}){
   return <details><summary>Evaluate motion · {actor}</summary>
     <label>First frame<input type="number" className="store-input" value={start} onChange={e=>setStart(+e.target.value)}/></label>
     <label>Last frame<input type="number" className="store-input" value={end} onChange={e=>setEnd(+e.target.value)}/></label>
-    <p>Check support in meters. Replace plane with surface for a named object's XY plane. Optional map assigns bone names to roles. Use plants.left or plants.right for intentional contact ranges.</p>
+    <p>Check support in meters. Replace plane with surface for a named object's XY plane. Optional map assigns bone names to roles. Use plants.left or plants.right for intentional contact ranges. Add actors, heading, colliders, contacts, stationary props, references or intentional exceptions. See docs/motion-workers.md for examples.</p>
     <textarea rows={4} className="store-input w-full" value={options} onChange={e=>setOptions(e.target.value)}/>
     <button type="button" className="ghost-button" onClick={submit}>Run motion QA</button>
     <MotionJob {...{id,setError}}/>

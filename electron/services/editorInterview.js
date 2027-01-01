@@ -75,6 +75,54 @@ async function align(args,media,fps,temp){
   return {lengths,fps,a:matches[0],b:matches[1],method:args.method};
 }
 
+async function alignMany(args,media,fps,temp){
+  const ids=args.cameras;
+  if(!Array.isArray(ids)||ids.length<2||ids.length>12||new Set(ids).size!==ids.length)throw Error('Choose 2 to 12 different cameras.');
+  const items=[asset(media,args.recorder,'audio'),...ids.map(id=>asset(media,id,'video'))];
+  const meta=[];
+  for(const item of items)meta.push(await probe(item,fps));
+  const cameras=[];
+  if(args.method==='timecode'){
+    const labels=items.map((_,i)=>args.codes?.[i]||meta[i].code);
+    const drop=labels.find(Boolean)?.includes(';')||false;
+    const day=clock.decode(drop?'24:00:00;00':'24:00:00:00',fps,drop);
+    const starts=labels.map((v,i)=>{
+      if(!v&&!i&&Number.isFinite(meta[i].bwf)&&(drop||Number.isInteger(fps)))return Math.round(meta[i].bwf*fps);
+      if(!v||!args.codes?.[i]&&meta[i].rate&&Math.abs(meta[i].rate-fps)>.0001)throw Error('Provide matching timecodes for recorder and all cameras.');
+      const n=clock.decode(v,fps,drop);
+      if(n>=day)throw Error('Use timecodes inside one day.');
+      return n;
+    });
+    for(const n of starts.slice(1))cameras.push({offset:Math.round(((n-starts[0]+1.5*day)%day)-day/2),speed:1,reliable:true,driftAccepted:false});
+  }else if(args.method==='waveform'){
+    await fs.ensureDir(temp);
+    const dir=await fs.mkdtemp(path.join(temp,'sync-'));
+    try{
+      let master;
+      for(const [i,item] of items.entries()){
+        let bytes;
+        if(meta[i].audio){
+          const out=path.join(dir,'audio.raw');
+          await runCommand(resolveFfmpegPath(),['-v','error','-y','-nostdin','-protocol_whitelist','file,pipe','-i',item.filePath,'-t','300','-map','0:a:0','-ac','1','-ar','8000','-f','s16le',out],{timeoutMs:120000,errorMessage:'Cannot decode sync audio.'});
+          bytes=await fs.readFile(out);
+        }
+        if(!i)master=bytes;
+        else cameras.push(require('./interviewSync').drift(master,bytes,fps));
+      }
+    }finally{await fs.remove(dir);}
+  }else throw Error('Use timecode or waveform alignment.');
+  const tracks=[];
+  if(cameras.every(v=>v.reliable)){
+    const lead=Math.max(0,...cameras.map(v=>-v.offset));
+    tracks.push({kind:'narration',id:randomUUID(),name:'Continuous recorder',clips:[{id:randomUUID(),filePath:items[0].filePath,at:lead,inFrame:0,frames:meta[0].frames}]});
+    for(const [i,v] of cameras.entries()){
+      const frames=Math.floor(meta[i+1].frames/v.speed);
+      tracks.push({id:randomUUID(),kind:'picture',name:'Camera '+(i+1),audioMute:true,angleCuts:[{frame:0,visible:i===0}],
+        clips:[{id:randomUUID(),filePath:items[i+1].filePath,at:lead+v.offset,inFrame:0,frames,...(v.driftAccepted?{speed:v.speed}:{})}]});
+    }
+  }
+  return {cameras,tracks,fps,method:args.method};
+}
 async function append(t,op,media){
   const picture=t.tracks[0],fps=t.settings?.fps||30;
   if(picture.locked)throw Error('Unlock the picture track before appending the interview.');
@@ -149,4 +197,4 @@ async function checkConform(t){
     if(meta.frames<frames)throw Error('The replacement is too short for the interview or compound trims. Relink the full original.');
   }
 }
-module.exports={align,append,switchAngle,proxy,checkConform};
+module.exports={alignMany,align,append,switchAngle,proxy,checkConform};

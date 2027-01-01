@@ -6,6 +6,7 @@ function camera(clip,local){
 }
 function splitClip(track,selected,cutFrame,newId){
   const clip=selected.c;
+  if(clip.sampleEdit)throw Error('Clear sample edits before splitting this recording.');
   const n=cutFrame-selected.at;if(n<=0||n>=clip.frames)throw Error('Choose a frame inside the clip.');
   const cut={...clip,frames:n},tail={...clip,id:newId,inFrame:clip.inFrame+(clip.freeze?0:Math.round(n*(clip.speed||1))),frames:clip.frames-n};
   if(track.kind==='visual'){cut.end=camera(clip,n-1);tail.start=camera(clip,n);}
@@ -17,7 +18,7 @@ function splitClip(track,selected,cutFrame,newId){
     cut.fx=fx.slice(clip.fx,0,n);tail.fx=fx.slice(clip.fx,n,clip.frames);
     if(clip.fx.ramp)tail.inFrame=clip.inFrame+Math.floor(fx.offset(clip.fx.ramp,n));
   }
-  if(clip.grade?.secondary?.keys){
+  if(clip.grade?.secondary?.keys||clip.grade?.stack){
     const {slice}=require('./regionTrack.cjs');
     cut.grade=slice(clip.grade,0,n);tail.grade=slice(clip.grade,n,clip.frames);
   }
@@ -33,7 +34,13 @@ function splitClip(track,selected,cutFrame,newId){
 function rippleDelete(t,track,selected,newId){
   const clip=selected.c;
   const end=selected.at+clip.frames;
+  if(track.kind==='picture'){
+    for(const {tr} of precision.linked(t,clip.id))if(tr.locked)throw Error('Unlock linked audio before ripple deletion.');
+    return t.tracks.map(tr=>({...tr,clips:tr.clips.filter(c=>c!==clip&&c.syncId!==clip.id)
+      .map(c=>tr===track&&c.at>=end?{...c,at:c.at-clip.frames}:c)}));
+  }
   const tracks=t.tracks.map(tr=>{
+    if(tr.kind==='picture')return tr;
     if(tr.locked)return tr;
     if(tr.id===track.id && track.kind==='visual')return {...tr,clips:tr.clips.filter(c=>c.id!==clip.id)};
     if(tr.id!==track.id&&track.kind!=='visual')return tr;
@@ -75,6 +82,22 @@ function apply(recipe,op,newId,assets=[]){
     t.markers=markers.filter(m=>m.id!==id);
     if(op.kind==='setMarker')t.markers.push({id,name:op.name??current?.name,frame:op.frame??current?.frame});
     affected.add(id);
+  }else if(op.kind==='shiftTracks'){
+    const t=recipe.timeline;
+    if(!t||!Array.isArray(op.trackIds)||!op.trackIds.length||!Number.isInteger(op.frame)||op.frame<0||!Number.isInteger(op.delta))throw Error('Select timed tracks and enter a whole frame offset.');
+    for(const id of new Set(op.trackIds)){
+      const tr=t.tracks.find(v=>v.id===id);
+      if(!tr||tr.locked||tr.kind==='visual')throw Error('Choose unlocked timed tracks only.');
+      for(const {at,c} of timeline.positions(tr,t)){
+        if(at<op.frame)continue;
+        if(at+op.delta<0)throw Error('A shifted clip would begin before frame zero.');
+        if(c.syncId)c.syncOffset=(c.syncOffset||0)+op.delta;
+        else if(c.cutId)c.offset=(c.offset||0)+op.delta;
+        c.at=at+op.delta;affected.add(c.id);
+      }
+      for(const key of tr.angleCuts||[])if(key.frame>=op.frame)key.frame+=op.delta;
+      affected.add(id);
+    }
   }else if(op.kind==='setSyncOffset'){
     const tr=recipe.timeline?.tracks.find(tr=>tr.clips.some(c=>c.id===op.id)),c=tr?.clips.find(c=>c.id===op.id);
     if(!c?.syncId||tr.locked||!Number.isInteger(op.offset))throw Error('Choose a linked clip on an unlocked track and a whole frame offset.');
@@ -100,13 +123,13 @@ function apply(recipe,op,newId,assets=[]){
   }else if(op.kind==='patchTrack'){
     const tr=recipe.timeline?.tracks.find(t=>t.id===op.id);
     if(!tr||tr.locked)throw Error('Choose an unlocked track.');
-    patchFields(tr,op.patch,['bus','sound','volume','mute','solo','duck']);affected.add(tr.id);
+    patchFields(tr,op.patch,['sends','audioMute','bus','sound','volume','mute','solo','duck']);affected.add(tr.id);
   }else if(['patchLayer','moveLayer','duplicateLayer','deleteLayer'].includes(op.kind)){
     const layers=recipe.strokes;
     const i=layers?.findIndex(s=>s.id===op.id),layer=layers?.[i];
     if(!layer||layer.locked)throw Error('Choose an unlocked layer.');
     affected.add(layer.id);
-    if(op.kind==='patchLayer')patchFields(layer,op.patch,['color','width','points','opacity','hidden','rotation','scale','groupId','dashed','text','font','fontSize','outline','shadow','effects','layout','wrapWidth','align','lineSpacing','tracking','path','fill','noStroke','brush','pressures','warp','baseline','kerning','filters','clipped','atop','name','projectId']);
+    if(op.kind==='patchLayer')patchFields(layer,op.patch,['color','width','points','opacity','hidden','rotation','scale','groupId','dashed','text','font','fontSize','bold','italic','underline','strikeout','emphasis','runs','openType','paragraphSpacing','outline','shadow','effects','layout','wrapWidth','align','lineSpacing','tracking','path','fill','noStroke','brush','pressures','warp','baseline','kerning','filters','clipped','atop','name','projectId']);
     if(op.kind==='duplicateLayer'){
       const copy={...structuredClone(layer),id:op.newId||newId()};
       layers.splice(i+1,0,copy);affected.add(copy.id);
@@ -123,13 +146,14 @@ function apply(recipe,op,newId,assets=[]){
     const selected=timeline.positions(track,t).find(v=>v.c.id===op.id);
     const clip=selected.c;
     affected.add(track.id);affected.add(clip.id);
+    const oldFrames=clip.frames,oldIn=clip.inFrame;
     if(op.kind==='patchClip'){
-      patchFields(clip,op.patch,['sound','speed','freeze','fx','grade','correction','gainKeys','start','end','keys','transition','gain','fadeIn','fadeOut','loop','cutId','offset','text','color','fontSize']);
+      patchFields(clip,op.patch,['design','channels','sampleEdit','audioStream','timestampConform','sound','speed','freeze','fx','grade','correction','gainKeys','start','end','keys','transition','gain','fadeIn','fadeOut','loop','cutId','offset','text','color','fontSize']);
     }else if(op.kind==='splitClip'){
       const id=op.newId||newId();
       if(!Number.isInteger(op.frame))throw Error('Use a whole sequence frame for the split.');
       const frame=op.snap?snapFrame(t,op.frame,op.id):op.frame;
-      if(track.kind==='visual')precision.splitLinked(t,track,selected,frame,newId,splitClip,id);
+      if(['visual','picture'].includes(track.kind))precision.splitLinked(t,track,selected,frame,newId,splitClip,id);
       else{
         const parts=splitClip(track,selected,frame,id);
         if(clip.syncId)parts[1].syncOffset+=frame-selected.at;
@@ -137,6 +161,12 @@ function apply(recipe,op,newId,assets=[]){
       }
       affected.add(id);
     }else if(op.kind==='moveClip'){
+      if(op.trackId&&op.trackId!==track.id){
+        const dest=t.tracks.find(tr=>tr.id===op.trackId);
+        if(track.kind!=='picture'||dest?.kind!=='picture'||dest.locked)throw Error('Move between unlocked independent picture tracks.');
+        track.clips.splice(track.clips.indexOf(clip),1);
+        dest.clips.push(clip);affected.add(dest.id);
+      }
       if(track.kind==='visual'){
         if(!Number.isInteger(op.index)||op.index<0||op.index>=track.clips.length)throw Error('Choose a visual clip index.');
         track.clips.splice(track.clips.indexOf(clip),1);track.clips.splice(op.index,0,clip);
@@ -165,6 +195,20 @@ function apply(recipe,op,newId,assets=[]){
       }
       t.tracks=tracks;
     }else throw Error('Choose a supported clip or layer operation.');
+    if(track.kind==='picture'&&['trimClip','setSourceRange'].includes(op.kind)){
+      for(const {tr,c} of precision.linked(t,clip.id)){
+        // Only trims sharing the picture edges should move. Preserve intentional J/L cuts.
+        if(c.syncOffset!==0||c.frames!==oldFrames)continue;
+        if(tr.locked)throw Error('Unlock the linked track before trimming.');
+        const offset=c.inFrame+clip.inFrame-oldIn;
+        if(offset<0)throw Error('The trim would start before the linked recording.');
+        Object.assign(c,timeline.resizeClip(c,clip.frames),{inFrame:offset});affected.add(c.id);affected.add(tr.id);
+      }
+      if(op.ripple){
+        const delta=clip.frames-oldFrames;
+        for(const sibling of track.clips)if(sibling.at>=selected.at+oldFrames)sibling.at+=delta;
+      }
+    }
   }
   if(before){
     const after=placements(recipe.timeline);

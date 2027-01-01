@@ -96,6 +96,15 @@ async function verify(dir){
     await repair('patch',{sample:at(donor,y)});img=await render();
     assert(pixel(img,x,y)[0]>120);assert.deepEqual(pixel(img,74,35),[150,155,160,255]);
     await change('undo');
+    const untouched=doc.recipe;
+    await change('edit',{recipe:{...untouched,depth16:{working:'srgb',output:'srgb'}}});
+    await assert.rejects(repair('inpaint',{}),/8-bit AI repair/);
+    await change('edit',{recipe:{...doc.recipe,depth16:{...doc.recipe.depth16,aiPlate:true}}});
+    await repair('inpaint',{prompt:'isolated plate'});
+    assert.match(doc.recipe.strokes.at(-1).name,/8-bit sRGB/);
+    const deepCopy=await render();
+    assert.deepEqual(pixel(deepCopy,x,y),[20,160,240,255]);
+    await change('edit',{recipe:untouched});
     await repair('inpaint',{prompt:'repair the paper',strength:.7});
     assert.equal(received.prompt,'repair the paper');assert.equal(received.denoising_strength,.7);
     img=await render();assert.deepEqual(pixel(img,x,y),[20,160,240,255]);

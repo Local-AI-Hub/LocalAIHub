@@ -7,8 +7,10 @@ export default function CaptionTrack({track,change,frame,fps,total,seek,report,s
   const [outputs,setOutputs]=useState(null);
   const cues=track?.cues||[],index=Math.max(0,cues.findIndex(c=>c.id===selected)),cue=cues[index];
   const next=cues[index+1],style=track?.style||captions.defaults;
-  function update(items,appearance=style){
-    try{change(captions.validate({id:track?.id||newId(),style:appearance,cues:items}));}
+  const look={...captions.appearance,...style};
+  const changeStyle=(key,value)=>update(cues,{...style,[key]:value});
+  function update(items,appearance=style,fields={}){
+    try{change(captions.validate({...track,...fields,id:track?.id||newId(),style:appearance,cues:items}));}
     catch(e){report(e.message);}
   }
   const patch=fields=>update(cues.map(c=>c.id===cue.id?{...c,...fields}:c));
@@ -56,7 +58,13 @@ export default function CaptionTrack({track,change,frame,fps,total,seek,report,s
     <button onClick={()=>{const id=newId();update([...cues,{id,start:frame/fps,end:Math.min(total/fps,(frame+Math.round(fps))/fps),text:'Caption'}]);select(id);}}>Add cue</button></div>
     {cue&&<div className="flex flex-wrap items-center gap-3">
       <select aria-label="Caption cue" value={cue.id} onChange={e=>{select(e.target.value);setWord(1);}}>{cues.map(c=><option key={c.id} value={c.id}>{c.start.toFixed(2)} s · {c.text.slice(0,45)}</option>)}</select>
-      <textarea aria-label="Caption wording" className="store-input" key={cue.id+cue.text} defaultValue={cue.text} onBlur={e=>{if(e.target.value!==cue.text)patch({text:e.target.value});}}/>
+      <label>Language<input placeholder="en-US" defaultValue={track.language||''} key={track.id} onBlur={e=>update(cues,style,{language:e.target.value.trim()||undefined})}/></label>
+      {['burn','sidecar'].map(k=><label key={k}><input type="checkbox" checked={track[k]!==false} onChange={e=>update(cues,style,{[k]:e.target.checked})}/> Include in {k==='burn'?'burn-in':'sidecars'}</label>)}
+      <label>Speaker<input defaultValue={cue.speaker||''} key={cue.id} maxLength={80} onBlur={e=>patch({speaker:e.target.value})}/></label>
+      <label>Cue color<input type="color" value={cue.style?.color||style.color} onChange={e=>patch({style:{...cue.style,color:e.target.value}})}/></label>
+      <label>Cue weight<select value={cue.style?.weight??look.weight} onChange={e=>patch({style:{...cue.style,weight:+e.target.value}})}><option value={400}>Regular</option><option value={700}>Bold</option></select></label>
+      <button onClick={()=>patch({style:undefined})}>Use track style</button>
+      <textarea aria-label="Caption wording"  className="store-input" key={cue.id+cue.text} defaultValue={cue.text} onBlur={e=>{if(e.target.value!==cue.text)patch({text:e.target.value,words:e.target.value.trim().split(/\s+/).join(' ')===tokens.join(' ')?cue.words:[]});}}/>
       {['start','end'].map(k=><label key={k}>{k} {cue[k].toFixed(3)} s <input type="range" min={k==='start'?0:Math.floor(cue.start*fps)+1} max={k==='end'?Math.max(total,Math.ceil(cue.end*fps-1e-8)):Math.ceil(cue.end*fps-1e-8)-1} value={Math.round(cue[k]*fps)} onChange={e=>patch({[k]:+e.target.value/fps})}/></label>)}
       {tokens.length>1&&<><label>Split before <select value={word} onChange={e=>setWord(+e.target.value)}>{tokens.slice(1).map((v,i)=><option key={i} value={i+1}>{v}</option>)}</select></label>
       <button onClick={split}>{timed?'Split at word timing':'Split at playhead'}</button></>}
@@ -66,6 +74,14 @@ export default function CaptionTrack({track,change,frame,fps,total,seek,report,s
       <label>Size (%) <input type="number" min="1" max="18" value={style.size} onChange={e=>update(cues,{...style,size:+e.target.value})}/></label>
       <input aria-label="Caption color" type="color" value={style.color} onChange={e=>update(cues,{...style,color:e.target.value})}/>
       <select aria-label="Caption position" value={style.position} onChange={e=>update(cues,{...style,position:e.target.value})}>{['top','middle','bottom'].map(x=><option key={x}>{x}</option>)}</select>
+      <button onClick={()=>update(cues,{...style,weight:700,outline:.25,background:'#000000',backgroundOpacity:.68,padding:1,shadow:.2,marginX:6,marginY:6})}>Readable backing</button>
+      <button onClick={()=>update(cues,captions.defaults)}>Reset style</button>
+      <label>Weight<select value={look.weight} onChange={e=>changeStyle('weight',+e.target.value)}><option value="400">Regular</option><option value="700">Bold</option></select></label>
+      <label>Align<select value={look.align} onChange={e=>changeStyle('align',e.target.value)}>{['left','center','right'].map(x=><option key={x}>{x}</option>)}</select></label>
+      {['outlineColor','background','shadowColor'].map(k=><label key={k}>{k}<input type="color" value={look[k]} onChange={e=>changeStyle(k,e.target.value)}/></label>)}
+      {Object.entries(captions.ranges).map(([k,[min,max]])=><label key={k}>{({marginX:'Side margin',marginY:'Vertical margin',backgroundOpacity:'Backing opacity',shadowOpacity:'Shadow opacity'})[k]||k} {max===1?'(0-1)':'%'}
+        <input className="store-input w-20" type="number" min={min} max={max} step=".01" placeholder="Auto" value={look[k]??''} onChange={e=>changeStyle(k,e.target.value===''?undefined:+e.target.value)}/></label>)}
+      <small>Enter inserts a line break. Sizes use picture height, side margin uses width. Check the rendered frame for wrapping.</small>
     </div>}
   </section>;
 }

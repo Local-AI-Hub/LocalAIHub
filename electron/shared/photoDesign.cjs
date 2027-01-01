@@ -12,10 +12,12 @@ function color(c){
   if(typeof c!=='string'||!/^#[0-9a-f]{6}$/i.test(c))throw Error('Choose a six-digit fill color.');
   return c;
 }
-function brush(b){
+function brush(b={}){
   const {spacing,hardness,flow,pressure}={...defaults,...b};
   if(!['off','size','opacity','both'].includes(pressure))throw Error('Choose a brush pressure mode.');
-  return {spacing:range(spacing,.05,2,'dab spacing'),hardness:range(hardness,0,1,'hardness'),flow:range(flow,.01,1,'flow'),pressure};
+  const tip=b.tip??'round',paint=b.paint??'normal';
+  if(!['round','square'].includes(tip)||!['normal','smudge','mixer'].includes(paint))throw Error('Choose round or square and normal, smudge or mixer.');
+  return {...(b.tip||b.paint||b.angle!=null||b.aspect!=null?{tip,paint,angle:range(b.angle??0,-180,180,'tip angle'),aspect:range(b.aspect??1,.1,1,'tip aspect')}:{}),spacing:range(spacing,.05,2,'dab spacing'),hardness:range(hardness,0,1,'hardness'),flow:range(flow,.01,1,'flow'),pressure};
 }
 function preset(b={}){
   return {...brush(b),width:range(b.width,.001,.05,'brush width'),opacity:range(b.opacity,0,1,'brush opacity')};
@@ -67,17 +69,18 @@ function validate(s,shape){
   }
   if(s.warp){
     const {mode,points}=s.warp;
-    if(shape!=='image'||!['perspective','mesh'].includes(mode)||!Array.isArray(points)||points.length!==grid(mode).length||!points.every(cutout.point))
-      throw Error('Use a two by two perspective grid or three by three mesh on an image.');
-    const n=mode==='mesh'?3:2;
-    for(let y=0;y<n-1;y++)for(let x=0;x<n-1;x++){
+    const n=s.warp.columns??Math.sqrt(points?.length),rows=points?.length/n;
+    if(shape!=='image'||!['perspective','mesh'].includes(mode)||!Array.isArray(points)||
+      (mode==='mesh'?![n,rows].every(v=>Number.isInteger(v)&&v>=3&&v<=9):n!==2||rows!==2)||!points.every(cutout.point))
+      throw Error('Use a two by two perspective grid or mesh with 3 to 9 rows and columns.');
+    for(let y=0;y<rows-1;y++)for(let x=0;x<n-1;x++){
       const i=y*n+x,quad=[points[i],points[i+1],points[i+n+1],points[i+n]];
       quad.forEach(([ax,ay],j)=>{
         const [bx,by]=quad[(j+1)%4],[cx,cy]=quad[(j+2)%4];
         if((bx-ax)*(cy-ay)-(by-ay)*(cx-ax)<.00001)throw Error('Keep warp corners in order without folding the grid.');
       });
     }
-    out.warp={mode,points};
+    out.warp={mode,points,...(rows!==n?{columns:n}:{})};
   }
   return out;
 }

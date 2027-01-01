@@ -34,6 +34,7 @@ function paintLayer(strokes, width, height) {
 }
 
 async function renderMediaEdit(type, input, value, directory, signal, previewTime, compositeContext, isolatedPlate = false) {
+  const report={};
   const recipe = validateRecipe(type, value);
   const photo = type === 'photoEditor';
   if (!input?.filePath || !(photo ? ['image'] : ['image','video']).includes(input.kind)) throw new Error('Connect a supported visual input to the editor.');
@@ -42,7 +43,7 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
   if (!w || !h) throw new Error('The editor could not read the source dimensions.');
   const prefix = path.join(directory, type + '-' + randomUUID());
   const format = photo && previewTime === undefined ? recipe.delivery?.format || 'png' : 'png';
-  const outputPath = prefix + (photo ? (format==='jpeg'?'.jpg':'.'+format) : previewTime !== undefined ? '.png' : '.mp4');
+  const outputPath = prefix + (photo ? (format==='jpeg'?'.jpg':'.'+format) : previewTime !== undefined ? '.png' : recipe.delivery?.codec==='dnxhr'?'.mov':'.mp4');
   const adjustedPath=prefix+'-adjusted.pam';
   const styled=photo && recipe.strokes.some(s=>s.brush||s.shape||s.rotation||s.scale||s.hidden||s.opacity!=null);
   const layerPath = prefix + (styled?'-layers.png':'.pam');
@@ -50,7 +51,20 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
   let timeSeconds = 0;
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', '-protocol_whitelist', 'file,pipe'];
   try {
-    if (photo) {
+    if(photo&&recipe.depth16){
+      if(format!=='png'&&!recipe.depth16.deliveryCopy)throw Error('Enable 8-bit sRGB delivery copies or choose PNG, TIFF or linear EXR for 16-bit export.');
+      await fs.ensureDir(work);
+      const depth16=format!=='png'||previewTime!==undefined||compositeContext?.preview?{...recipe.depth16,output:'srgb'}:recipe.depth16;
+      const masterPath=format==='png'?outputPath:path.join(work,'delivery16.png');
+      await require('./photoHandoff').master({asset:input,recipe:{...recipe,depth16}},work,masterPath,w,h,'png',signal,()=>{},false,compositeContext);
+      if(format!=='png'){
+        const jpeg=format==='jpeg';
+        const options=jpeg?['-filter_complex','format=rgba,split[fg][bg];[bg]lutrgb=r=255:g=255:b=255:a=255[white];[white][fg]overlay=format=rgb','-q:v',String(Math.round(31-(recipe.delivery.quality-1)*29/99)),'-pix_fmt','yuvj444p']:['-c:v','libwebp','-quality',String(recipe.delivery.quality),'-pix_fmt','yuva420p'];
+        await runCommand(resolveFfmpegPath(),[...args,'-i',masterPath,...options,'-frames:v','1','-threads','1',outputPath],{signal,errorMessage:'Could not create the sRGB delivery copy.'});
+        const size=await probeVideoFile(outputPath);
+        await require('./photoProfile').tag(outputPath,size.width,size.height);
+      }
+    }else if (photo) {
       if(!photoLimits.fits(w,h))throw Error("Resize the photo to at most 16,384 pixels per side and 50.3 megapixels.");
       const color=require('./photoProfile');
       let sourcePath=await color.normalized(input.filePath,work,signal);
@@ -109,7 +123,9 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
           await require('./designPixels').prepare(layers,width,height,work,signal);
           await fs.writeJson(prefix+'.json',{width,height,layers});
           const script=await fs.readFile(path.join(__dirname,'paintEditorLayers.ps1'),'utf8');
-          await runCommand('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{signal,env:{HUB_PAINT_INPUT:prefix+'.json',HUB_PAINT_OUTPUT:layerPath},errorMessage:'Could not draw the photo layers.'});
+          const packed=require('zlib').gzipSync(script).toString('base64');
+          const loader="$z=[IO.Compression.GZipStream]::new([IO.MemoryStream]::new([Convert]::FromBase64String('"+packed+"')),[IO.Compression.CompressionMode]::Decompress); & ([scriptblock]::Create([IO.StreamReader]::new($z).ReadToEnd()))";
+          await runCommand('powershell.exe',['-NoProfile','-NonInteractive','-Sta','-EncodedCommand',Buffer.from(loader,'utf16le').toString('base64')],{signal,env:{HUB_PAINT_INPUT:prefix+'.json',HUB_PAINT_OUTPUT:layerPath},errorMessage:'Could not draw the photo layers.'});
         }else await fs.writeFile(layerPath,paintLayer(recipe.strokes,width,height));
         // The compositor requests a single full-canvas RGBA plate. Drawing
         // this onto a second fully transparent source adds a redundant
@@ -126,7 +142,7 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
       if(format==='webp')args.push('-c:v','libwebp','-quality',String(recipe.delivery.quality),'-pix_fmt','yuva420p');
       args.push('-frames:v', '1', '-threads', '1');
     } else if(recipe.timeline){
-      timeSeconds=await require('./editorSequenceRender').renderSequence(recipe.timeline,input,probe,outputPath,{signal,time:previewTime,delivery:previewTime===undefined?recipe.delivery:undefined});
+      timeSeconds=await require('./editorSequenceRender').renderSequence(recipe.timeline,input,probe,outputPath,{signal,report,time:previewTime,delivery:recipe.delivery});
     } else {
       const video = input.kind === 'video';
       const duration = video ? Math.min(recipe.duration, probe.durationSeconds - recipe.startSeconds) : recipe.duration;
@@ -150,13 +166,14 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
       args[args.indexOf('-vf') + 1] += ",select='eq(n," + frame + ")'";
       args.push('-frames:v', '1', '-threads', '1');
     }
-    if(!recipe.timeline) await runCommand(resolveFfmpegPath(), [...args, outputPath], { signal, errorMessage: 'The editor could not render this source. Check that the file is readable and the selected frames are inside it.', abortMessage:'Media edit cancelled.' });
-    if(photo){
+    if(!recipe.timeline&&!recipe.depth16) await runCommand(resolveFfmpegPath(), [...args, outputPath], { signal, errorMessage: 'The editor could not render this source. Check that the file is readable and the selected frames are inside it.', abortMessage:'Media edit cancelled.' });
+    if(photo&&!recipe.depth16){
       const size=format==='webp'?await probeVideoFile(outputPath):{};
       await require('./photoProfile').tag(outputPath,size.width,size.height);
     }
     const kind = photo || previewTime !== undefined ? 'image' : 'video';
     const artifact = await buildFileArtifact(outputPath, { kind, role:'generated', displayName: photo ? 'Edited photo' : 'Edited scene' });
+    if(report.loudness)artifact.loudness=report.loudness;
     artifact.mediaEdit = { type, recipe:validateRecipe(type,value), sourcePath: input.filePath, sourceKind: input.kind };
     return { outputs: { [kind]: artifact }, timeSeconds, destinationPath: outputPath, message: 'Saved ' + artifact.displayName + '.', preview: artifact.displayName };
   } catch (error) {
@@ -167,7 +184,8 @@ async function renderMediaEdit(type, input, value, directory, signal, previewTim
 async function previewEditor(run, review, args, inspectMedia) {
   const context = review.reviewContext;
   const result = await renderMediaEdit(context.editorType, review.artifact,
-    args.recipe ?? context.recipe, run.directories.artifactsDir, undefined, args.timeSeconds ?? 0);
+    args.recipe ?? context.recipe, run.directories.artifactsDir, run.signal, args.timeSeconds ?? 0,
+    run.preview?{cache:new Map(),parents:[],dir:run.directories.artifactsDir,storage:{bytes:0},preview:run.preview}:undefined);
   try {
     const preview = await inspectMedia({ id: review.requestId, outputPath: result.destinationPath, kind: 'image' }, { preview: true });
     return { ...preview, timeSeconds: result.timeSeconds };

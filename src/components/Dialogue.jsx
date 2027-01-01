@@ -17,6 +17,7 @@ async function finish(recording){
 const seconds=n=>n.toFixed(3)+' s';
 export default function Dialogue({clip,t,at,fps,request,seek,info,prepareRange}){
   const [query,search]=useState(''),[match,select]=useState(null),[partial,limit]=useState(false);
+  const [timing,setTiming]=useState('fit');
   const [text,write]=useState(''),[take,setTake]=useState(null),[fade,setFade]=useState(10);
   const [busy,working]=useState(false),[error,report]=useState(''),[review,show]=useState(null);
   const [retime,setRetime]=useState(false),[source,setSource]=useState(''),[mix,setMix]=useState('');
@@ -41,7 +42,7 @@ export default function Dialogue({clip,t,at,fps,request,seek,info,prepareRange})
     if(filePath){show(null);setTake({filePath,url:(await info(filePath)).url});}
   }
   function edit(operation){
-    const fields={operation,cueId:cue.id,crossfadeMs:fade,text,retimeWithWhisper:retime,
+    const fields={operation,timing:operation==='remove'?'ripple':timing,cueId:cue.id,crossfadeMs:fade,text,retimeWithWhisper:retime,
       ...partial&&{from:match.from,to:match.to}};
     const file=operation==='replace'?take.filePath:undefined;
     run(async()=>{const result=await send('review',fields,file);if(result)show({result,fields,file});});
@@ -84,10 +85,10 @@ export default function Dialogue({clip,t,at,fps,request,seek,info,prepareRange})
         })}>Audition mix · up to 30 s</button>
         {mix&&<video controls src={mix} className="max-h-48"/>}
         <div className="flex flex-wrap items-center gap-2">
-          <label>Crossfade (ms) <input className="w-20" type="number" min="0" max="500" value={fade} onChange={e=>setFade(Number(e.target.value))}/></label>
+          <label>Crossfade (ms) <input className="w-20" type="number" min="0" max="500" value={fade} onChange={e=>{show(null);setFade(Number(e.target.value))}}/></label>
           <button onClick={()=>edit('remove')}>Review cut</button>
         </div>
-        <label>Replacement line<textarea className="w-full" value={text} onChange={e=>write(e.target.value)}/></label>
+        <label>Replacement line<textarea className="w-full" value={text} onChange={e=>{show(null);write(e.target.value)}}/></label>
         <div className="flex flex-wrap gap-2">
           <button onClick={()=>run(async()=>load(await pick()))}>Choose audio</button>
           {!devices.length?<button onClick={()=>run(async()=>{
@@ -111,12 +112,18 @@ export default function Dialogue({clip,t,at,fps,request,seek,info,prepareRange})
         </div>
         {take&&<>
           <audio controls src={take.url} className="w-full"/>
-          <label><input type="checkbox" checked={retime} onChange={e=>setRetime(e.target.checked)}/> Use Whisper captions for this take instead of the entered line</label>
+          <label><input type="checkbox" checked={retime} onChange={e=>{show(null);setRetime(e.target.checked)}}/> Use Whisper captions for this take instead of the entered line</label>
+          <label>Take timing<select value={timing} onChange={e=>{show(null);setTiming(e.target.value)}}><option value="fit">Fit slot (preserve cuts and later sync)</option><option value="ripple">Ripple narration and captions</option></select></label>
           <button onClick={()=>edit('replace')}>Review replacement</button>
         </>}
         {review&&<div className="rounded bg-white/5 p-2">
           <p>{review.result.before} → {review.result.after||'Cut'}</p>
           <p>{seconds(review.result.sourceSeconds)} → {seconds(review.result.replacementSeconds)} · {review.result.crossfadeMs} ms fade · Net {seconds(review.result.delta)} · {review.result.moveFrames} frames</p>
+          <p>Picture, markers and other tracks stay fixed. {review.result.recordingSeconds>0&&('Recording '+seconds(review.result.recordingSeconds)+'. ')} {review.result.timing} at {review.result.tempo.toFixed(3)}x. {review.result.narrationChanges.length} later clips move. {review.result.cueCount} cue changes. {review.result.whisperOnApply?'Whisper will recalculate replacement cues on apply.':''}</p>
+          <details><summary>Timing changes (first 100 cues)</summary>
+            {review.result.narrationChanges.map(p=><div key={p.id}>Narration frame {p.from} to {p.to}</div>)}
+            {review.result.cueChanges.map(q=><div key={q.id}>{q.from?.map(seconds).join(' - ')||'New'} to {q.to?.map(seconds).join(' - ')||'Removed'}</div>)}
+          </details>
           {review.result.extendsPicture&&<p>Narration extends beyond the main picture.</p>}
           {clip.takes&&<p>This creates a new source. Undo to return to the previous take list.</p>}
           <button onClick={()=>run(async()=>{if(await send('apply',review.fields,review.file))show(null);})}>Apply edit</button>

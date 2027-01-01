@@ -76,6 +76,8 @@ async function blenderTool(){
     capabilities:{operations:['hub_blender','hub_studio_action','hub_worker_jobs'],headless:true}};
 }
 async function blender(args){
+  if(args.action==='motionReport')return jobs.motionPage(args);
+  if(['inspectGodot','convertGodot','readPlan'].includes(args.action))return jobs.walk(args);
   if(['clothBake','hairBake'].includes(args.action))return jobs.bake(args);
   if(args.action==='motionQA')return jobs.motion(args);
   const job=jobs.status();

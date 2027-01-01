@@ -48,8 +48,10 @@ async function verify(dir){
     const b=await fs.readFile(out.filePath);
     const big=action==='exportPsb',n=big?8:4;
     assert.equal(b.readUInt16BE(4),big?2:1);
-    assert.equal(b.readInt16BE(34+2*n),-3);
-    let p=36+2*n;
+    const section=34+b.readUInt32BE(30);
+    assert.equal(b.readUInt16BE(38),1039);
+    assert.equal(b.readInt16BE(section+2*n),-3);
+    let p=section+2+2*n;
     for(let i=0;i<3;i++){
       assert.equal(b.readUInt16BE(p+16),4);
       assert.deepEqual([0,1,2,3].map(j=>b.readInt16BE(p+18+j*(2+n))),[0,1,2,-1]);
@@ -64,7 +66,7 @@ async function verify(dir){
     for(const c of [17,34,51,255,136,68,34,255,136,68,34,255]){
       assert(b.subarray(p+2,p+770).equals(Buffer.alloc(768,c)));p+=770;
     }
-    const offset=34+n+(big?Number(b.readBigUInt64BE(34)):b.readUInt32BE(34));
+    const offset=section+n+(big?Number(b.readBigUInt64BE(section)):b.readUInt32BE(section));
     assert.equal(offset,p+4);
     assert.equal(b.readUInt16BE(offset),0);
     assert.equal(b.length,offset+2+4*768);

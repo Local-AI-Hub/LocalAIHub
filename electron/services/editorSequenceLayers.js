@@ -34,34 +34,67 @@ async function addLayers(t,stream,ctx){
   let count=0;
   for(const track of t.tracks.filter(tr=>layerTrack(tr.kind)))for(const c of track.clips){
     const tag='layer'+count++,local='(round(t*'+fps+')-'+c.at+')';
-    let i,chain;
+    let i,chain,sampling,meta;
     if(track.kind==='title'){
       const filename=tag+'.txt';
       await fs.writeFile(path.join(dir,filename),c.text);
       i=generated('color=c=black@0:s='+w+'x'+h+':r='+clock.text(fps)+',format=rgba',c.frames);
       chain="drawtext=textfile="+filename+":expansion=none:font=Arial:fontsize="+Math.round(h*c.fontSize)+":fontcolor="+c.color.replace('#','0x')+":x=(w-tw)/2:y=(h-th)/2";
+      if(c.design)chain=chain.replace('font=Arial','font='+c.design.font)+':box=1:boxcolor=0x'+c.design.box.slice(1)+'@'+c.design.opacity+':boxborderw='+Math.round(c.design.padding*h/100);
     }else{
-      i=input(c.filePath,c.inFrame,c.frames,image.test(c.filePath));
-      chain='fps='+clock.text(fps)+(c.correction?',eq=brightness='+c.correction.brightness+':contrast='+c.correction.contrast+':saturation='+c.correction.saturation:'')+',format=rgba,scale='+w+':'+h+':force_original_aspect_ratio=decrease';
+      const still=image.test(c.filePath);
+      if(!still)meta=await ctx.probeClip(c.filePath);
+      const conform=!still&&(c.timestampConform||meta.variableRate);
+      const ramp=c.fx?.ramp;
+      const needed=require('../shared/sourceFrames.cjs').consumed(c)+(ramp?3:c.freeze?2:0);
+      i=input(c.filePath,conform?0:c.inFrame,needed+(conform?c.inFrame:0),still);
+      sampling=conform?require('./videoTiming').conform(clock.text(fps),c.inFrame):'fps='+clock.text(fps);
+      if(ramp)sampling=(conform?sampling+',':'')+require('./editorFx').retime(ramp,fps,c.frames);
+      else if(c.freeze)sampling+=',trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop='+c.frames;
+      else if(c.speed)sampling+=',fps=fps='+clock.text(fps)+'/'+c.speed+':round=up,settb='+clock.base(fps)+',setpts=N,tpad=stop_mode=clone:stop=2';
+      chain=sampling+(c.correction?',eq=brightness='+c.correction.brightness+':contrast='+c.correction.contrast+':saturation='+c.correction.saturation:'')+',format=rgba,scale='+w+':'+h+':force_original_aspect_ratio=decrease';
     }
     const size=expression(c,'scale','n');
     if(high){
       const title=track.kind==='title';
-      chain=title?chain:'fps='+clock.text(fps);
-      if(managed)chain+=','+await require('./gradeTransform').gradeChain(title?{input:'srgb'}:c.grade,working,dir,c.fx,ctx.monitor);
+      chain=title?chain:sampling;
+      if(managed||meta?.displayPlate)chain+=','+await require('./gradeTransform').gradeChain(title?{input:'srgb'}:c.grade,working,dir,c.fx,ctx.monitor);
+      if(c.fx?.stabilize||c.fx?.lens)chain+=require('./editorFx').warp(c.fx);
       if(!title)chain+=',scale='+w+':'+h+(c.fx?.pin?require('./editorFx').warp(c.fx):':force_original_aspect_ratio=decrease');
+      if(ctx.display&&!managed&&!meta?.displayPlate)chain+=',scale=out_color_matrix=bt709:out_range=limited';
       chain+=',format='+high.format+high.transform(c,false);
     }
     if(!high&&keysOf(c).some(k=>k.opacity!==1)){
       chain+=",geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='alpha(X,Y)*("+expression(c,'opacity','N')+")':interpolation=nearest";
+    }
+    if(c.transition){
+      const {type,frames}=c.transition;
+      if(type==='fade')chain+=',fade=t=in:s=0:n='+frames+':alpha=1';
+      else{
+        const distance={wipeleft:'(W-X-.5)/W',wiperight:'(X+.5)/W',wipeup:'(H-Y-.5)/H',wipedown:'(Y+.5)/H'}[type];
+        const planes=high?['lum','cb','cr']:['r','g','b'];
+        chain+=',geq='+planes.map(p=>p+"='"+p+"(X,Y)'").join(':')+":a='alpha(X,Y)*lt("+distance+",N/"+frames+")':interpolation=nearest";
+      }
     }
     // Convert before the animated scale. A downstream format conversion can
     // resize every frame back to the dimensions negotiated on the first frame.
     chain+=",format="+(high?high.format:'yuva420p')+",scale=w='max(2,2*round(iw*("+size+")/2))':h=-2:eval=frame";
     filters.push('['+i+':v]'+chain+',setsar=1,settb='+clock.base(fps)+',setpts=PTS-STARTPTS+'+c.at+'['+tag+']');
     const out=tag+'out';
-    const overlay="overlay="+(high?'format=yuv444p10:':'')+"x='W*("+expression(c,'x',local)+")-w/2':y='H*("+expression(c,'y',local)+")-h/2':eof_action=pass:repeatlast=0:enable='between(round(t*"+fps+"),"+c.at+','+(c.at+c.frames-1)+")'";
-    if(high){
+    const gates=(track.angleCuts||[]).filter(k=>k.frame<c.at+c.frames);
+    const visible=gates.map((k,j)=>k.visible?'':"*(1-between(round(t*"+fps+"),"+k.frame+','+((gates[j+1]?.frame??c.at+c.frames)-1)+"))").join('');
+    const overlay="overlay="+(high?'format=yuv444p10:':'')+"x='W*("+expression(c,'x',local)+")-w/2':y='H*("+expression(c,'y',local)+")-h/2':eof_action=pass:repeatlast=0:enable='between(round(t*"+fps+"),"+c.at+','+(c.at+c.frames-1)+")"+visible+"'";
+    if(c.fx?.blend){
+      // Overlay onto the mode's identity color to retain animated placement,
+      // alpha, track gates and transition coverage before RGB blending.
+      const neutral=c.fx.blend==='multiply'?940:64;
+      const toRgb='scale=in_range=limited:out_range=full:in_color_matrix='+require('./gradeTransform').matrix(working)+',format=gbrap16le';
+      filters.push('['+stream+']split['+tag+'bg]['+tag+'base]',
+        '['+tag+'base]geq=lum='+neutral+':cb=512:cr=512:a=1023['+tag+'neutral]',
+        '['+tag+'neutral]['+tag+']'+overlay+','+toRgb+'['+tag+'paint]',
+        '['+tag+'bg]'+toRgb+'['+tag+'rgb]',
+        '['+tag+'rgb]['+tag+'paint]blend=all_mode='+c.fx.blend+':c3_opacity=1:c3_mode=normal,scale=in_range=full:out_range=limited:out_color_matrix='+require('./gradeTransform').matrix(working)+',format='+high.format+'['+out+']');
+    }else if(high){
       // FFmpeg's 10-bit overlay computes coverage correctly but darkens
       // straight RGB over transparency. Blend premultiplied color separately.
       const matte=factor=>'geq='+['lum','cb','cr'].map((plane,i)=>{

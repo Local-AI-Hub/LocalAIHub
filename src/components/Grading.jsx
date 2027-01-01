@@ -55,6 +55,7 @@ function Scopes({data}){
   return <div><canvas aria-label="Picture waveform, vectorscope and RGB parade" ref={canvas} width="480" height="480"/>
     <small>{data.space} · Frame {data.frame} · RGB averages {data.mean.map(v=>(v*100).toFixed(1)+'%').join(' / ')}</small></div>;
 }
+import FinishingStack from './FinishingStack';
 export default function Grading({info,clip,patch,frame,local,timeline,setColor,request}){
   const stream=info?.streams?.find(v=>v.codec_type==='video');
   const g=clip.grade||{},s=g.secondary,space=timeline.color||{working:'709',output:'709'};
@@ -88,14 +89,14 @@ export default function Grading({info,clip,patch,frame,local,timeline,setColor,r
     }catch(e){report(e.message);}finally{setBusy('');}
   }
   const slider=(key,name,min,max)=> <Slider name={name} min={min} max={max} value={s[key]} change={v=>mask({[key]:v})}/>;
-  return <details className="video-grade"><summary>Grading and picture scopes</summary>
+  return <details className="video-grade"><summary>Grading and picture scopes</summary><FinishingStack {...{clip,local,update,request}}/>
     <fieldset disabled={!!busy}>
       <button type="button" onClick={()=>run('scopes')}>Measure frame {frame}</button>
       {data&&<>{(data.frame!==frame||data.timeline!==timeline)&&<small>Previous measurement · refresh to update</small>}<Scopes data={data}/></>}
       {stream&&<small>Source · {[stream.pix_fmt,stream.color_primaries,stream.color_transfer,stream.color_space,stream.color_range].filter(Boolean).join(' · ')||'Untagged'}</small>}
       {stream?.color_transfer==='smpte2084'&&g.input!=='pq'&&<small role="alert">This source is tagged PQ. Select Rec.2020 PQ to interpret it as HDR.</small>}
       <label>Clip input <select value={g.input||'709'} onChange={e=>update({input:e.target.value})}>
-        <option value="709">Rec.709</option><option value="srgb">sRGB</option><option value="slog3">S-Log3 / S-Gamut3.Cine</option><option value="pq">Rec.2020 PQ</option>
+        <option value="709">Rec.709</option><option value="srgb">sRGB</option><option value="slog3">S-Log3 / S-Gamut3.Cine</option><option value="logc3">Log C3 EI 800 / AWG3</option><option value="vlog">V-Log / V-Gamut</option><option value="linear2020">Linear Rec.2020</option><option value="pq">Rec.2020 PQ</option>
       </select></label>
       <label>Input range <select value={g.range||'auto'} onChange={e=>update({range:e.target.value})}>
         <option value="auto">From media</option><option value="limited">Limited</option><option value="full">Full</option></select></label>
@@ -103,7 +104,7 @@ export default function Grading({info,clip,patch,frame,local,timeline,setColor,r
         <option value="709">Rec.709</option><option value="pq">Rec.2020 PQ</option></select></label>
       <label>Sequence output <select value={space.output} onChange={e=>setColor({...space,output:e.target.value})}>
         <option value="709">Rec.709</option>{space.working==='pq'&&<option value="pq">Rec.2020 PQ · ProRes</option>}</select></label>
-      {space.working==='pq'&&<small>Preview, PNG and H.264 use an SDR tone map. For PQ ProRes, select a sidecar if the timeline has captions.</small>}
+      {space.working==='pq'&&<small>Preview, PNG and H.264 use an SDR tone map. For PQ ProRes, choose clean picture or automatic with a sidecar.</small>}
       <div className="grade-wheels">{['lift','gamma','gain'].map(key=><Wheel key={key} name={key} value={g[key]} change={v=>update({[key]:v})}/>)}</div>
       <button type="button" onClick={()=>run('pickLut')}>Link 3D LUT (.cube)</button>
       {g.lut&&<><small>{g.lut.filePath}</small><Slider name="LUT mix" min={0} value={g.lut.intensity} change={intensity=>update({lut:{...g.lut,intensity}})}/>

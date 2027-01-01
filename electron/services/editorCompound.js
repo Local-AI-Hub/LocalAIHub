@@ -7,14 +7,21 @@ const {convert}=require('../shared/editorClock.cjs');
 const {probeVideoFile}=require('./mediaCompositionService');
 
 async function checkLinks(t,parent,read){
-  const active=new Set([parent]),done=new Set();
+  const active=new Set([parent]),done=new Set(),children=new Map();
   async function visit(sequence){
-    for(const c of sequence?.tracks[0].clips||[]){
-      const id=c.compound?.projectId;
-      if(!id||done.has(id))continue;
+    for(const c of sequence?.tracks.flatMap(tr=>tr.clips)||[]){
+      const id=c.nestedId||c.compound?.projectId;
+      if(!id)continue;
       if(active.has(id))throw Error('A compound cannot contain its own project, including through other sequences.');
+      if(!children.has(id))children.set(id,await read(id));
+      if(c.nestedId){
+        const linked=children.get(id),t=linked.working.sequence;
+        if(!linked.working.timelineRecipe||linked.draft||t.color?.output==='pq'||(sequence.settings?.fps||30)!==(t.settings?.fps||30))throw Error('Choose a saved SDR child timeline with the same frame rate.');
+        if(c.inFrame+c.frames>duration(t))throw Error('Shorten the placement to fit the live child sequence.');
+      }
+      if(done.has(id))continue;
       if(done.size+active.size>256)throw Error('Use fewer linked projects in this sequence.');
-      const child=await read(id);
+      const child=children.get(id);
       if(!child.working.timelineRecipe||child.draft)throw Error('Choose a saved timeline for the compound.');
       active.add(id);
       await visit(child.working.sequence);

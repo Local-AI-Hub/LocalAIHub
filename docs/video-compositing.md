@@ -12,7 +12,7 @@ Use a **Tracked mask** to limit coverage to a feathered ellipse or invert it to 
 
 Load the source at the playhead. Click a textured patch and adjust the radii. Track forward up to 32 frames at a time. The tracker matches a luminance template and stops on weak matches. Choose **Key position** to set a manual anchor. Once keys exist, adjusting X or Y replaces the position at the playhead. Move through the shot and check for drift. A clip can hold 64 keys per effect.
 
-On the main picture, **Stabilize shot** offsets camera translation relative to the chosen reference position. Pick a stationary feature in the scene. Strength blends the correction and crop zoom hides exposed edges. This does not correct camera roll, rolling shutter or lens distortion.
+On main and independent pictures, **Stabilize shot** offsets camera translation relative to the chosen reference position. Pick a stationary feature in the scene. Strength blends the correction and crop zoom hides exposed edges. This does not correct camera roll, rolling shutter or lens distortion.
 
 ## Replace a sign
 
@@ -24,7 +24,7 @@ Automatic pinning follows one normal-speed background shot at a time with sequen
 
 ## Change speed
 
-**Variable speed** replaces constant speed or freeze on the main picture. Set the speed at frame zero, move the playhead and adjust the slider to add keys. The graph interpolates speed linearly from 0.25× to 4× with up to 16 keys. The area under the curve determines how much source is used. Leave enough source after the in point. Clip length stays fixed. Splits carry the fractional source offset into the second clip.
+**Variable speed** replaces constant speed or freeze on main and independent pictures. Independent picture sound follows constant speed and is muted on freezes and ramps. Set the speed at frame zero, move the playhead and adjust the slider to add keys. The graph interpolates speed linearly from 0.25× to 4× with up to 16 keys. The area under the curve determines how much source is used. Leave enough source after the in point. Clip length stays fixed. Splits carry the fractional source offset into the second clip.
 
 Frame sampling is the default. The optical-flow option uses FFmpeg bidirectional block motion estimation and compensated interpolation at four times the sequence rate. It is CPU intensive and uses opaque 8-bit SDR processing. Use sampling for alpha, high precision, log, PQ, very small pictures or artifacts around cuts. Source audio on ramped clips is muted, including constant sections of a ramp. Separate narration, music and effects remain on the sequence clock.
 

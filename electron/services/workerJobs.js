@@ -2,7 +2,7 @@ const fs=require('fs-extra'),path=require('path'),crypto=require('crypto');
 const storage=require('./storageOperations');
 const safe=require('./pathSafetyService').assertNoReparsePointTraversal;
 const {shared}=require('./workerResources');
-const engines=['externalRender','studioRender','capture','cloth','hair','motionQC'];
+const engines=['externalRender','studioRender','capture','cloth','hair','motionQC','walkthrough'];
 const digest=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const live=new Set(['queued','running','canceling','publishing']);
 const uuid=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;

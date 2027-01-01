@@ -1,7 +1,7 @@
 const fs=require('fs/promises');
 const path=require('path');
 const {createHash}=require('crypto');
-const types={image:/\.(png|jpe?g|bmp|gif|tiff?|avif|webp)$/i,video:/\.(mp4|m4v|mov|mkv|avi|webm|wmv|mpe?g)$/i,audio:/\.(wav|mp3|m4a|aac|ogg|opus|flac|aiff?|wma)$/i};
+const types={image:/\.(png|jpe?g|bmp|gif|tiff?|avif|webp)$/i,video:/\.(mxf|mp4|m4v|mov|mkv|avi|webm|wmv|mpe?g)$/i,audio:/\.(wav|mp3|m4a|aac|ogg|opus|flac|aiff?|wma)$/i};
 const kind=file=>Object.keys(types).find(k=>types[k].test(file));
 function local(file){
   if(typeof file!=='string'||!path.isAbsolute(file)||/^[/\\]{2}/.test(file))throw Error('Choose an absolute local path.');
@@ -14,9 +14,9 @@ function derivedId(project,file){
 }
 function photoMattes(doc){
   if(doc.type!=='photoEditor')return [];
-  return [doc.layout?.selection,doc.layout?.sourceEffects?.mask,...(doc.layout?.sourceFilters||[]).map(f=>f.mask),
+  return [...Object.values(doc.layout?.groupEffects||{}).flatMap(f=>[f.mask,...(f.filters||[]).map(v=>v.mask)]),doc.layout?.selection,doc.layout?.sourceEffects?.mask,...(doc.layout?.sourceFilters||[]).map(f=>f.mask),
     ...(doc.layers||[]).flatMap(s=>[s.effects?.mask,...(s.filters||[]).map(f=>f.mask)])]
-    .filter(s=>s?.shape==='matte').concat(doc.layout?.alphaChannels||[]);
+    .flatMap(s=>[s,...(s?.combine||[]).map(v=>v.selection)]).filter(s=>s?.shape==='matte').concat(doc.layout?.alphaChannels||[]);
 }
 function inventory(doc){
   const byPath=new Map(),ids=new Set();
@@ -34,7 +34,7 @@ function inventory(doc){
   for(const [index,layer] of (doc.layers||[]).entries())if(layer.filePath)asset(layer.filePath).uses.push({kind:'layer',id:layer.id,index});
   for(const [index,matte] of photoMattes(doc).entries())asset(matte.filePath).uses.push({kind:'alpha',id:matte.name||'mask',index});
   for(const track of doc.sequence?.tracks||[])for(const [index,c] of track.clips.entries()){
-    if(track.kind==='title'||c.gap)continue;
+    if(track.kind==='title'||c.gap||c.nestedId)continue;
     if(c.multicam)asset(c.multicam.other.filePath);
     for(const take of c.takes||[])asset(take.filePath);
     asset(c.filePath||doc.asset.filePath,c.assetId).uses.push({kind:'clip',id:c.id,trackId:track.id,trackKind:track.kind,index});
@@ -45,7 +45,7 @@ function normalizedBin(doc){
   const assets=inventory(doc);
   doc.mediaBin=assets.filter(a=>a.id!==doc.asset.id).map(({id,filePath})=>({id,filePath}));
   const paths=new Map(assets.map(a=>[key(a.filePath),a.id]));
-  for(const track of doc.sequence?.tracks||[])for(const c of track.clips)if(track.kind!=='title'&&!c.gap)c.assetId=paths.get(key(c.filePath||doc.asset.filePath));
+  for(const track of doc.sequence?.tracks||[])for(const c of track.clips)if(track.kind!=='title'&&!c.gap&&!c.nestedId)c.assetId=paths.get(key(c.filePath||doc.asset.filePath));
 }
 async function inspect(doc){
   return Promise.all(inventory(doc).map(async a=>({...a,missing:!await fs.stat(a.filePath).then(s=>s.isFile(),()=>false)})));
@@ -90,15 +90,22 @@ async function change(doc,action,args){
     if(!moves.length)throw Error('No project assets use that original folder.');
   }
   const changes=new Map();
-  for(const [a,file] of moves){
+  // Validate a bounded batch before changing any reference.
+  for(let start=0;start<moves.length;start+=16)await Promise.all(moves.slice(start,start+16).map(async ([a,file])=>{
     if(a.uses.some(u=>u.kind==='alpha')&&path.extname(file).toLowerCase()!=='.png')throw Error('Relink an alpha channel to a grayscale PNG.');
     if(kind(file)!==a.kind||!await fs.stat(file).then(s=>s.isFile(),()=>false))throw Error('Missing or incompatible replacement: '+file);
     if(byPath.has(key(file))&&key(file)!==key(a.filePath))throw Error('The replacement is already a separate project asset.');
     changes.set(key(a.filePath),file);
-  }
+  }));
   for(const item of [doc.asset,...doc.mediaBin,...photoMattes(doc),...(doc.layers||[]),...(doc.sequence?.tracks||[]).flatMap(t=>t.clips.flatMap(c=>[c,...(c.takes||[]),...(c.multicam?[c.multicam.other]:[])]))]){
     if(item.filePath&&changes.has(key(item.filePath)))item.filePath=changes.get(key(item.filePath));
   }
 }
-module.exports={inspect,change,normalizedBin,requireDependencies};
+function matches(doc,media){
+  return Object.fromEntries((doc.smartBins||[]).map(q=>[q,media.filter(a=>{
+    const text=[a.kind,a.filePath,a.missing?'missing':'online',a.uses.length?'used':'unused',JSON.stringify(doc.camera?.[a.id]||{}),JSON.stringify(doc.production?.[a.id]||{})].join(' ').toLowerCase();
+    return q.toLowerCase().trim().split(/\s+/).every(token=>token==='used'?a.uses.length>0:text.includes(token));
+  }).map(a=>a.id)]));
+}
+module.exports={matches,inspect,change,normalizedBin,requireDependencies};
 

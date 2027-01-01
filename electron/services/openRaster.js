@@ -9,7 +9,7 @@ const {renderMediaEdit}=require('./mediaEditorService');
 const {resolveFfmpegPath,probeVideoFile}=require('./mediaCompositionService');
 const {runCommand}=require('./commandService');
 const xml=s=>String(s).replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]));
-const modes=['normal','multiply','screen','overlay','darken','lighten','src-atop'];
+const modes=[...require('../shared/layerEffects.cjs').modes,'src-atop'];
 function stackXml(nodes){
   return [...nodes].reverse().map(n=>{
     const attrs='name="'+xml(n.name)+'" opacity="'+n.opacity+'" composite-op="svg:'+(n.mode==='normal'?'src-over':n.mode)+
@@ -20,18 +20,33 @@ function stackXml(nodes){
 async function writeOra(doc,dir,target){
   const size=await probeVideoFile(doc.asset.filePath),w=size.rotated?size.height:size.width,h=size.rotated?size.width:size.height;
   const files=[];
-  const {pixels,layers}=await compose(renderMediaEdit,doc.asset,doc.recipe,w,h,dir,undefined,undefined,async data=>{
+  const deep=doc.recipe.depth16;
+  let bytesWritten=0;
+  async function save(file,data){
+    if(!deep)return png(file,data,w,h);
+    const raw=path.join(dir,'plate.raw');
+    try{
+      await fs.writeFile(raw,Buffer.from(data.buffer,data.byteOffset,data.byteLength));
+      await runCommand(resolveFfmpegPath(),['-v','error','-f','rawvideo','-pixel_format','rgba64le','-video_size',w+'x'+h,'-i',raw,'-frames:v','1','-pix_fmt','rgba64be','-threads','1',file],{errorMessage:'Could not encode the 16-bit OpenRaster layer.'});
+      await require('./photoProfile').tag(file,w,h,require('./photoICC').profile(deep.working).bytes);
+      const {size}=await fs.stat(file);
+      if(size>210*1024**2||(bytesWritten+=size)>1024**3)throw Error('Reduce layer sizes for OpenRaster interchange.');
+    }finally{await fs.remove(raw);}
+  }
+  async function emit(data){
     const file=path.join(dir,'layer-'+files.length+'.png'),src='data/'+path.basename(file);
-    await png(file,data,w,h);files.push({file,src});return {src};
-  });
+    await save(file,data);files.push({file,src});return {src};
+  }
+  emit.deep=!!deep;emit.groups=true;
+  const {pixels,layers}=await compose(renderMediaEdit,doc.asset,doc.recipe,w,h,dir,undefined,undefined,emit);
   const merged=path.join(dir,'merged.png'),thumb=path.join(dir,'thumbnail.png');
-  await png(merged,pixels,w,h);
+  await save(merged,pixels);
   await runCommand(resolveFfmpegPath(),['-v','error','-i',merged,'-vf',"scale=w='min(iw,256)':h='min(ih,256)':force_original_aspect_ratio=decrease",'-frames:v','1',thumb],{errorMessage:'Could not make the OpenRaster thumbnail.'});
   const archive=require('archiver')('zip',{store:true}),out=fs.createWriteStream(target,{flags:'wx'});
   const done=pipeline(archive,out);
   archive.on('warning',e=>archive.destroy(e));
   archive.append('image/openraster',{name:'mimetype',store:true});
-  archive.append('<?xml version="1.0" encoding="UTF-8"?><image version="0.0.3" w="'+w+'" h="'+h+'" name="'+xml(doc.name)+'"><stack>'+stackXml(layers)+'</stack></image>',{name:'stack.xml'});
+  archive.append('<?xml version="1.0" encoding="UTF-8"?><image version="0.0.3" w="'+w+'" h="'+h+'" name="'+xml(doc.name)+'"'+(deep?' hub-working="'+deep.working+'" hub-output="'+deep.output+'"':'')+'><stack>'+stackXml(layers)+'</stack></image>',{name:'stack.xml'});
   for(const {file,src} of files)archive.file(file,{name:src});
   archive.file(merged,{name:'mergedimage.png'});archive.file(thumb,{name:'Thumbnails/thumbnail.png'});
   await Promise.all([archive.finalize(),done]);
@@ -97,12 +112,12 @@ async function readOra(file,assetDir){
       if(total>1024**3)throw Error('The OpenRaster layer assets exceed 1 GB.');
       const filePath=path.join(assetDir,randomUUID()+'.png');
       await pipeline(await stream(src,210*1024**2),fs.createWriteStream(filePath,{flags:'wx'}));
-      const f=await fs.open(filePath,'r'),head=Buffer.alloc(24);
-      try{await fs.read(f,head,0,24,0);}finally{await fs.close(f);}
+      const f=await fs.open(filePath,'r'),head=Buffer.alloc(25);
+      try{await fs.read(f,head,0,25,0);}finally{await fs.close(f);}
       const width=head.readUInt32BE(16),height=head.readUInt32BE(20);
       if(!head.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex'))||!dimension(width)||!dimension(height)||!photoLimits.fits(width,height))
         throw Error('An OpenRaster layer is not a supported PNG image.');
-      const info={filePath,width,height};images.set(src,info);return info;
+      const info={filePath,width,height,deep:head[24]===16};images.set(src,info);return info;
     }
     async function document(stack,name){
       let source=blank,sourceOpacity=0;
@@ -135,6 +150,12 @@ async function readOra(file,assetDir){
       const id=randomUUID();documents.push({id,name:(name||'Composite').slice(0,200),source,recipe:{compositeLayers:true,sourceOpacity,strokes}});return id;
     }
     await document(root.children[0],root.name||path.parse(file).name);
+    if([...images.values()].some(img=>img.deep)){
+      const depth16={working:root['hub-working']||'srgb',output:root['hub-output']||'srgb'};
+      for(const doc of documents){
+        doc.recipe.depth16=depth16;
+      }
+    }
     return documents;
   }finally{zip.close();}
 }

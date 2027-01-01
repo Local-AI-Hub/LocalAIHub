@@ -27,7 +27,7 @@ async function selectionMask(doc,recipe,image,dir) {
   const selection=await hydrate(recipe.selection,dir);
   const owner=recipe.strokes.find(s=>s.id===recipe.selectionLayerId);
   // Color selections follow the pixels on which the selection was drawn.
-  const local=selection.shape==='color'||owner?await readPlane(await require('./photoProfile').normalized(owner?.filePath||doc.asset.filePath,dir),dir):image;
+  const local=selection.shape==='color'||selection.combine?.some(v=>v.selection.shape==='color')||owner?await readPlane(await require('./photoProfile').normalized(owner?.filePath||doc.asset.filePath,dir),dir):image;
   const mask=coverage(selection,local.width,local.height,local.pixels,0);
   if(!owner)return mask;
   const rgba=Buffer.alloc(mask.length*4,255);
@@ -98,6 +98,7 @@ async function prepareRepair(doc,recipe,options,dir,resolveTool) {
   if(selection&&!recipe.selection)throw Error('Make a selection in the photo editor first.');
   let tool;
   if(mode==='inpaint'){
+    if(recipe.depth16&&!recipe.depth16.aiPlate)throw Error('Enable 8-bit AI repair plates under Export before inpainting.');
     const status=await inpaintStatus(options.backend||'forge',resolveTool);
     if(!status.tool)throw Error(status.message);
     tool=status.tool;
@@ -105,8 +106,16 @@ async function prepareRepair(doc,recipe,options,dir,resolveTool) {
   const dimensions=await probeVideoFile(doc.asset.filePath);
   if(dimensions.width*dimensions.height>33554432)throw Error('Use a photo of up to 32 megapixels for repairs.');
   const sourceRecipe={...recipe,crop:fullCrop,canvasSize:undefined,imageSize:undefined,delivery:undefined};
-  const rendered=await renderMediaEdit('photoEditor',doc.asset,sourceRecipe,dir);
-  const image=await readPlane(rendered.destinationPath,dir);
+  const deep=mode==='inpaint'?null:recipe.depth16;
+  let image;
+  if(deep){
+    const [width,height]=dimensions.rotated?[dimensions.height,dimensions.width]:[dimensions.width,dimensions.height];
+    const {pixels}=await require('./photoCompositeService').compose(renderMediaEdit,doc.asset,sourceRecipe,width,height,dir);
+    image={width,height,pixels};
+  }else{
+    const rendered=await renderMediaEdit('photoEditor',doc.asset,recipe.depth16?{...sourceRecipe,depth16:{...recipe.depth16,output:'srgb'}}:sourceRecipe,dir);
+    image=await readPlane(rendered.destinationPath,dir);
+  }
   const mask=selection?await selectionMask(doc,recipe,image,dir):null;
   let rect,data;
   if(mode==='inpaint'){
@@ -115,8 +124,9 @@ async function prepareRepair(doc,recipe,options,dir,resolveTool) {
   }else{
     ({rect,data}=await renderBrushRepair(image,mask,options));
   }
-  const png=await encode(dir,data,rect.width,rect.height,'rgba');
-  return {png,layer:{id:randomUUID(),shape:'image',color:'#ffffff',width:.01,repairMode:mode,
+  const png=await encode(dir,deep?Buffer.from(data.buffer,data.byteOffset,data.byteLength):data,rect.width,rect.height,deep?'rgba64le':'rgba');
+  if(deep)await require('./photoProfile').tag(png,rect.width,rect.height,require('./photoICC').profile(deep.working).bytes);
+  return {png,layer:{id:randomUUID(),shape:'image',color:'#ffffff',width:.01,repairMode:mode,...(mode==='inpaint'&&recipe.depth16?{name:'AI repair (8-bit sRGB)'}:{}),
     points:[[rect.left/image.width,rect.top/image.height],[(rect.left+rect.width)/image.width,(rect.top+rect.height)/image.height]]}};
 }
 async function selectionPreview(doc,recipe,tempRoot){

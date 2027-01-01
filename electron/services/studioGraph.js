@@ -87,6 +87,13 @@ async function execute({node,input,dir,signal,progress,review}){
   const result=await require('./motionWorkers').wait(job,signal,progress);
   return finish({file:await buildFileArtifact(result.filePath,{kind:'file'}),report:asReport(result.artifact.summary)},'Evaluated motion QA · '+result.artifact.summary.status);
  }
+ if(type==='blenderWalkthrough'){
+  const inspect=c.task==='inspect';
+  const job=await stage.blender({action:inspect?'inspectGodot':'convertGodot',filePath:c.filePath,scene:c.scene,frame:c.frame,trusted:c.trusted,plan:extra});
+  const result=await require('./motionWorkers').wait(job,signal,progress);
+  const details=inspect?await stage.blender({action:'readPlan',jobId:job.id}):result.artifact.summary;
+  return finish({file:await buildFileArtifact(result.filePath,{kind:'file'}),report:asReport({jobId:job.id,...details})},result.message);
+ }
  if(type==='godotProject'){
   const app=await require('./godotService').discover(require('./configService').getAppPaths());
   const assets=Object.fromEntries(['model','texture','audio'].map(k=>[k,input(k)?.filePath]));

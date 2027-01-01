@@ -62,7 +62,7 @@ function Placement({mode,c,local,request,update,t}){
     <small role="status">{busy?'Reading footage…':notice||(!inside?'Move the playhead inside this clip.':'Adjust a point at the playhead to correct the track.')}</small>
   </fieldset>;
 }
-export default function VideoEffects({clip:c,visual,patch,local,request,t}){
+export default function VideoEffects({clip:c,visual,picture,patch,local,request,t}){
   const fx=c.fx||{},r=fx.ramp,at=Math.max(0,Math.min(c.frames-1,local));
   function set(k,v){
     const next={...fx,[k]:v};
@@ -79,7 +79,7 @@ export default function VideoEffects({clip:c,visual,patch,local,request,t}){
       {slider('key','tolerance','Tolerance')}{slider('key','softness','Edge softness')}{slider('key','spill','Spill removal')}
       {check('key','matte','Preview matte')}
     </>}
-    {['mask',visual?'stabilize':'pin'].map(mode=><React.Fragment key={mode}>
+    {(picture?['mask','stabilize','pin']:['mask',visual?'stabilize':'pin']).map(mode=><React.Fragment key={mode}>
       {toggle(mode,{mask:'Tracked mask',stabilize:'Stabilize shot',pin:'Four-corner pin'}[mode])}
       {fx[mode]&&<>
         <Placement mode={mode} c={c} t={t} local={local} request={request} update={v=>update(mode,v)}/>
@@ -87,7 +87,7 @@ export default function VideoEffects({clip:c,visual,patch,local,request,t}){
         {mode==='stabilize'&&<>{slider(mode,'crop','Crop zoom',1,2)}{slider(mode,'strength','Strength')}<small>Raise crop zoom if edges appear.</small></>}
       </>}
     </React.Fragment>)}
-    {visual&&toggle('ramp','Variable speed')}
+    {(visual||picture)&&toggle('ramp','Variable speed')}
     {r&&<>
       <small>Source audio muted. Separate tracks keep their timing. Uses {fxMath.offset(r,c.frames).toFixed(2)} source frames.</small>
       <Slider name={'Frame '+at+' ×'} min={.25} max={4} step={.05} value={fxMath.speed(r,at)} change={speed=>update('ramp',{keys:[...r.keys.filter(k=>k.frame!==at),{frame:at,speed}].sort((a,b)=>a.frame-b.frame)})}/>

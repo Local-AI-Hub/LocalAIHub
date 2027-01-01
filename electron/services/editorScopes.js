@@ -28,6 +28,14 @@ function measure(bytes,{width,height,pq}){
 }
 async function inspect(doc,args,root){
   const t=doc.sequence;
+  if(args.action==='match'){
+    const clean={...doc,sequence:{...t,captions:undefined,subtitleTracks:undefined}};
+    const measureAt=frame=>inspect(clean,{action:'scopes',frame},root);
+    const source=await measureAt(args.frame),reference=await measureAt(args.referenceFrame);
+    if(source.mean.some(v=>v<.01)||reference.mean.some(v=>v<.01))throw Error('Choose shots with measurable signal in all channels.');
+    const gain=source.mean.map((v,i)=>Math.max(-1,Math.min(1,Math.log2(reference.mean[i]/v))));
+    return {source:source.mean,reference:reference.mean,gain,space:source.space};
+  }
   await fs.ensureDir(root);
   const dir=await fs.mkdtemp(path.join(root,'grade-'));
   try{

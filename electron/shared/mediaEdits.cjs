@@ -19,8 +19,26 @@ function validateRecipe(type, value = {}) {
     if(recipe.delivery){
       const {startFrame,endFrame,width,height,fps}=recipe.delivery;
       if(!recipe.timeline)throw Error('Open a timeline to choose video delivery settings.');
+      const d=recipe.delivery;
+      if(d.codec){
+        if(!['hevc','dnxhr','h264'].includes(d.codec))throw Error('Choose HEVC, DNxHR or H.264.');
+        delivery.codec=d.codec;
+      }
+      if(d.burnIn!=null){
+        if(typeof d.burnIn!=='boolean')throw Error('Choose whether to burn captions into picture.');
+        delivery.burnIn=d.burnIn;
+      }
+      for(const [k,min,max] of [['crf',0,40],['audioKbps',64,320]])if(d[k]!=null){
+        if(!Number.isInteger(d[k]))throw Error('Use whole numbers for delivery quality.');
+        delivery[k]=number(d[k],min,max,k);
+      }
+      if(d.loudness!=null){
+        const {mode,target=-16,peak=-1}=d.loudness;
+        if(!['measure','normalize'].includes(mode))throw Error('Choose measure or normalize for loudness.');
+        delivery.loudness={mode,target:number(target,-36,-8,'LUFS target'),peak:number(peak,-9,0,'true peak limit')};
+      }
       if(recipe.delivery.captionSidecar){
-        if(!['srt','vtt'].includes(recipe.delivery.captionSidecar))throw Error('Choose SRT or WebVTT captions.');
+        if(!['srt','vtt','both'].includes(recipe.delivery.captionSidecar))throw Error('Choose SRT or WebVTT captions.');
         delivery.captionSidecar=recipe.delivery.captionSidecar;
       }
       const total=timeline.duration(sequence);
@@ -61,7 +79,10 @@ function validateRecipe(type, value = {}) {
     if(stroke.filters)extra.filters=require('./photoComposite.cjs').stack(stroke.filters);
     if(stroke.clipped)extra.clipped=true;
     if(stroke.atop)extra.atop=true;
-    if(shape!=='image'&&stroke.effects?.blend)extra.effects=require('./layerEffects.cjs').effects({blend:stroke.effects.blend});
+    if(shape!=='image'&&stroke.effects){
+      extra.effects=require('./layerEffects.cjs').effects(stroke.effects);
+      if(shape==='adjustment'&&require('./photoComposite.cjs').styled(extra.effects))throw Error('Apply layer styles to a pixel, drawing or group instead of an adjustment.');
+    }
     if(stroke.layout)extra.layout=require('./photoLayout.cjs').validate(stroke.layout);
     if(stroke.opacity!=null)extra.opacity=number(stroke.opacity,0,1,'layer opacity');
     if(stroke.groupId){
@@ -81,6 +102,33 @@ function validateRecipe(type, value = {}) {
       if(stroke.effects)extra.effects=require('./layerEffects.cjs').effects(stroke.effects);
     }
     if(shape==='text'){
+      for(const k of ['bold','italic','underline','strikeout'])if(stroke[k]!=null){
+        if(typeof stroke[k]!=='boolean')throw Error('Use on or off for text styles.');
+        extra[k]=stroke[k];
+      }
+      if(stroke.runs||stroke.openType){
+        if(stroke.path||stroke.emphasis||stroke.kerning||stroke.tracking||stroke.outline||stroke.shadow||stroke.paragraphSpacing)
+          throw Error('Use plain frame text without path, emphasis, outline, shadow or manual spacing for OpenType.');
+        const ot=stroke.openType||{};
+        extra.openType={ligatures:ot.ligatures!==false,kerning:ot.kerning!==false,smallCaps:!!ot.smallCaps,tabular:!!ot.tabular};
+        if(stroke.runs){
+          if(!Array.isArray(stroke.runs)||stroke.runs.length>64)throw Error('Use up to 64 styled text ranges.');
+          let last=0;
+          extra.runs=stroke.runs.map(r=>{
+            if(!Number.isInteger(r.start)||!Number.isInteger(r.end)||r.start<last||r.end<=r.start||r.end>stroke.text.length||!/^#[a-f0-9]{6}$/i.test(r.color??stroke.color))throw Error('Use ordered non-overlapping text ranges with hex colors.');
+            last=r.end;
+            return {start:r.start,end:r.end,color:r.color??stroke.color,bold:!!r.bold,italic:!!r.italic,underline:!!r.underline,scale:number(r.scale??1,.2,4,'run size')};
+          });
+        }
+      }
+      if(stroke.emphasis!=null){
+        const {word,color,bold=false,italic=false}=stroke.emphasis;
+        if(typeof word!=='string'||!word||word.length>100||/\s/.test(word)||!/^#[a-f0-9]{6}$/i.test(color)||typeof bold!=='boolean'||typeof italic!=='boolean')
+          throw Error('Use one highlight word and a hex color.');
+        if(stroke.path||stroke.tracking||stroke.kerning?.some(Boolean))throw Error('Clear word emphasis before using path text, tracking or manual kerning.');
+        extra.emphasis={word,color,bold,italic};
+      }
+      if(stroke.paragraphSpacing!=null)extra.paragraphSpacing=number(stroke.paragraphSpacing,0,1024,'paragraph spacing');
       for(const [key,min,max] of [['wrapWidth',1,32768],['lineSpacing',.25,8],['tracking',-20,200]])if(stroke[key]!=null)extra[key]=number(stroke[key],min,max,key);
       if(stroke.align){if(!['left','center','right'].includes(stroke.align))throw Error('Choose a paragraph alignment.');extra.align=stroke.align;}
       for(const key of ['outline','shadow'])if(stroke[key]){
@@ -96,6 +144,43 @@ function validateRecipe(type, value = {}) {
       points: stroke.points.map(p => [unit(p?.[0], 'point'), unit(p?.[1], 'point')]) };
   });
   const layout={};
+  if(recipe.variants){
+    if(!Array.isArray(recipe.variants)||recipe.variants.length>32)throw Error('Keep up to 32 artboards or layer comps.');
+    layout.variants=recipe.variants.map(v=>{
+      if(typeof v?.name!=='string'||!v.name.trim()||v.name.length>80)throw Error('Name each variant in 80 characters or less.');
+      const entry={name:v.name};
+      if(v.crop)entry.crop=validateRecipe('photoEditor',{crop:v.crop}).crop;
+      if(v.layers){
+        if(!Array.isArray(v.layers)||v.layers.length>256)throw Error('Use up to 256 comp entries.');
+        entry.layers=v.layers.map(l=>{
+          if(typeof l.id!=='string'||!l.id||l.id.length>128)throw Error('Capture a saved layer ID.');
+          return {id:l.id,hidden:!!l.hidden,opacity:unit(l.opacity??1,'opacity')};
+        });
+      }
+      return entry;
+    });
+  }
+  if(recipe.depth16!=null){
+    const {working,output}=recipe.depth16;
+    if(![working,output].every(v=>['srgb','linear','p3'].includes(v)))throw Error('Choose sRGB, linear sRGB or Display P3 for both profiles.');
+    layout.depth16={working,output,...(recipe.depth16.deliveryCopy===true?{deliveryCopy:true}:{}),...(recipe.depth16.aiPlate===true?{aiPlate:true}:{}),...(recipe.depth16.photoshop16===true?{photoshop16:true}:{}),...(recipe.depth16.drawingPlates===true?{drawingPlates:true}:{})};
+  }
+  if(recipe.groupEffects!=null){
+    if(typeof recipe.groupEffects!=='object'||Array.isArray(recipe.groupEffects))throw Error('Use group IDs for group effects.');
+    const groups={};
+    for(const [id,fx] of Object.entries(recipe.groupEffects)){
+      if(!require('./photoComposite.cjs').uuid.test(id)||!fx||typeof fx!=='object')throw Error('Choose an existing layer group.');
+      groups[id]={...require('./layerEffects.cjs').effects(fx),opacity:unit(fx.opacity??1,'group opacity')};
+      if(typeof fx.name==='string')groups[id].name=fx.name.slice(0,200);
+      if(fx.parentId!=null){
+        if(!require('./photoComposite.cjs').uuid.test(fx.parentId))throw Error('Choose a parent group by UUID.');
+        groups[id].parentId=fx.parentId;
+      }
+      if(fx.filters)groups[id].filters=require('./photoComposite.cjs').stack(fx.filters);
+    }
+    require('./photoGroups.cjs').validate(strokes,groups);
+    if(Object.keys(groups).length)layout.groupEffects=groups;
+  }
   if(recipe.compositeLayers)layout.compositeLayers=true;
   if(recipe.sourceFilters)layout.sourceFilters=require('./photoComposite.cjs').stack(recipe.sourceFilters);
   if(recipe.cutoutPaths){

@@ -2751,6 +2751,8 @@ function registerIpcHandlers() {
     if(blenderJobs.inUse() && !(args.action==='render'&&args.queue) && ['disconnect','link','detect','install','inspect','render'].includes(args.action))
       throw Error('Finish or cancel the current Blender job first.');
     if(['clothBake','hairBake'].includes(args.action))return blenderJobs.bake(args);
+    if(args.action==='motionReport')return blenderJobs.motionPage(args);
+    if(['inspectGodot','convertGodot','readPlan'].includes(args.action))return blenderJobs.walk(args);
     if(args.action==='motionQA')return blenderJobs.motion(args);
     if(args.action==='job')return blenderJobs.status();
     if(args.action==='cancel'){
@@ -2954,7 +2956,11 @@ function registerIpcHandlers() {
       'This Rec.2020 PQ master flattens layers and effects. Use a sidecar for captions. No mastering display or content light metadata is written.'):masterNote;
     const answer=await dialog.showMessageBox(win,{type:'info',message:'Export to a new subfolder?',
       detail:format==='repair'?'Copy the selected audio to a floating-point WAV for external repair. Keep the original start and duration.':
-        format==='stems'?'Export the applied range as three aligned stereo WAVs plus a reference after bus faders and ducking, before the master limiter.':
+        format==='poly'?'Interleave selected stereo buses as discrete float channels and include stems.':
+        format==='portable'?'Copy referenced source media beside an editable OTIO file. Check available disk space.':
+        format==='exr'?'Export normalized SDR display values in float EXR with separate PCM.':
+        format==='mxf'?'Export an SDR DNxHR HQX MXF with stereo PCM.':
+        format==='stems'?'Export the applied range as aligned stereo WAVs plus a reference after bus faders and ducking, before the master limiter.':
         format==='otio'?exchangeNote:videoNote+' Applied export settings control range, size, rate and caption sidecars. Allow extra disk space for large masters.',
       buttons:['Choose folder','Cancel'],defaultId:0,cancelId:1});
     if(answer.response!==0)return {canceled:true};
@@ -2980,7 +2986,7 @@ function registerIpcHandlers() {
     return editorProjects.exportOra(args,/\.ora$/i.test(chosen.filePath)?chosen.filePath:chosen.filePath+'.ora');
   },'Could not export this layered document.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:pickOra',event=>withPlainEnglishErrors(async()=>{
-    const chosen=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Open layered document',properties:['openFile'],filters:[{name:'OpenRaster',extensions:['ora']}]});
+    const chosen=await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender),{title:'Open layered document',properties:['openFile'],filters:[{name:'Layered image',extensions:['ora','psd','psb']}]});
     return {filePath:chosen.filePaths[0]};
   },'Could not open the layered document picker.',{refreshMode:'none'}));
   ipcMain.handle('editor-projects:exportAlpha', (event, {projectId, revision, name}) =>

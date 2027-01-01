@@ -1,7 +1,9 @@
 import React,{useState} from 'react';
+import {DataField} from './FinishingStack';
 import sound from '../../electron/shared/editorSound.cjs';
 
-const groups=[
+const groups=[['Stereo balance',['pan','Left / right']],
+  ['Noise gate',['gate','Threshold dB']],['Low-pass',['lowpass','Cutoff Hz']],['Stereo width',['width','Width']],
   ['High-pass',['highpass','Cutoff Hz']],['Remove hum',['hum','Mains Hz']],
   ['Spectral denoise',['noise','Reduction dB'],['floor','Noise floor dB']],
   ['Equalizer',['bass','Low shelf dB'],['mid','Mid dB'],['frequency','Center Hz'],['treble','High shelf dB']],
@@ -22,24 +24,33 @@ export function Inserts({value={},patch}){
       {enabled&&params.map(([k,label])=>{
         const [min,max,initial]=sound.controls[k],v=value[k]??initial;
         return <label className="flex items-center justify-between gap-2" key={k}>{label}
-          <input type="range" min={min} max={max} step={k==='hum'?10:k==='ratio'?0.5:1} value={v}
+          <input type="range" min={min} max={max} step={['width','pan'].includes(k)?.01:k==='hum'?10:k==='ratio'?0.5:1} value={v}
             onChange={e=>change({...value,[k]:+e.target.value})}/><output>{v}</output></label>;
       })}</div>;
     })}
     <button onClick={()=>change({})}>Reset processing</button>
   </details>;
 }
-export function Routing({track,patch}){
+export function Routing({track,patch,buses}){
   return <><label>Output bus <select value={sound.route(track)} onChange={e=>patch({bus:e.target.value})}>
-    {sound.buses.map(name=><option key={name}>{name}</option>)}</select></label>
+    {sound.names(buses).map(name=><option key={name}>{name}</option>)}</select></label>
+    {sound.names(buses).filter(b=>b!==sound.route(track)).map(b=><label key={b}>Send to {b}
+      <input type="range" min="0" max="2" step=".01" value={track.sends?.[b]??0} onChange={e=>patch({sends:{...track.sends,[b]:+e.target.value}})}/>{track.sends?.[b]??0}
+    </label>)}
     <Inserts value={track.sound} patch={patch}/></>;
 }
 export function BusMixer({value={},onChange}){
+  const [name,setName]=useState("aux_voice");
   return <details><summary>Sound buses</summary>
-    {sound.buses.map(name=>{
+    <input aria-label="Bus name" value={name} onChange={e=>setName(e.target.value)}/>
+    <button onClick={()=>{
+      if(name)try{const next={...value,[name]:value[name]||{}};onChange(sound.busMix(next));}catch(e){window.alert(e.message);}
+    }}>Add bus</button>
+    {sound.names(value).map(name=>{
       const bus=value[name]||{};
       const update=fields=>onChange({...value,[name]:{...bus,...fields}});
-      return <fieldset key={name}><legend>{name}</legend>
+      return <fieldset key={name}><legend>{name}</legend><Inserts value={bus.sound} patch={update}/>
+        <DataField label='Automation at 48 kHz [{ "sample":0, "gain":1 }]' value={bus.automation||[]} change={automation=>{sound.busMix({[name]:{automation}});update({automation});}}/>
         <label>Level <input type="range" min="0" max="4" step=".01" value={bus.volume??1} onChange={e=>update({volume:+e.target.value})}/> {Math.round((bus.volume??1)*100)}%</label>
         {['mute','solo'].map(k=><label key={k}><input type="checkbox" checked={!!bus[k]} onChange={e=>update({[k]:e.target.checked})}/> {k}</label>)}
       </fieldset>;

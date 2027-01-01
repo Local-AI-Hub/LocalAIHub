@@ -13,7 +13,7 @@ function requestTimeout(method,params) {
   if(method==='hub_performance_view'||method==='hub_performance_edit')return 300000;
   if(method==='hub_editor_interview')return 15*60*1000;
   if(method==='hub_editor_grading')return 180000;
-  if(method==='hub_editor_update' && ['repair','developRaw','proofCmyk','exportProRes','exportProResAlpha','exportPngSequence','appendCompound','refreshCompound','exportRepairCopy','shotBoard','production','packageProject','footage','dialogue','reviewAudioTake','importAudioTake','exportStems','exportOtio','exportOra','exportPsd','exportPsb','exportTiff','exportExr'].includes(params?.action))return 15*60*1000;
+  if(method==='hub_editor_update' && ['repair','developRaw','proofCmyk','exportProRes','exportProResAlpha','exportPngSequence','appendCompound','refreshCompound','exportRepairCopy','shotBoard','production','packageProject','footage','dialogue','reviewAudioTake','importAudioTake','exportStems','exportOtio','exportPortableOtio','exportMxf','exportExrSequence','exportPolyWave','importSequence','indexCamera','smartBins','exportVariants','exportOra','exportPsd','exportPsb','exportTiff','exportExr'].includes(params?.action))return 15*60*1000;
   if(method==='hub_editor_update' && params?.action==='cutout')return 240000;
   return method === 'hub_editor_audition' || method === 'hub_model_search' ? 120000 : 30000;
 }

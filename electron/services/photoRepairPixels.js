@@ -102,7 +102,7 @@ function sampleRepair(image,mask,rect,options) {
   const dx=spot?0:Math.round((options.sample[0]-anchor[0])*(w-1));
   const dy=spot?0:Math.round((options.sample[1]-anchor[1])*(h-1));
   const donors=spot?spotDonors(image,mask,rect):null;
-  const data=Buffer.alloc(width*height*4);
+  const deep=pixels instanceof Uint16Array,data=deep?new Uint16Array(width*height*4):Buffer.alloc(width*height*4);
   const state=clone?null:new Uint8Array(width*height);
   const field=clone?null:new Float32Array(width*height*3);
   const queue=clone?null:new Int32Array(width*height);
@@ -166,7 +166,7 @@ function sampleRepair(image,mask,rect,options) {
   }
   for(let i=0;i<state.length;i++)if(state[i]){
     if(spot&&state[i]!==2)throw Error('Part of the spot has no surrounding samples. Paint a smaller area.');
-    for(let c=0;c<3;c++)data[i*4+c]=Math.max(0,Math.min(255,Math.round(data[i*4+c]+field[i*3+c])));
+    for(let c=0;c<3;c++)data[i*4+c]=Math.max(0,Math.min(deep?65535:255,Math.round(data[i*4+c]+field[i*3+c])));
   }
   return data;
 }

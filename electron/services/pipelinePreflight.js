@@ -6,7 +6,6 @@ const bakeOptions='colliders twoSided pins grabs zones rig head cuts gravity fri
 const options={
  clothBake:bakeOptions,hairBake:bakeOptions,
  imageTo3D:reconstruction,batchImageTo3D:reconstruction,multiView3D:reconstruction,turntable3D:reconstruction,
- blenderMotionQA:'plane surface map plants heightMeters soleMeters wristDegrees popDegreesPerSecond slideFraction',
  motionCapture3D:'crop cameras heightMeters trackHands fingers level floorMeters clearance confidence smoothing scale maxGap yaw plant',bodyMotion:'heightMeters trackHands fingers level floorMeters clearance contactFrame selfCalibrate baselineMeters clapSync cameras confidence smoothing tolerance scale calibrationFrame maxGap origin distance steps side yaw balance breathing style target targetId path follow natural assist coordinated expressiveness seatHeight corrections pins blendIn blendOut plant spikeDegrees face hands gestures',
  facialMotion:'alignAudio words phonemes cues smoothing emotion targetId expressionMap strength reaction gaze asymmetry captureMix inSeconds lead gate fade duration interval x y presetId',
  meshCleanup:'smooth material color metalness roughness',
@@ -64,6 +63,13 @@ async function inspect(analysis,input,open=id=>require('./studioService').studio
      }
      if(o.selfCalibrate&&c.backend==='sam'&&!o.baselineMeters&&!o.heightMeters)issue(n,'Supply camera separation or measured height.','error','configuration');
      if(o.selfCalibrate&&c.backend!=='sam'&&(!Number.isFinite(o.baselineMeters)||o.baselineMeters<.1||o.baselineMeters>30||!o.cameras?.every?.(c=>['vertical','horizontal'].includes(c?.fovAxis))))issue(n,'Supply both FOV axes and a measured baseline in meters.','error','configuration');
+   }
+   if(n.type==='blenderWalkthrough'){
+     if(!await fs.stat(c.filePath).then(s=>s.isFile()).catch(()=>false))issue(n,'Select an accessible packed Blender file.');
+     if(c.task==='convert'){
+       const app=await require('./godotService').discover(require('./configService').getAppPaths());
+       if(!app||app.missing||!/^4\.8(?:\.|$)/.test(app.version))issue(n,'Link a Godot 4.8 editor for Forward Plus conversion.');
+     }
    }
    if(n.type==='godotProject'){
      const app=await require('./godotService').discover(require('./configService').getAppPaths());

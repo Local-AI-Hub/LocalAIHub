@@ -5,10 +5,11 @@ const {adjustBand}=require('../shared/photoFinish.cjs');
 
 async function adjustedSource(source,destination,w,h,adjustments,signal,effects) {
   await runCommand(resolveFfmpegPath(),['-v','error','-nostdin','-protocol_whitelist','file,pipe','-i',source,'-frames:v','1','-pix_fmt','rgba','-c:v','pam',destination],{signal,errorMessage:'Could not read the image for color adjustment.'});
-  if(effects?.mask?.shape==='matte')effects={...effects,mask:await require('./photoMatte').hydrate(effects.mask,require('path').dirname(destination))};
+  if(effects?.mask)effects={...effects,mask:await require('./photoMatte').hydrate(effects.mask,require('path').dirname(destination))};
   const radius=require('../shared/cutout.cjs').radiusPixels(effects?.mask&&effects.refine,w);
   // Refinement samples both sides of an edge. Keep input rows immutable across strip boundaries.
-  const halo=radius?radius*2+2:0;
+  const halo=(radius?radius*2+2:0)+Math.abs(effects?.mask?.expand||0)+
+    Math.max(0,...(effects?.mask?.combine||[]).map(v=>Math.abs(v.selection.expand||0)));
   const original=destination+'.input';
   if(halo)await fs.copyFile(destination,original);
   const handle=await fs.promises.open(destination,'r+');
@@ -19,7 +20,9 @@ async function adjustedSource(source,destination,w,h,adjustments,signal,effects)
     await handle.read(head,0,head.length,0);
     const marker='ENDHDR\n',end=head.indexOf(marker);
     if(end<0||(await handle.stat()).size!==end+marker.length+w*h*4)throw Error('Could not read the source image dimensions.');
-    const rows=Math.max(1,Math.min(128,Math.floor(4194304/(4*w))));
+    const connected=effects?.mask?.seed||effects?.mask?.combine?.some(v=>v.selection.seed);
+    if(connected&&require('os').freemem()<w*h*24)throw Error('Free memory for connected selection.');
+    const rows=connected?h:Math.max(1,Math.min(128,Math.floor(4194304/(4*w))));
     const buffer=Buffer.alloc((rows+2*halo)*w*4);
     for(let y=0;y<h;y+=rows) {
       signal?.throwIfAborted();

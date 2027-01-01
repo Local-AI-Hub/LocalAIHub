@@ -11,7 +11,16 @@ async function fixture(root,app){
   const src=await fs.readFile('scripts/character-fixture.py','utf8');
   await fs.writeFile(file,src+'\n'+[
     'rig.name="Actor"',
+    'other=rig.copy();other.data=rig.data.copy();other.name="Second";other.data.bones["hips"].name="Pelvis2";bpy.context.scene.collection.objects.link(other);other.location.x=3',
+    'bpy.ops.mesh.primitive_cube_add(size=.2,location=(.8,0,1.5))',
+    'block=bpy.context.object;block.name="Block"',
+    'block.shape_key_add(name="Basis"); block.shape_key_add(name="Smile").value=0.25',
+    'scene=bpy.context.scene;scene.render.fps=30;scene.unit_settings.scale_length=.5',
+    'support=bpy.data.objects.new("Support",None);scene.collection.objects.link(support);support.location.z=.08',
+    'for i,x in [(1,.8),(2,1.2),(3,.8)]:',
+    '    block.location.x=x;block.keyframe_insert(data_path="location",frame=i)',
     'for i,x in [(1,0),(3,0),(4,.25)]:',
+    '    support.location.x=x;support.keyframe_insert(data_path="location",frame=i)',
     '    rig.location.x=x',
     '    rig.keyframe_insert(data_path="location",frame=i)',
     '    wrist=rig.pose.bones["leftHand"]',
@@ -94,11 +103,35 @@ async function test(root){
   const status=await blender({action:'status',jobId:inspection.id});
   assert.equal(status.status,'ready',status.message);
   const spec={action:'motionQA',selectionId:status.selection.id,scene:status.selection.scenes[0].name,armature:'Actor',start:1,
-    qa:{heightMeters:1.8,plane:{point:[0,0,.08],normal:[0,0,1]}}};
+    qa:{heightMeters:.9,plane:{point:[0,0,.04],normal:[0,0,1]}}};
   const clean=await wait(await blender({...spec,end:3}));
+  assert.equal(clean.artifact.summary.issueCount,0);
+  const span={start:1,end:4,object:'Block'};
+  const extra=await wait(await blender({...spec,end:4,qa:{...spec.qa,actors:[{actor:'Second',map:{hips:'Pelvis2'}}],
+    colliders:['Block'],props:[{...span,kind:'door'}],heading:[0,1,0],stanceFraction:.1,
+    contacts:[{...span,role:'hips'},{...span,role:'rightHand'}],references:[{...span,role:'head',position:[1,1,1]},{...span,role:'head',direction:[0,0,-1]},{...span,shape:'Smile',value:1}]}}));
+  const detailed=await fs.readJson(extra.filePath);
+  assert.equal(detailed.actors.length,2);
+  const page=await blender({action:'motionReport',jobId:extra.id,offset:1,limit:2});
+  assert.deepEqual(page.items,detailed.issues.slice(1,3));
+  assert.equal(page.nextOffset,3);
+  assert.equal(detailed.peaks.find(p=>p.metric==='face timing').value,.75);
+  for(const key of ['door movement','single frame pop','set penetration','contact drift','seat support','grasp','face timing','gaze reference','motion reference','stance width','travel heading'])assert.ok(detailed.issues.some(i=>i.metric===key),key);
+  assert.equal(detailed.fps,30);
+  assert.equal(detailed.metersPerUnit,.5);
+  assert(detailed.issues.some(x=>x.confidence==='nearest evaluated surface normal'));
+  const platform=await wait(await blender({...spec,end:4,qa:{heightMeters:.9,surface:'Support',plants:{left:[[1,4]]},
+    intentional:[{start:4,end:4,role:'leftHand',metric:'wrist excursion'}]}}));
+  const moving=await fs.readJson(platform.filePath);
+  assert(!moving.issues.some(i=>['plant drift','wrist excursion'].includes(i.metric)));
+  assert.equal(moving.suppressed,1);
+  for(const [z,key] of [[-.1,'floating foot'],[.16,'floor penetration']]){
+    const res=await wait(await blender({...spec,end:3,qa:{...spec.qa,plane:{normal:[0,0,1],point:[0,0,z]},plants:{left:[[1,3]]}}}));
+    assert(res.artifact.summary.issues.some(i=>i.metric===key),key);
+  }
   const faulty=await wait(await dispatch('hub_studio_action',{...spec,end:4}));
   const report=await fs.readJson(faulty.filePath);
-  assert.equal(clean.artifact.summary.status,'clear',JSON.stringify(clean.artifact.summary));
+  assert.equal(clean.artifact.summary.status,'incomplete',JSON.stringify(clean.artifact.summary));
   assert.ok(report.issues.some(r=>r.metric==='plant drift'&&r.frame===4));
   assert.ok(report.issues.some(r=>r.metric==='wrist excursion'&&r.frame===4));
   assert.equal(await hash(blend),original);
@@ -141,7 +174,8 @@ async function test(root){
   console.log('Mock inference, mapped draft, restart, recovery, observation reuse, check, direct and stale revision passed',requests);
   await jobs.shutdown();
 }
-(async()=>{
+module.exports={fixture};
+if(require.main===module)(async()=>{
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'hub-motion-'));
   try{await test(root);}finally{await fs.remove(root);}
 })().catch(e=>{console.error(e.stack);process.exitCode=1;});

@@ -15,7 +15,7 @@ function quad(points){
 }
 function validate(f,c,kind){
   const visual=kind==='visual',o={};
-  if(c.gap||!visual&&kind!=='overlay')throw Error('Choose a picture or overlay for effects.');
+  if(c.gap||!visual&&kind!=='picture'&&kind!=='overlay')throw Error('Choose a picture or overlay for effects.');
   function keys(arr,parse,limit=64,end=c.frames-1){
     if(!Array.isArray(arr)||arr.length>limit)throw Error('Use at most '+limit+' effect keys.');
     let prev=-1;
@@ -24,6 +24,14 @@ function validate(f,c,kind){
       prev=k.frame;return {frame:prev,...parse(k)};
     });
   }
+  if(f.blend!=null){
+    if(visual||!['multiply','screen','addition','difference'].includes(f.blend))throw Error('Choose a supported overlay or picture blend.');
+    o.blend=f.blend;
+  }
+  if(f.lens){
+    if(f.pin||f.stabilize)throw Error('Use lens correction separately from pinning and stabilization.');
+    o.lens={radial:n(f.lens.radial??0,-.5,.5),skew:n(f.lens.skew??0,-.25,.25),crop:n(f.lens.crop??1,1,2)};
+  }
   if(f.key){
     const {color='#00ff00',tolerance=.22,softness=.12,spill=.65,matte}=f.key;
     if(!/^#[0-9a-f]{6}$/i.test(color))throw Error('Choose a hex key color.');
@@ -31,16 +39,17 @@ function validate(f,c,kind){
   }
   for(const name of ['mask','stabilize'])if(f[name]){
     const r=f[name];
-    if(name==='stabilize'&&!visual)throw Error('Stabilize a main picture clip.');
+    if(name==='stabilize'&&!visual&&kind!=='picture')throw Error('Stabilize a main picture clip.');
     o[name]={...point(r),rx:n(r.rx,.01,1),ry:n(r.ry,.01,1),keys:keys(r.keys||[],point),
       ...(name==='mask'?{invert:!!r.invert,feather:n(r.feather??.2),matte:!!r.matte}:{crop:n(r.crop??1.1,1,2),strength:n(r.strength??1)})};
   }
   if(f.pin){
+    if(f.stabilize)throw Error('Choose stabilization or corner pinning.');
     if(visual)throw Error('Corner pin belongs on a replacement overlay.');
     o.pin={points:quad(f.pin.points),keys:keys(f.pin.keys||[],k=>({points:quad(k.points)}))};
   }
   if(f.ramp){
-    if(!visual||c.freeze||c.speed)throw Error('Reset constant speed and freeze before adding a speed ramp.');
+    if(!visual&&kind!=='picture'||c.freeze||c.speed)throw Error('Reset constant speed and freeze before adding a speed ramp.');
     const k=keys(f.ramp.keys,v=>({speed:n(v.speed,.25,4)}),16,c.frames);
     if(!k.length||k[0].frame!==0)throw Error('Start the speed curve at frame zero.');
     o.ramp={keys:k,flow:!!f.ramp.flow,phase:n(f.ramp.phase??0)};

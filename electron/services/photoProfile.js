@@ -64,13 +64,24 @@ async function normalized(file,dir,signal){
   return out;
 }
 function crc(bytes){let c=-1;for(const b of bytes){c^=b;for(let n=0;n<8;n++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^-1)>>>0;}
-async function tag(file,w,h){
-  const icc=await fs.readFile(profilePath()),b=await fs.readFile(file);let result;
-  if(file.endsWith('.png')){
-    const data=Buffer.concat([Buffer.from('iCCPsRGB\0\0','latin1'),zlib.deflateSync(icc)]),chunk=Buffer.alloc(data.length+8);
+async function tag(file,w,h,custom){
+  const icc=custom||await fs.readFile(profilePath()),b=await fs.readFile(file);let result;
+  if(custom&&b.toString('ascii',0,2)==='II'){
+    // Relocate only the directory. Existing strip and rational offsets stay valid.
+    const old=b.readUInt32LE(4),n=b.readUInt16LE(old),start=b.length+b.length%2;
+    const entries=Array.from({length:n},(_,i)=>b.subarray(old+2+i*12,old+14+i*12)).filter(e=>e.readUInt16LE(0)!==34675);
+    const dir=Buffer.alloc(6+12*(entries.length+1)),entry=Buffer.alloc(12);
+    entry.writeUInt16LE(34675);entry.writeUInt16LE(7,2);entry.writeUInt32LE(icc.length,4);entry.writeUInt32LE(start+dir.length,8);
+    entries.push(entry);dir.writeUInt16LE(entries.length);
+    entries.sort((a,b)=>a.readUInt16LE()-b.readUInt16LE()).forEach((e,i)=>e.copy(dir,2+12*i));
+    b.writeUInt32LE(start,4);
+    result=Buffer.concat([b,Buffer.alloc(start-b.length),dir,icc]);
+  }else if(file.endsWith('.png')){
+    const data=Buffer.concat([Buffer.from(custom?'iCCPRGB\0\0':'iCCPsRGB\0\0','latin1'),zlib.deflateSync(icc)]),chunk=Buffer.alloc(data.length+8);
     chunk.writeUInt32BE(data.length-4);data.copy(chunk,4);chunk.writeUInt32BE(crc(data),chunk.length-4);
     const parts=[b.subarray(0,33),chunk];for(let i=33;i<b.length;){const end=i+12+b.readUInt32BE(i);if(!['iCCP','sRGB'].includes(b.toString('ascii',i+4,i+8)))parts.push(b.subarray(i,end));i=end;}result=Buffer.concat(parts);
-  }else if(file.endsWith('.jpg')){
+  }else if(custom)throw Error('Could not embed the 16-bit output profile.');
+  else if(file.endsWith('.jpg')){
     const head=Buffer.from('\xff\xe2\0\0ICC_PROFILE\0\x01\x01','latin1');head.writeUInt16BE(icc.length+16,2);result=Buffer.concat([b.subarray(0,2),head,icc,b.subarray(2)]);
   }else{
     const chunk=(name,data)=>{const c=Buffer.alloc(8+data.length+data.length%2);c.write(name);c.writeUInt32LE(data.length,4);data.copy(c,8);return c;};

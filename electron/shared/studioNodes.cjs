@@ -1,5 +1,6 @@
 // Shared by the graph validator, MCP discovery and the inspector.
 const refinement=require('./assetRefinement.cjs');
+const motionOptions=require('../agent/motionOptions.cjs');
 const definitions={};
 const kinds=['mesh','character','scene3d','motion','renderset'];
 const port=(id,kind=id,required=true,label=id)=>({
@@ -17,6 +18,7 @@ function define(type,label,description,inputPorts,outputPorts,configDefaults={})
 const reconstruction={engine:'triposr',environment:'triposr',mode:'lowVram',resolution:96,isolation:'auto',threshold:0,depth:.4,single:false,...extras};
 const render={mode:'still',size:720,samples:4,start:0,end:23,engine:'cycles',device:'cpu',textureLimit:1024,lod:1,denoise:true,qc:true,correct:false,passes:false,...extras};
 const target={objectId:'actor',start:0,end:23,...extras};
+define('blenderWalkthrough','Blender to Godot','Inspect a trusted packed scene, then review the proposed plan in options before converting. Outputs inspection JSON or a portable playable project ZIP. Requires Godot 4.8 for conversion.',[],[port('file'),report],{filePath:'',trusted:false,scene:'',frame:1,task:'inspect',options:{}});
 define('godotProject','Godot Project','Only confirm trusted local Godot 4 projects. Validate a script-free compatibility copy with a res:// main text scene. Optional GLB, texture and audio go in hub_assets. File returns a project ZIP or a Windows x64 release ZIP for a configured all-resources preset. Requires matching templates for export. No gameplay test.',
  [port('model',['mesh','character'],false),port('texture','image',false),port('audio','audio',false)],[port('file'),report],
  {projectFolder:'',trusted:false,task:'validate',preset:''});
@@ -85,10 +87,11 @@ const renderRules={
 };
 const surface={frameSpan:range(.5,10),target:integer(0,200000),views:{maxItems:6,items:{type:'object'}},preset:choice(...refinement.presets),delight:range(0,1)};
 const rules={
+ blenderWalkthrough:{task:choice('inspect','convert'),options:require('../agent/walkthrough.cjs').schema},
  godotProject:{task:choice('validate','export')},
  photogrammetry:{focalPx:range(0,100000)},
  depthShot:{travelX:range(-100,100),travelY:range(-100,100),frames:integer(2,240),fps:integer(1,60),size:integer(256,1280)},
- clothBake:{...frames},hairBake:{...frames},blenderMotionQA:{...frames},
+ clothBake:{...frames},hairBake:{...frames},blenderMotionQA:{...frames,options:motionOptions.schema},
  bodyMotion:{...frames,backend:choice('mediapipe','sam'),motion:choice('capture','walk','run','turn','idle','gesture','reach','sit','stand','stereo')},
  humanoitCharacter:{identity:choice('neutral','iris','lena','mira','noa','orion','kai','ari'),profile:choice('mixamo','godot'),faceValues:{type:'object',properties:Object.fromEntries(identityKeys.map(k=>[k,range(-100,100)])),additionalProperties:false},heightCm:range(135,220),shouldersCm:range(22,54),muscularity:range(0,1),pose:choice('a','relaxed')},
  imageTo3D:{...reconstructionRules,...surface},batchImageTo3D:{...reconstructionRules,...surface},
@@ -132,6 +135,11 @@ function fieldError(name,value,rule){
 }
 function validate(node){
  const defaults=definitions[node.type].configDefaults;
+ if(node.type==='blenderMotionQA'){
+  const qa={...defaults,...node.config};
+  const problem=motionOptions.validate(qa.options,qa.armature,qa.start,qa.end);
+  if(problem)return problem;
+ }
  const c={...defaults,...node.config};
  for(const [key,def] of Object.entries(defaults)){
   const value=c[key];
@@ -147,6 +155,7 @@ function validate(node){
  if(['clothBake','hairBake','blenderMotionQA'].includes(node.type)&&(!c.trusted||!c.scene||!(node.type==='blenderMotionQA'?c.armature:c.target)||!/^[a-z]:[\\/][^:]+\.blend$/i.test(c.filePath)||c.end<=c.start||c.end-c.start>=3000))return 'Confirm a trusted local Blender scene and select 2 to 3000 frames.';
  if(node.type==='motionCapture3D'&&c.backend==='sam'&&c.mode!=='body')return 'Use MediaPipe for facial tracking.';
  if(node.type==='bodyMotion'&&c.backend==='sam'&&!['capture','stereo'].includes(c.motion))return 'Choose capture or stereo for the SAM backend.';
+ if(node.type==='blenderWalkthrough'&&(!c.trusted||!c.scene||!c.filePath||!Number.isInteger(c.frame)||!['inspect','convert'].includes(c.task)||c.task==='convert'&&!require('../agent/walkthrough.cjs').valid(c.options)))return 'Confirm the trusted source, scene, frame and reviewed conversion plan.';
  if(node.type==='godotProject'){
   if(!c.trusted||!/^([a-z]:[\\/])[^:]+$/i.test(c.projectFolder))return 'Choose a local project folder and confirm that you trust it.';
   if(c.task==='export'&&!/^[\w][\w .()-]{0,79}$/.test(c.preset))return 'Enter the Windows Desktop preset name.';
